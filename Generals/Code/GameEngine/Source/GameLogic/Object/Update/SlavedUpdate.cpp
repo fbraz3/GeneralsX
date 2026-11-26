@@ -553,6 +553,7 @@ void SlavedUpdate::setRepairModelConditionStates( ModelConditionFlagType flag )
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature Codex 22/11/2026 Preserve the authored repair drone state durations at higher tick rates.
 void SlavedUpdate::setRepairState( RepairStates repairState )
 {
 	Object *obj = getObject();
@@ -569,11 +570,11 @@ void SlavedUpdate::setRepairState( RepairStates repairState )
 	{
 		case REPAIRSTATE_UNPACKING:
 			setRepairModelConditionStates( MODELCONDITION_UNPACKING );
-			m_framesToWait = 15;
+			m_framesToWait = logicFramesFromBaseFrames(15);
 			break;
 		case REPAIRSTATE_PACKING:
 			setRepairModelConditionStates( MODELCONDITION_PACKING );
-			m_framesToWait = 15;
+			m_framesToWait = logicFramesFromBaseFrames(15);
 			break;
 		case REPAIRSTATE_READY:
 		{
@@ -583,12 +584,12 @@ void SlavedUpdate::setRepairState( RepairStates repairState )
 					//We're not in a repair state -- so assume we need to unpack
 					setRepairModelConditionStates( MODELCONDITION_UNPACKING );
 					m_repairState = REPAIRSTATE_UNPACKING;
-					m_framesToWait = 15;
+					m_framesToWait = logicFramesFromBaseFrames(15);
 					break;
 				case REPAIRSTATE_WELDING:
 					//We are welding so retract before going into ready state.
 					m_repairState = REPAIRSTATE_RETRACTING;
-					m_framesToWait = 5;
+					m_framesToWait = logicFramesFromBaseFrames(5);
 					setRepairModelConditionStates( MODELCONDITION_FIRING_C );
 					moveToNewRepairSpot();
 					break;
@@ -604,7 +605,7 @@ void SlavedUpdate::setRepairState( RepairStates repairState )
 			if( m_repairState == REPAIRSTATE_READY )
 			{
 				m_repairState = REPAIRSTATE_EXTENDING;
-				m_framesToWait = 5;
+				m_framesToWait = logicFramesFromBaseFrames(5);
 				setRepairModelConditionStates( MODELCONDITION_FIRING_B );
 				break;
 			}
@@ -632,7 +633,8 @@ void SlavedUpdate::setRepairState( RepairStates repairState )
 						}
 
 						weldingSys->setPosition( &pos );
-						Real time = (Real)(m_framesToWait * LOGICFRAMES_PER_SECOND);
+						// GeneralsX @feature Codex 26/11/2026 Keep welding particle keyframes on the authored clock.
+						const Real time = logicRateFromBaseRate(static_cast<Real>(m_framesToWait)) * BaseFps;
 						weldingSys->setLifetimeRange( time, time );
 
 						AudioEventRTS soundToPlay = TheAudio->getMiscAudio()->m_repairSparks;
