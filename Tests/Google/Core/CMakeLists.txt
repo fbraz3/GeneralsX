@@ -5,9 +5,12 @@ set(COREI_GOOGLETEST_SRC
     GameEngine/Common/BIGFileSystemTest.cpp
     GameEngine/Common/FileSystemTest.cpp
     GameEngine/Common/FileSystemTestFixture.h
+    GameEngine/Common/AuthoredGameplayTimingTest.cpp
     GameEngine/Common/FixedSimulationProfileTest.cpp
     GameEngine/Common/INITest.cpp
+    GameEngine/Common/ReplayChecksumTimingTest.cpp
     GameEngine/Common/SimulationTimingTest.cpp
+    GameEngine/Common/VisualTimingTest.cpp
     GameEngine/Common/XferUnicodeStringTest.cpp
     GameEngine/GameClient/DisplayStringDummyTest.cpp
     GameEngine/GameNetwork/ConnectionTest.cpp
