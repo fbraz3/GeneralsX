@@ -456,6 +456,18 @@ jobs:
           ls "$GENERALS_USER_DATA/"*.big 2>/dev/null | head -10 || echo "(none found)"
           echo "GENERALS_USER_DATA=$GENERALS_USER_DATA" >> $GITHUB_ENV
 
+          # GeneralsX @bugfix fbraz3 28/11/2026 Keep custom maps in the Flatpak sandbox user data dir. The Flatpak launcher uses the
+          # ZH install dir as cwd, so a loose Maps/MapCache.ini there would shadow the retail MapCache.ini inside MapsZH.big
+          # and hide vanilla maps (e.g. Heartland Shield).
+          FLATPAK_USER_DATA="$HOME/.var/app/com.fbraz3.GeneralsXZH/data/GeneralsX/GeneralsZH"
+          mkdir -p "$FLATPAK_USER_DATA/Maps"
+          if [ -d "$USER_DATA/Maps" ]; then
+            cp -r "$USER_DATA/Maps/." "$FLATPAK_USER_DATA/Maps/"
+            rm -rf "$USER_DATA/Maps"
+          fi
+          echo "Flatpak custom maps:"
+          ls -la "$FLATPAK_USER_DATA/Maps/" || true
+
 
       - name: Set up user data directories (macOS)
         if: inputs.platform == 'macos'
