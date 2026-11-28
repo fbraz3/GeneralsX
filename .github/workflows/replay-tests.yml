@@ -444,29 +444,22 @@ jobs:
       - name: Install game assets (Linux Flatpak)
         if: inputs.platform == 'linux-flatpak'
         run: |
-          GENERALS_USER_DATA="$HOME/.local/share/GeneralsX/Generals"
-          mkdir -p "$GENERALS_USER_DATA"
-          echo "Copying Zero Hour game assets from cache into: $USER_DATA"
-          cp -r /tmp/cached-assets/generalszh/. "$USER_DATA/"
+          # GeneralsX @bugfix fbraz3 28/11/2026 Stage retail ZH/Generals BIGs in ~/GeneralsX (covered by --filesystem=~/GeneralsX:create)
+          # instead of $USER_DATA (~/.local/share/GeneralsX/GeneralsZH), which Flatpak bind-mounts via xdg-data/GeneralsX:create.
+          # Keeping install assets separate from user Maps/ prevents user Maps/MapCache.ini in cwd from shadowing MapsZH.big.
+          ZH_INSTALL_DIR="$HOME/GeneralsX/GeneralsZH"
+          GENERALS_USER_DATA="$HOME/GeneralsX/Generals"
+          mkdir -p "$ZH_INSTALL_DIR" "$GENERALS_USER_DATA"
+          echo "Copying Zero Hour game assets from cache into: $ZH_INSTALL_DIR"
+          cp -r /tmp/cached-assets/generalszh/. "$ZH_INSTALL_DIR/"
           echo "Copying Base Generals game assets from cache into: $GENERALS_USER_DATA"
           cp -r /tmp/cached-assets/generals/. "$GENERALS_USER_DATA/"
           echo "ZH Big files found:"
-          ls "$USER_DATA/"*.big 2>/dev/null | head -10 || echo "(none found)"
+          ls "$ZH_INSTALL_DIR/"*.big 2>/dev/null | head -10 || echo "(none found)"
           echo "Base Generals Big files found:"
           ls "$GENERALS_USER_DATA/"*.big 2>/dev/null | head -10 || echo "(none found)"
+          echo "ZH_INSTALL_DIR=$ZH_INSTALL_DIR" >> $GITHUB_ENV
           echo "GENERALS_USER_DATA=$GENERALS_USER_DATA" >> $GITHUB_ENV
-
-          # GeneralsX @bugfix fbraz3 28/11/2026 Keep custom maps in the Flatpak sandbox user data dir. The Flatpak launcher uses the
-          # ZH install dir as cwd, so a loose Maps/MapCache.ini there would shadow the retail MapCache.ini inside MapsZH.big
-          # and hide vanilla maps (e.g. Heartland Shield).
-          FLATPAK_USER_DATA="$HOME/.var/app/com.fbraz3.GeneralsXZH/data/GeneralsX/GeneralsZH"
-          mkdir -p "$FLATPAK_USER_DATA/Maps"
-          if [ -d "$USER_DATA/Maps" ]; then
-            cp -r "$USER_DATA/Maps/." "$FLATPAK_USER_DATA/Maps/"
-            rm -rf "$USER_DATA/Maps"
-          fi
-          echo "Flatpak custom maps:"
-          ls -la "$FLATPAK_USER_DATA/Maps/" || true
 
 
       - name: Set up user data directories (macOS)
@@ -604,7 +597,7 @@ jobs:
             echo "=== $NAME ==="
 
             set +e
-            OUTPUT=$(timeout 180 flatpak run --env=SDL_VIDEODRIVER=dummy --env=SDL_AUDIODRIVER=dummy --env=DXVK_LOG_LEVEL=none --env=CNC_GENERALS_PATH="$GENERALS_USER_DATA" com.fbraz3.GeneralsXZH -headless -replay "$rep" 2>&1)
+            OUTPUT=$(timeout 180 flatpak run --env=SDL_VIDEODRIVER=dummy --env=SDL_AUDIODRIVER=dummy --env=DXVK_LOG_LEVEL=none --env=CNC_GENERALS_ZH_PATH="$ZH_INSTALL_DIR" --env=CNC_GENERALS_PATH="$GENERALS_USER_DATA" com.fbraz3.GeneralsXZH -headless -replay "$rep" 2>&1)
             CODE=$?
             set -e
 
