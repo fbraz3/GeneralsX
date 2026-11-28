@@ -1414,7 +1414,8 @@ Bool AIPlayer::computeSuperweaponTarget(const SpecialPowerTemplate *power, Coord
 		for( y = 0; y < yCount; y++ )
 		{
 			pos.x = bestPos.x + (x-5)*(weaponRadius/10);
-			pos.y = bestPos.y + (y-5)*(weaponRadius/10);
+			// GeneralsX @bugfix fbraz3 28/11/2026 Preserve retail superweapon grid offset for non-Maverick AIs (fixes 6p replay CRC regression from #463)
+			pos.y = bestPos.y + ((isMaverickAI() ? y : x)-5)*(weaponRadius/10);
 			pos.z = 0;
 			Int curCash = getPlayerSuperweaponValue( &pos, playerNdx, weaponRadius, targetMilitaryUnits, isMaverickAI(), m_player->getPlayerIndex() );
 			if ( curCash > cash)
