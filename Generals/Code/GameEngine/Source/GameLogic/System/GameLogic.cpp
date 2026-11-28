@@ -2926,6 +2926,13 @@ void GameLogic::friend_awakenUpdateModule(Object* obj, UpdateModulePtr u, Unsign
 	{
 		if (idx < 0 || idx >= m_sleepyUpdates.size())
 		{
+			// GeneralsX @bugfix fbraz3 28/11/2026 During savegame load, UpdateModule::xfer resets m_indexInLogic to -1
+			// until GameLogic::loadPostProcess rebuilds m_sleepyUpdates. Record the wake frame instead of crashing (#239).
+			if (idx == -1 && TheGameState != nullptr && TheGameState->isInLoadGame())
+			{
+				u->friend_setNextCallFrame(whenToWakeUp);
+				return;
+			}
 			RELEASE_CRASH("fatal error! sleepy update module illegal index.");
 			return;
 		}

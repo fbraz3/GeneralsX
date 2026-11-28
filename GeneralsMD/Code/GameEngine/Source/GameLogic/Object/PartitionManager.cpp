@@ -4650,6 +4650,25 @@ void PartitionManager::crc( Xfer *xfer )
 
 }
 
+// GeneralsX @bugfix fbraz3 28/11/2026 Reproduce legacy fast_float_ceil(x) for backward-compatible
+// loading of retail Zero Hour and pre-1.0.7 saves after upstream PR #3645 switched REAL_TO_INT_CEIL to gm_ceilf.
+static Int legacyFastFloatCeil( Real value )
+{
+	const UnsignedInt raw = std::bit_cast<UnsignedInt>( value );
+	if( (raw & 0x80000000u) == 0 )
+	{
+		const UnsignedInt almost1 = (126u << 23) | 0x7fffffu;
+		value += std::bit_cast<Real>( almost1 );
+	}
+	UnsignedInt x = std::bit_cast<UnsignedInt>( value );
+	UnsignedByte exp = static_cast<UnsignedByte>( x >> 23 );
+	Int mask = (exp < 127) ? 0 : static_cast<Int>( 0xff800000u );
+	exp = static_cast<UnsignedByte>( exp - 127 );
+	mask >>= (exp & 31);
+	x &= static_cast<UnsignedInt>( mask );
+	return static_cast<Int>( fast_float2long_round( std::bit_cast<Real>( x ) ) );
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Xfer Method
 	* Version Info:
@@ -4676,7 +4695,9 @@ void PartitionManager::xfer( Xfer *xfer )
 	//
 	if( cellSize != m_cellSize )
 	{
-
+		fprintf( stderr, "[SAVELOAD] PartitionManager::xfer cell size mismatch: file=%g, expected=%g\n",
+			cellSize, m_cellSize );
+		fflush( stderr );
 		DEBUG_CRASH(( "Partition cell size has changed, this save game file is invalid" ));
 		throw SC_INVALID_DATA;
 
@@ -4686,26 +4707,73 @@ void PartitionManager::xfer( Xfer *xfer )
 	Int totalCellCount = m_totalCellCount;
 	xfer->xferInt( &totalCellCount );
 
-	// total cell count better match what we have allocated for cells in the partition manager
-	if( totalCellCount != m_totalCellCount )
+	if( totalCellCount == m_totalCellCount )
+	{
+		// xfer each cell information
+		PartitionCell *cell;
+		for( Int i = 0; i < totalCellCount; ++i )
+		{
+
+			// get this partition cell
+			cell = &m_cells[ i ];
+
+			// xfer the data for this cell
+			xfer->xferSnapshot( cell );
+
+		}
+	}
+	else if( xfer->getXferMode() == XFER_LOAD )
+	{
+		// GeneralsX @bugfix fbraz3 28/11/2026 Remap legacy fast_float_ceil partition grids (retail ZH / pre-1.0.7)
+		// where exact integer map extents produced (N + 1) cells per axis.
+		const Int legacyCellCountX = legacyFastFloatCeil( m_worldExtents.width() * m_cellSizeInv );
+		const Int legacyCellCountY = legacyFastFloatCeil( m_worldExtents.height() * m_cellSizeInv );
+		const Bool matchesLegacyGrid = (legacyCellCountX >= m_cellCountX) &&
+			(legacyCellCountY >= m_cellCountY) &&
+			(legacyCellCountX > 0) &&
+			(legacyCellCountY > 0) &&
+			(totalCellCount > 0) &&
+			(totalCellCount % legacyCellCountX == 0) &&
+			(totalCellCount / legacyCellCountX == legacyCellCountY);
+
+		if( !matchesLegacyGrid )
+		{
+			fprintf( stderr, "[SAVELOAD] PartitionManager::xfer total cell count mismatch: file=%d, expected=%d (legacy=%dx%d)\n",
+				totalCellCount, m_totalCellCount, legacyCellCountX, legacyCellCountY );
+			fflush( stderr );
+			DEBUG_CRASH(( "Partition total cell count mismatch %d, should be %d",
+										totalCellCount, m_totalCellCount ));
+			throw SC_INVALID_DATA;
+		}
+
+		fprintf( stderr, "[SAVELOAD] PartitionManager::xfer remapping legacy %dx%d (%d cells) grid to %dx%d (%d cells)\n",
+			legacyCellCountX, legacyCellCountY, totalCellCount, m_cellCountX, m_cellCountY, m_totalCellCount );
+		fflush( stderr );
+
+		for( Int y = 0; y < legacyCellCountY; ++y )
+		{
+			for( Int x = 0; x < legacyCellCountX; ++x )
+			{
+				if( x < m_cellCountX && y < m_cellCountY )
+				{
+					xfer->xferSnapshot( getCellAt( x, y ) );
+				}
+				else
+				{
+					// Call PartitionCell::xfer directly so the stack-local discard cell is not
+					// registered in TheGameState's post-process snapshot list.
+					PartitionCell discardCell;
+					discardCell.xfer( xfer );
+				}
+			}
+		}
+	}
+	else
 	{
 
 		DEBUG_CRASH(( "Partition total cell count mismatch %d, should be %d",
 									totalCellCount, m_totalCellCount ));
 		throw SC_INVALID_DATA;
-
-	}
-
-	// xfer each cell information
-	PartitionCell *cell;
-	for( Int i = 0; i < totalCellCount; ++i )
-	{
-
-		// get this partition cell
-		cell = &m_cells[ i ];
-
-		// xfer the data for this cell
-		xfer->xferSnapshot( cell );
 
 	}
 
