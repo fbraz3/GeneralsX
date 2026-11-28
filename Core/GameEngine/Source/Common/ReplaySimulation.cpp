@@ -121,6 +121,26 @@ int ReplaySimulation::simulateReplaysInThisProcess(const std::vector<AsciiString
 					break;
 				}
 			}
+			// GeneralsX @bugfix fbraz3 28/11/2026 Fail headless replay simulation if no CRC was ever compared (#455).
+			if (!TheRecorder->sawCRCMismatch())
+			{
+				const UnsignedInt crcCompareCount = TheRecorder->getCRCCompareCount();
+				const UnsignedInt minFramesForCRC = REPLAY_CRC_INTERVAL > 0 ? static_cast<UnsignedInt>(REPLAY_CRC_INTERVAL) : 100u;
+				if (TheRecorder->getPlaybackFrameCount() >= minFramesForCRC && crcCompareCount == 0)
+				{
+					fprintf(stderr, "[GeneralsX] REPLAY_CRC_NOT_VERIFIED frameCount=%u crcInterval=%d comparisons=0\n",
+						TheRecorder->getPlaybackFrameCount(), REPLAY_CRC_INTERVAL);
+					fflush(stderr);
+					printf("Error: Replay finished without comparing any CRC\n");
+					fflush(stdout);
+					numErrors++;
+				}
+				else if (crcCompareCount > 0)
+				{
+					fprintf(stderr, "[GeneralsX] REPLAY_CRC_VERIFIED comparisons=%u\n", crcCompareCount);
+					fflush(stderr);
+				}
+			}
 			UnsignedInt gameTimeSec = TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND;
 			UnsignedInt realTimeSec = (GetTickCount()-startTimeMillis) / 1000;
 			printf("Elapsed Time: %02d:%02d Game Time: %02d:%02d/%02d:%02d\n",

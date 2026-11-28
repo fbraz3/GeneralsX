@@ -131,7 +131,7 @@ let sawReplayMismatch = false;
 let observedFrame100Crc = "";
 const inspectLogLine = (line) => {
   if (typeof line !== "string") return;
-  if (line.includes("REPLAY_CRC_MISMATCH")) {
+  if (line.includes("REPLAY_CRC_MISMATCH") || line.includes("REPLAY_CRC_NOT_VERIFIED")) {
     sawReplayMismatch = true;
     exitCode = 1;
   }
