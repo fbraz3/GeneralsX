@@ -160,6 +160,10 @@ engineArgs.push("-replay", vfsReplayPath);
 
 const finalizeExitCode = (runtimeCode = 0) => {
   let finalCode = runtimeCode !== 0 ? runtimeCode : (exitCode || (sawReplayMismatch ? 1 : 0));
+  if (finalCode === 0 && !observedFrame100Crc) {
+    console.error("ERROR: Replay exited 0 without observing a Frame 100 REPLAY_CRC_CHECKPOINT.");
+    finalCode = 1;
+  }
   if (opts.expectCrc) {
     if (!observedFrame100Crc) {
       console.error(`ERROR: Expected Frame 100 InGame CRC 0x${opts.expectCrc}, but no Frame 100 checkpoint was observed.`);

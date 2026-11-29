@@ -382,36 +382,54 @@ jobs:
 
       - name: Clone replay files repo (GitLab with GitHub fallback)
         if: steps.cache-replays.outputs.cache-hit != 'true'
+        env:
+          RESOLVED_REV: ${{ steps.resolve-replays-rev.outputs.rev }}
         run: |
-          # GeneralsX @build fbraz3 24/06/2026 Clone replays from GitLab with GitHub fallback and support checking out current branch.
+          # GeneralsX @build fbraz3 24/06/2026 Clone replays from GitLab with GitHub fallback and pin to the resolved revision.
           TARGET_BRANCH="${{ github.head_ref || github.ref_name }}"
-          clone_success=true
-          git clone https://gitlab.com/fbraz3/generalsx-replays.git ci-replays-repo || clone_success=false
-          if [ "$clone_success" = true ]; then
-            cd ci-replays-repo
+          checkout_resolved_or_branch() {
+            if [ -n "$RESOLVED_REV" ]; then
+              if git checkout --detach "$RESOLVED_REV" 2>/dev/null || (git fetch origin "$RESOLVED_REV" 2>/dev/null && git checkout --detach "$RESOLVED_REV" 2>/dev/null); then
+                return 0
+              fi
+              return 1
+            fi
             if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
               if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
-                echo "Branch $TARGET_BRANCH exists on GitLab. Checking out..."
+                echo "Branch $TARGET_BRANCH exists. Checking out..."
                 git fetch origin "$TARGET_BRANCH"
                 git checkout "$TARGET_BRANCH"
               fi
             fi
-            echo "Successfully cloned replays from GitLab."
+            return 0
+          }
+
+          clone_success=true
+          git clone https://gitlab.com/fbraz3/generalsx-replays.git ci-replays-repo || clone_success=false
+          if [ "$clone_success" = true ]; then
+            if (cd ci-replays-repo && checkout_resolved_or_branch); then
+              echo "Successfully cloned replays from GitLab."
+            else
+              echo "GitLab clone did not contain resolved revision $RESOLVED_REV. Falling back to GitHub..."
+              clone_success=false
+              rm -rf ci-replays-repo
+            fi
           else
             echo "GitLab clone failed. Cleaning up and falling back to GitHub..."
             rm -rf ci-replays-repo
           fi
           if [ "$clone_success" = false ]; then
             git clone https://github.com/generalsx-project/GeneralsXReplays.git ci-replays-repo
-            cd ci-replays-repo
-            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
-              if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
-                echo "Branch $TARGET_BRANCH exists on GitHub. Checking out..."
-                git fetch origin "$TARGET_BRANCH"
-                git checkout "$TARGET_BRANCH"
-              fi
-            fi
+            (cd ci-replays-repo && checkout_resolved_or_branch)
             echo "Successfully cloned replays from GitHub."
+          fi
+
+          if [ -n "$RESOLVED_REV" ]; then
+            ACTUAL_REV="$(git -C ci-replays-repo rev-parse HEAD)"
+            if [ "$ACTUAL_REV" != "$RESOLVED_REV" ]; then
+              echo "::error::Checked out replay revision $ACTUAL_REV does not match resolved cache key revision $RESOLVED_REV"
+              exit 1
+            fi
           fi
 
       - name: Set up user data directories (Linux)
