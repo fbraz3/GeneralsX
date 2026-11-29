@@ -502,20 +502,20 @@ void AISkirmishPlayer::acquireEnemy()
 			enemyPos.y = bounds.lo.y + bounds.height()/2;
 			Real curDistSqr = sqr(enemyPos.x-m_baseCenter.x) + sqr(enemyPos.y-m_baseCenter.y);
 
-			Bool alreadyTargeted = FALSE;
-			const Bool attackingMe = curPlayer->isSkirmishAIPlayer() && (curPlayer->getCurrentEnemy() == m_player);
-			Int k;
-			for (k=0; k<ThePlayerList->getPlayerCount(); k++) {
-				if (k==i) continue;  // don't count self.
-				Player *somePlayer = ThePlayerList->getNthPlayer(k);
-				if (somePlayer->isSkirmishAIPlayer() && (somePlayer->getCurrentEnemy()==curPlayer)) {
-					if (!isMaverickAI() || m_player->getRelationship(somePlayer->getDefaultTeam()) == ALLIES) {
-						alreadyTargeted = TRUE;
+			// GeneralsX @bugfix fbraz3 28/11/2026 Preserve exact retail acquireEnemy scoring for non-Maverick AIs (fixes 6p replay CRC regression from #463)
+			if (isMaverickAI()) {
+				Bool alreadyTargeted = FALSE;
+				const Bool attackingMe = curPlayer->isSkirmishAIPlayer() && (curPlayer->getCurrentEnemy() == m_player);
+				Int k;
+				for (k=0; k<ThePlayerList->getPlayerCount(); k++) {
+					if (k==i) continue;  // don't count self.
+					Player *somePlayer = ThePlayerList->getNthPlayer(k);
+					if (somePlayer->isSkirmishAIPlayer() && (somePlayer->getCurrentEnemy()==curPlayer)) {
+						if (m_player->getRelationship(somePlayer->getDefaultTeam()) == ALLIES) {
+							alreadyTargeted = TRUE;
+						}
 					}
 				}
-			}
-
-			if (isMaverickAI()) {
 				// GeneralsX @feature fbraz3 25/11/2026 Maverick Army converges on allied targets and finishes crippled foes
 				curDistSqr = aiEnemyCost(curDistSqr, inBadShape, alreadyTargeted, attackingMe, TRUE);
 			} else {
@@ -523,14 +523,21 @@ void AISkirmishPlayer::acquireEnemy()
 				if (inBadShape) {
 					curDistSqr = HUGE_DIST*HUGE_DIST*0.5f;
 				}
-				if (alreadyTargeted) {
-					// Some ai is already targeting this guy.  Add a distance penalty.
-					curDistSqr += (500*500);
-				}
-				if (attackingMe) {
-					// he is attacking me.  So I will (gently) prefer to attack him.
-					curDistSqr -= (25*25);
-					if (curDistSqr<0) curDistSqr = 0;
+				// See if other ai's are attacking this target.
+				// We don't want the ai's to gang up on one enemy.
+				Int k;
+				for (k=0; k<ThePlayerList->getPlayerCount(); k++) {
+					if (k==i) continue;  // don't count self.
+					Player *somePlayer = ThePlayerList->getNthPlayer(k);
+					if (somePlayer->isSkirmishAIPlayer() && (somePlayer->getCurrentEnemy()==curPlayer)) {
+						// Some ai is already targeting this guy.  Add a distance penalty.
+						curDistSqr += (500*500);
+					}
+					if (somePlayer->isSkirmishAIPlayer() && (somePlayer->getCurrentEnemy()==m_player)) {
+						// he is attacking me.  So I will (gently) prefer to attack him.
+						curDistSqr -= (25*25);
+						if (curDistSqr<0) curDistSqr = 0;
+					}
 				}
 			}
 

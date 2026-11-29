@@ -121,12 +121,14 @@ static FILE* openStatsLogFile()
 
 RecorderClass::CRCInfo::CRCInfo() :
 	m_sawCRCMismatch(FALSE),
+	m_crcCompareCount(0),
 	m_localPlayer(0)
 {}
 
 RecorderClass::CRCInfo::CRCInfo(UnsignedInt localPlayer)
 {
 	m_sawCRCMismatch = FALSE;
+	m_crcCompareCount = 0;
 	m_localPlayer = localPlayer;
 }
 
@@ -1018,6 +1020,11 @@ Bool RecorderClass::sawCRCMismatch() const
 	return m_crcInfo.sawCRCMismatch();
 }
 
+UnsignedInt RecorderClass::getCRCCompareCount() const
+{
+	return m_crcInfo.getCRCCompareCount();
+}
+
 void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool fromPlayback)
 {
 	if (fromPlayback)
@@ -1039,6 +1046,20 @@ void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool f
 		const UnsignedInt mismatchFrame = (TheGameLogic->getFrame() > m_crcInfo.GetQueueSize())
 			? (TheGameLogic->getFrame() - m_crcInfo.GetQueueSize() - 1)
 			: 0;
+
+		// GeneralsX @bugfix fbraz3 28/11/2026 Record that a post-frame-0 CRC comparison actually executed (#455).
+		if (mismatchFrame > 0)
+		{
+			m_crcInfo.incrementCRCCompareCount();
+		}
+
+		// GeneralsX @tweak fbraz3 28/11/2026 Emit Frame 100 CRC checkpoint in headless mode regardless of match/mismatch (backport from GeneralsMD).
+		if (TheGlobalData && TheGlobalData->m_headless && mismatchFrame == 100)
+		{
+			fprintf(stderr, "[GeneralsX] REPLAY_CRC_CHECKPOINT frame=%u inGame=0x%08X replay=0x%08X\n",
+				mismatchFrame, playbackCRC, newCRC);
+			fflush(stderr);
+		}
 
 		// GeneralsX @bugfix fbraz3 22/09/2026 Require mismatchFrame > 0 to report desync (#315).
 		// Frame 0 CRC compares uninitialized pre-simulation state where subtle mode differences

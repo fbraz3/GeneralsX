@@ -106,9 +106,13 @@ protected:
 		UnsignedInt getLocalPlayer() const { return m_localPlayer; }
 		void setSawCRCMismatch() { m_sawCRCMismatch = TRUE; }
 		Bool sawCRCMismatch() const { return m_sawCRCMismatch; }
+		// GeneralsX @bugfix fbraz3 28/11/2026 Track number of replay CRC comparisons performed (#455).
+		void incrementCRCCompareCount() { ++m_crcCompareCount; }
+		UnsignedInt getCRCCompareCount() const { return m_crcCompareCount; }
 
 	protected:
 		Bool m_sawCRCMismatch;
+		UnsignedInt m_crcCompareCount;
 		UnsignedInt m_localPlayer;
 		std::list<UnsignedInt> m_data;
 	};
@@ -189,6 +193,7 @@ public:
 	void logPlayerDisconnect(UnicodeString player, Int slot);
 	void logCRCMismatch();
 	Bool sawCRCMismatch() const;
+	UnsignedInt getCRCCompareCount() const;
 	void cleanUpReplayFile();										///< after a crash, send replay/debug info to a central repository
 
 	void setArchiveEnabled(Bool enable) { m_archiveReplays = enable; } ///< Enable or disable replay archiving.

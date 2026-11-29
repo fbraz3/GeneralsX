@@ -124,12 +124,14 @@ static FILE* openStatsLogFile()
 
 RecorderClass::CRCInfo::CRCInfo() :
 	m_sawCRCMismatch(FALSE),
+	m_crcCompareCount(0),
 	m_localPlayer(0)
 {}
 
 RecorderClass::CRCInfo::CRCInfo(UnsignedInt localPlayer)
 {
 	m_sawCRCMismatch = FALSE;
+	m_crcCompareCount = 0;
 	m_localPlayer = localPlayer;
 }
 
@@ -1025,6 +1027,11 @@ Bool RecorderClass::sawCRCMismatch() const
 	return m_crcInfo.sawCRCMismatch();
 }
 
+UnsignedInt RecorderClass::getCRCCompareCount() const
+{
+	return m_crcInfo.getCRCCompareCount();
+}
+
 void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool fromPlayback)
 {
 	if (fromPlayback)
@@ -1046,6 +1053,12 @@ void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool f
 		const UnsignedInt mismatchFrame = (TheGameLogic->getFrame() > m_crcInfo.GetQueueSize())
 			? (TheGameLogic->getFrame() - m_crcInfo.GetQueueSize() - 1)
 			: 0;
+
+		// GeneralsX @bugfix fbraz3 28/11/2026 Record that a post-frame-0 CRC comparison actually executed (#455).
+		if (mismatchFrame > 0)
+		{
+			m_crcInfo.incrementCRCCompareCount();
+		}
 
 		// GeneralsX @tweak Meeseeks 19/11/2026 Emit Frame 100 CRC checkpoint in headless mode regardless of match/mismatch.
 		if (TheGlobalData && TheGlobalData->m_headless && mismatchFrame == 100)

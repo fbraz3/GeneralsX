@@ -51,7 +51,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ci-cached-assets
-          key: game-assets-cache-windows-v1
+          key: game-assets-cache-windows-v2
 
       - name: Clone game assets repo (GitLab with GitHub fallback)
         if: steps.cache-assets.outputs.cache-hit != 'true'
@@ -98,25 +98,36 @@ jobs:
         if: steps.cache-assets.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force "ci-cached-assets" | Out-Null
-          $archive = Join-Path $env:RUNNER_TEMP "ci-assets-repo\generalszh.7z"
+          New-Item -ItemType Directory -Force "ci-cached-assets\generalszh", "ci-cached-assets\generals" | Out-Null
+          $zhArchive = Join-Path $env:RUNNER_TEMP "ci-assets-repo\generalszh.7z"
+          $genArchive = Join-Path $env:RUNNER_TEMP "ci-assets-repo\generals.7z"
           $key = "${{ secrets.ASSETS_KEY }}"
           if (!$key) {
             throw "ASSETS_KEY secret is required on cache miss to extract assets"
           }
-          & 7z x "-p$key" "$archive" "-oci-cached-assets" -y
+          & 7z x "-p$key" "$zhArchive" "-oci-cached-assets\generalszh" -y
           if ($LASTEXITCODE -ne 0) {
-            throw "Failed to extract game assets archive"
+            throw "Failed to extract Zero Hour game assets archive"
+          }
+          & 7z x "-p$key" "$genArchive" "-oci-cached-assets\generals" -y
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract base Generals game assets archive"
           }
 
       - name: Install game assets
         shell: pwsh
         run: |
           $assetCache = Join-Path $env:GITHUB_WORKSPACE "ci-cached-assets"
-          Copy-Item (Join-Path $assetCache "*") $env:GAME_DIR -Recurse -Force
+          $zhCache = Join-Path $assetCache "generalszh"
+          $genDir = Join-Path $assetCache "generals"
+          Copy-Item (Join-Path $zhCache "*") $env:GAME_DIR -Recurse -Force
           if (!(Get-ChildItem $env:GAME_DIR -Filter "*.big")) {
-            throw "No BIG files were installed"
+            throw "No Zero Hour BIG files were installed"
           }
+          if (!(Get-ChildItem $genDir -Filter "*.big")) {
+            throw "No base Generals BIG files were found"
+          }
+          "GEN_DIR=$genDir" >> $env:GITHUB_ENV
 
           $languageCandidates = [ordered]@{
             "BrazilianZH.big" = "brazilian"
@@ -147,6 +158,11 @@ jobs:
           & reg.exe ADD $registryPath /v InstallPath /t REG_SZ /d $env:GAME_DIR /f /reg:32
           if ($LASTEXITCODE -ne 0) {
             throw "Unable to configure the Zero Hour installation registry value"
+          }
+          $genRegistryPath = "HKCU\SOFTWARE\Electronic Arts\EA Games\Generals"
+          & reg.exe ADD $genRegistryPath /v InstallPath /t REG_SZ /d $genDir /f /reg:32
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to configure the base Generals installation registry value"
           }
           Write-Host "Configured Zero Hour language: $language"
 
@@ -213,6 +229,7 @@ jobs:
         run: |
           $passed = 0
           $failed = 0
+          $env:CNC_GENERALS_PATH = $env:GEN_DIR
           $replays = Get-ChildItem $env:REPLAYS_DIR -Filter "*.rep" | Sort-Object Name
 
           "### Replay Test Results (windows)" >> $env:GITHUB_STEP_SUMMARY
@@ -261,18 +278,26 @@ jobs:
             $completionLines = @($stdoutOutput |
               Select-String -Pattern '^Elapsed Time: \d{2}:\d{2} Game Time: (\d{2}:\d{2})/\1$')
             $completed = $completionLines.Count -gt 0
-            if (!$timedOut -and $exitCode -eq 0 -and $completed) {
+            $checkpointLines = @($output | Select-String -Pattern 'REPLAY_CRC_CHECKPOINT')
+            $hasCheckpoint = $checkpointLines.Count -gt 0
+            $hasMismatch = @($output | Select-String -Pattern 'REPLAY_CRC_MISMATCH|REPLAY_CRC_NOT_VERIFIED').Count -gt 0
+            if (!$timedOut -and $exitCode -eq 0 -and $completed -and $hasCheckpoint -and !$hasMismatch) {
               $passed++
               $completion = $completionLines[-1].Line
-              Write-Host "Replay completed: $($replay.Name) - $completion"
-              "| ``$($replay.Name)`` | $source | PASS | exit 0; $completion |" >> $env:GITHUB_STEP_SUMMARY
+              $checkpoint = $checkpointLines[0].Line.Replace("|", "/")
+              Write-Host "Replay completed: $($replay.Name) - $completion ($checkpoint)"
+              "| ``$($replay.Name)`` | $source | PASS | exit 0; $completion; $checkpoint |" >> $env:GITHUB_STEP_SUMMARY
             } else {
               $failed++
-              if (!$completed) {
+              if (!$hasCheckpoint) {
+                $detail = "missing REPLAY_CRC_CHECKPOINT (CRC was not compared)"
+              } elseif ($hasMismatch) {
+                $detail = "CRC mismatch/unverified"
+              } elseif (!$completed) {
                 $detail = "missing completed Game Time marker"
               } else {
                 $detail = ($output |
-                  Select-String -Pattern "Error|CRC|MISMATCH|Exiting|FATAL|returned with code|Cannot open replay" |
+                  Select-String -Pattern "Error|CRC|MISMATCH|NOT_VERIFIED|Exiting|FATAL|returned with code|Cannot open replay" |
                   Select-Object -Last 3).Line -join " "
               }
               if (!$detail) {
