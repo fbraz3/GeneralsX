@@ -584,9 +584,10 @@ ParticleSystemManager* SDL3GameEngine::createParticleSystemManager(Bool dummy)
 AudioManager *SDL3GameEngine::createAudioManager(Bool dummy)
 {
 	fprintf(stderr, "INFO: SDL3GameEngine::createAudioManager()\n");
+	// GeneralsX @bugfix fbraz3 28/11/2026 Return NullAudioManager in headless mode (backport from GeneralsMD).
 	if (dummy || (TheGlobalData && !TheGlobalData->m_audioOn)) {
-		fprintf(stderr, "INFO: Using NullAudioManager audio backend\n");
-		return NEW NullAudioManager;
+		fprintf(stderr, "INFO: Creating NullAudio audio backend\n");
+		return new NullAudioManager();
 	}
 
 #ifdef SAGE_USE_MINIAUDIO

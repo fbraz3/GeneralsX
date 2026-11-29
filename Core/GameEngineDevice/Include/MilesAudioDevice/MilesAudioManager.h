@@ -369,6 +369,8 @@ class MilesAudioManagerDummy : public MilesAudioManager
 	virtual AsciiString prevMusicTrack() override { return AsciiString::TheEmptyString; }
 	virtual Bool isMusicPlaying() const override { return false; }
 	virtual Bool hasMusicTrackCompleted(const AsciiString& trackName, Int numberOfTimes) const override { return false; }
+	// GeneralsX @bugfix fbraz3 28/11/2026 Treat headless dummy audio as ready when music archives are absent.
+	virtual Bool isMusicAlreadyLoaded() const override { return TRUE; }
 	//virtual void openDevice() override {}
 	//virtual void closeDevice() override {}
 	//virtual void* getDevice() override { return nullptr; }

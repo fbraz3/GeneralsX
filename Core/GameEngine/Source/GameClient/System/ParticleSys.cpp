@@ -2739,20 +2739,35 @@ void ParticleSystem::xfer( Xfer *xfer )
 	// start timestamp
 	xfer->xferUnsignedInt( &m_startTimestamp );
 
+	// GeneralsX @bugfix fbraz3 28/11/2026 Avoid writing dangling master/slave IDs when the linked system
+	// is destroyed or unsaveable (skipped by ParticleSystemManager::xfer), fixing random save load failures (#239, #329).
+	const Bool detachedFromUnsavedMaster = (xfer->getXferMode() == XFER_SAVE) &&
+		(m_masterSystem != nullptr) &&
+		(m_masterSystem->isDestroyed() || !m_masterSystem->isSaveable());
+
 	// system lifetime left
-	xfer->xferUnsignedInt( &m_systemLifetimeLeft );
+	UnsignedInt systemLifetimeLeft = detachedFromUnsavedMaster ? 0 : m_systemLifetimeLeft;
+	xfer->xferUnsignedInt( &systemLifetimeLeft );
+	if( xfer->getXferMode() == XFER_LOAD )
+		m_systemLifetimeLeft = systemLifetimeLeft;
 
 	// personality store
 	xfer->xferUnsignedInt( &m_personalityStore );
 
 	// is forever
-	xfer->xferBool( &m_isForever );
+	Bool isForever = detachedFromUnsavedMaster ? FALSE : m_isForever;
+	xfer->xferBool( &isForever );
+	if( xfer->getXferMode() == XFER_LOAD )
+		m_isForever = isForever;
 
 	// accumulated size bonus
 	xfer->xferReal( &m_accumulatedSizeBonus );
 
 	// is stopped
-	xfer->xferBool( &m_isStopped );
+	Bool isStopped = detachedFromUnsavedMaster ? TRUE : m_isStopped;
+	xfer->xferBool( &isStopped );
+	if( xfer->getXferMode() == XFER_LOAD )
+		m_isStopped = isStopped;
 
 	// we never save destroyed particle systems so there is no need to consider m_isDestroyed
 	// m_isDestroyed <-- do nothing with me
@@ -2782,10 +2797,25 @@ void ParticleSystem::xfer( Xfer *xfer )
 	xfer->xferBool( &m_isFirstPos );
 
 	// slave system id
-	xfer->xferUser( &m_slaveSystemID, sizeof( ParticleSystemID ) );
+	if( xfer->getXferMode() == XFER_SAVE )
+	{
+		ParticleSystemID slaveSystemID = (m_slaveSystem != nullptr && !m_slaveSystem->isDestroyed() && m_slaveSystem->isSaveable())
+			? m_slaveSystemID
+			: INVALID_PARTICLE_SYSTEM_ID;
+		xfer->xferUser( &slaveSystemID, sizeof( ParticleSystemID ) );
 
-	// master system
-	xfer->xferUser( &m_masterSystemID, sizeof( ParticleSystemID ) );
+		ParticleSystemID masterSystemID = (m_masterSystem != nullptr && !m_masterSystem->isDestroyed() && m_masterSystem->isSaveable())
+			? m_masterSystemID
+			: INVALID_PARTICLE_SYSTEM_ID;
+		xfer->xferUser( &masterSystemID, sizeof( ParticleSystemID ) );
+	}
+	else
+	{
+		xfer->xferUser( &m_slaveSystemID, sizeof( ParticleSystemID ) );
+
+		// master system
+		xfer->xferUser( &m_masterSystemID, sizeof( ParticleSystemID ) );
+	}
 
 	// particle count
 	UnsignedInt particleCount = m_particleCount;
@@ -2859,10 +2889,12 @@ void ParticleSystem::loadPostProcess()
 		// sanity
 		if( m_slaveSystem == nullptr || m_slaveSystem->isDestroyed() == TRUE )
 		{
-
-			DEBUG_CRASH(( "ParticleSystem::loadPostProcess - m_slaveSystem is null or destroyed" ));
-			throw SC_INVALID_DATA;
-
+			// GeneralsX @bugfix fbraz3 28/11/2026 Recover from saves referencing an unsaved/destroyed slave particle system (#239, #329).
+			fprintf( stderr, "[SAVELOAD] ParticleSystem::loadPostProcess: clearing missing/destroyed slave system ID %u on system ID %u\n",
+				static_cast<UnsignedInt>( m_slaveSystemID ), static_cast<UnsignedInt>( m_systemID ) );
+			fflush( stderr );
+			m_slaveSystem = nullptr;
+			m_slaveSystemID = INVALID_PARTICLE_SYSTEM_ID;
 		}
 
 	}
@@ -2886,10 +2918,13 @@ void ParticleSystem::loadPostProcess()
 		// sanity
 		if( m_masterSystem == nullptr || m_masterSystem->isDestroyed() == TRUE )
 		{
-
-			DEBUG_CRASH(( "ParticleSystem::loadPostProcess - m_masterSystem is null or destroyed" ));
-			throw SC_INVALID_DATA;
-
+			// GeneralsX @bugfix fbraz3 28/11/2026 Recover from saves referencing an unsaved/destroyed master particle system (#239, #329).
+			fprintf( stderr, "[SAVELOAD] ParticleSystem::loadPostProcess: detaching orphaned slave system ID %u from missing/destroyed master ID %u\n",
+				static_cast<UnsignedInt>( m_systemID ), static_cast<UnsignedInt>( m_masterSystemID ) );
+			fflush( stderr );
+			m_masterSystem = nullptr;
+			m_masterSystemID = INVALID_PARTICLE_SYSTEM_ID;
+			destroy();
 		}
 
 	}
