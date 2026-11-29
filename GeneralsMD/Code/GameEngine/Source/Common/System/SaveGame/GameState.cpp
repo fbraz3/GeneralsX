@@ -706,8 +706,25 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 		xferSaveData( &xferLoad, SNAPSHOT_SAVELOAD );
 
 	}
+	catch( XferStatus status )
+	{
+		fprintf( stderr, "[SAVELOAD] loadGame xferSaveData failed for '%s' (XferStatus=%d)\n",
+			gameInfo.filename.str(), static_cast<Int>( status ) );
+		fflush( stderr );
+		error = TRUE;
+	}
+	catch( SaveCode code )
+	{
+		fprintf( stderr, "[SAVELOAD] loadGame xferSaveData failed for '%s' (SaveCode=%d)\n",
+			gameInfo.filename.str(), static_cast<Int>( code ) );
+		fflush( stderr );
+		error = TRUE;
+	}
 	catch( ... )
 	{
+		fprintf( stderr, "[SAVELOAD] loadGame xferSaveData failed for '%s' (unknown exception)\n",
+			gameInfo.filename.str() );
+		fflush( stderr );
 		error = TRUE;
 	}
 
@@ -722,8 +739,25 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 		// do the post-process from a save game load
 		gameStatePostProcessLoad();
 	}
+	catch( XferStatus status )
+	{
+		fprintf( stderr, "[SAVELOAD] loadGame post-process failed for '%s' (XferStatus=%d)\n",
+			gameInfo.filename.str(), static_cast<Int>( status ) );
+		fflush( stderr );
+		error = TRUE;
+	}
+	catch( SaveCode code )
+	{
+		fprintf( stderr, "[SAVELOAD] loadGame post-process failed for '%s' (SaveCode=%d)\n",
+			gameInfo.filename.str(), static_cast<Int>( code ) );
+		fflush( stderr );
+		error = TRUE;
+	}
 	catch (...)
 	{
+		fprintf( stderr, "[SAVELOAD] loadGame post-process failed for '%s' (unknown exception)\n",
+			gameInfo.filename.str() );
+		fflush( stderr );
 		error = TRUE;
 	}
 
@@ -1677,7 +1711,9 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 				}
 				catch( ... )
 				{
-
+					fprintf( stderr, "[SAVELOAD] Error loading block '%s' in file '%s'\n",
+						blockInfo->blockName.str(), xfer->getIdentifier().str() );
+					fflush( stderr );
 					DEBUG_CRASH(( "Error loading block '%s' in file '%s'",
 												blockInfo->blockName.str(), xfer->getIdentifier().str() ));
 					throw;
