@@ -26,7 +26,8 @@
 ** Based on fighter19 reference implementation.
 */
 
-#ifndef _WIN32
+// GeneralsX @feature fbraz 26/11/2026 Enable SDL3 windowing and input on Windows builds
+#if defined(SAGE_USE_SDL3) || !defined(_WIN32)
 
 #include "SDL3GameEngine.h"
 #include "NullAudioDevice/NullAudioManager.h"
@@ -54,8 +55,11 @@
 #include "StdDevice/Common/StdLocalFileSystem.h"
 #include "Common/BIGFileSystem.h"
 #include "Common/GlobalData.h"
+#include "Common/MessageStream.h"
 #include <SDL3/SDL.h>
+#ifndef _WIN32
 #include <SDL3/SDL_vulkan.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -270,15 +274,22 @@ void SDL3GameEngine::pollSDL3Events(void)
 	while (SDL_PollEvent(&event)) {
 		switch (event.type) {
 			case SDL_EVENT_QUIT:
-				m_quitting = true;
-				break;
-
 			case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-				m_quitting = true;
+				// GeneralsX @bugfix fbraz3 26/11/2026 Route window close through instant-quit message when MessageStream is ready.
+				if (!m_quitting) {
+					if (TheMessageStream && TheMessageStream->isReadyForMessages()) {
+						TheMessageStream->appendMessage(GameMessage::MSG_META_DEMO_INSTANT_QUIT);
+					} else {
+						m_quitting = true;
+					}
+				}
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
 				m_IsActive = true;
+				if (TheAudio) {
+					TheAudio->unmuteAudio(AudioManager::MuteAudioReason_WindowFocus);
+				}
 				if (TheMouse) {
 					TheMouse->regainFocus();
 					TheMouse->refreshCursorCapture();
@@ -287,6 +298,9 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				m_IsActive = false;
+				if (TheAudio) {
+					TheAudio->muteAudio(AudioManager::MuteAudioReason_WindowFocus);
+				}
 				if (m_IsTextInputActive) {
 					SDL_StopTextInput(m_SDLWindow);
 					m_IsTextInputActive = false;
@@ -583,8 +597,8 @@ AudioManager *SDL3GameEngine::createAudioManager(Bool dummy)
 	fprintf(stderr, "INFO: Using OpenAL audio backend\n");
 	return NEW OpenALAudioManager;
 #else
-	fprintf(stderr, "INFO: No audio backend available - using AudioManagerDummy\n");
-	return NEW AudioManagerDummy;
+	fprintf(stderr, "INFO: No audio backend available - using NullAudioManager\n");
+	return NEW NullAudioManager;
 #endif
 }
 
