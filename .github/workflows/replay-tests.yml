@@ -397,8 +397,8 @@ jobs:
             if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
               if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
                 echo "Branch $TARGET_BRANCH exists. Checking out..."
-                git fetch origin "$TARGET_BRANCH"
-                git checkout "$TARGET_BRANCH"
+                git fetch origin "$TARGET_BRANCH" || return 1
+                git checkout "$TARGET_BRANCH" || return 1
               fi
             fi
             return 0
