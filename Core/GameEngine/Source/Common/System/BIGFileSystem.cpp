@@ -40,9 +40,11 @@
 
 #include "Utility/endian_compat.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #if defined(_UNIX)
 #include <strings.h>
@@ -897,6 +899,26 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 	return loadArchiveFilesFromDirectory(dir, fileMask, overwrite, TRUE);
 }
 
+// GeneralsX @bugfix felipebraz 29/11/2026 Restore first-archive-wins name order when overwrite=TRUE.
+// ArchiveFileSystem::loadIntoDirectoryTree(archive, TRUE) inserts each archive at index 0,
+// so iterating FilenameList in reverse ensures lexicographically earlier archives (e.g. 01_ before 12_) win.
+// Reference: https://github.com/OKJID/GameClient/commit/307af4f2ca10517eaae0c21432f14a7036c29ea6
+static std::vector<const AsciiString *> archivesInLoadOrder(const FilenameList &filenameList, Bool overwrite)
+{
+	std::vector<const AsciiString *> archives;
+	archives.reserve(filenameList.size());
+
+	for (FilenameList::const_iterator it = filenameList.begin(); it != filenameList.end(); ++it) {
+		archives.push_back(&(*it));
+	}
+
+	if (overwrite) {
+		std::reverse(archives.begin(), archives.end());
+	}
+
+	return archives;
+}
+
 Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString fileMask, Bool overwrite, Bool allowPatchPrecedence) {
 	FilenameList filenameList;
 	TheLocalFileSystem->getFileListInDirectory(dir, "", fileMask, filenameList, TRUE);
@@ -910,21 +932,20 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 	FilenameList normalFilenameList;
 
 	Bool actuallyAdded = FALSE;
-	FilenameListIter it = filenameList.begin();
-	while (it != filenameList.end()) {
+	for (const AsciiString *entry : archivesInLoadOrder(filenameList, overwrite)) {
+		const AsciiString &filename = *entry;
 #if RTS_ZEROHOUR
 		// TheSuperHackers @bugfix bobtista 18/11/2025 Skip duplicate INIZH.big in Data\INI to prevent CRC mismatches.
 		// English, Chinese, and Korean SKUs shipped with two INIZH.big files (one in Run directory, one in Run\Data\INI).
 		// The DeleteFile cleanup doesn't work on EA App/Origin installs because the folder is not writable, so we skip loading it instead.
-		if (it->endsWithNoCase("Data\\INI\\INIZH.big") || it->endsWithNoCase("Data/INI/INIZH.big")) {
-			it++;
+		if (filename.endsWithNoCase("Data\\INI\\INIZH.big") || filename.endsWithNoCase("Data/INI/INIZH.big")) {
 			continue;
 		}
 
 		// GeneralsX @bugfix fbraz3 04/11/2026 Skip nested ZH_Generals subdirectory during the primary Zero Hour scan
 		// so loadBaseGeneralsAssetsForZH mounts base Generals archives afterward without patch precedence.
-		if (allowPatchPrecedence && it->getLength() > dir.getLength()) {
-			const char *subPath = it->str() + dir.getLength();
+		if (allowPatchPrecedence && filename.getLength() > dir.getLength()) {
+			const char *subPath = filename.str() + dir.getLength();
 			while (*subPath == '/' || *subPath == '\\') {
 				subPath++;
 			}
@@ -933,33 +954,28 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 				sub.startsWithNoCase("ZH_Generals\\") ||
 				strstr(subPath, "/ZH_Generals/") != nullptr ||
 				strstr(subPath, "\\ZH_Generals\\") != nullptr) {
-				it++;
 				continue;
 			}
 		}
 #endif
 
 		// GeneralsX @feature fbraz3 04/11/2026 Defer generalsx*.big to ensure it is mounted last with highest precedence during primary scan
-		if (allowPatchPrecedence && isGeneralsXArchiveFilename(*it)) {
-			generalsxFilenameList.insert(*it);
-		} else if (isPatchArchiveFilename(*it)) {
-			patchFilenameList.insert(*it);
+		if (allowPatchPrecedence && isGeneralsXArchiveFilename(filename)) {
+			generalsxFilenameList.insert(filename);
+		} else if (isPatchArchiveFilename(filename)) {
+			patchFilenameList.insert(filename);
 		} else if (!allowPatchPrecedence && !overwrite) {
-			normalFilenameList.insert(*it);
-		} else if (loadOneArchiveFile(*it, overwrite)) {
+			normalFilenameList.insert(filename);
+		} else if (loadOneArchiveFile(filename, overwrite)) {
 			actuallyAdded = TRUE;
 		}
-
-		it++;
 	}
 
-	FilenameListIter patchIt = patchFilenameList.begin();
-	while (patchIt != patchFilenameList.end()) {
-		if (loadOneArchiveFile(*patchIt, allowPatchPrecedence ? TRUE : overwrite)) {
+	const Bool patchOverwrite = allowPatchPrecedence ? TRUE : overwrite;
+	for (const AsciiString *entry : archivesInLoadOrder(patchFilenameList, patchOverwrite)) {
+		if (loadOneArchiveFile(*entry, patchOverwrite)) {
 			actuallyAdded = TRUE;
 		}
-
-		patchIt++;
 	}
 
 	if (!allowPatchPrecedence && !overwrite) {
