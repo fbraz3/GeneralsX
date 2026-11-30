@@ -102,10 +102,16 @@ protected:
 			m_ownedGlobalData = new GlobalData;
 			TheWritableGlobalData = m_ownedGlobalData;
 		}
+		m_previousModBIG = TheWritableGlobalData->m_modBIG;
+		m_previousModDir = TheWritableGlobalData->m_modDir;
+		TheWritableGlobalData->m_modBIG.clear();
+		TheWritableGlobalData->m_modDir.clear();
 	}
 
 	void TearDown() override
 	{
+		TheWritableGlobalData->m_modBIG = m_previousModBIG;
+		TheWritableGlobalData->m_modDir = m_previousModDir;
 		if (m_ownedGlobalData != nullptr) {
 			delete m_ownedGlobalData;
 			m_ownedGlobalData = nullptr;
@@ -132,6 +138,8 @@ protected:
 
 	GlobalData *m_previousGlobalData = nullptr;
 	GlobalData *m_ownedGlobalData = nullptr;
+	AsciiString m_previousModBIG;
+	AsciiString m_previousModDir;
 };
 
 } // namespace
