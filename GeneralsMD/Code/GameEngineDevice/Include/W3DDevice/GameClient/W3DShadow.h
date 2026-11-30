@@ -26,13 +26,14 @@
 
 #include "WWMath/matrix4.h"
 #include "GameClient/Shadow.h"
-#include "WW3D2/dx8wrapper.h"
 
 class Drawable;	//forward reference
 
 // ShadowManager -------------------------------------------------------------
-// GeneralsX @bugfix fbraz3 12/10/2026 Register W3DShadowManager as DX8_CleanupHook to release/reacquire D3D resources across resets
-class W3DShadowManager : public DX8_CleanupHook
+// GeneralsX @bugfix Claude 30/11/2026 Not a DX8_CleanupHook: BaseHeightMapRenderObjClass already releases and reacquires the
+// shadow resources on every device reset. Registering here as well ran ReAcquireResources twice per reset, orphaning a
+// D3DPOOL_DEFAULT index buffer that made every later IDirect3DDevice9::Reset fail on native Windows Direct3D 9.
+class W3DShadowManager
 {
 
 public:
@@ -59,8 +60,8 @@ public:
 
 	// rendering
 	void RenderShadows();
-	virtual void ReleaseResources() override;
-	virtual void ReAcquireResources() override;
+	void ReleaseResources();
+	void ReAcquireResources();
 
 protected:
 
