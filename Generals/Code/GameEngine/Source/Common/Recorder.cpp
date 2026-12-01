@@ -1054,8 +1054,8 @@ void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool f
 			m_crcInfo.incrementCRCCompareCount();
 		}
 
-		// GeneralsX @tweak fbraz3 28/11/2026 Emit Frame 100 CRC checkpoint in headless mode regardless of match/mismatch (backport from GeneralsMD).
-		if (TheGlobalData && TheGlobalData->m_headless && mismatchFrame == 100)
+		// GeneralsX @tweak fbraz3 28/11/2026 Emit the first standard CRC checkpoint in headless mode regardless of match/mismatch (backport from GeneralsMD).
+		if (TheGlobalData && TheGlobalData->m_headless && mismatchFrame == logicFramesFromBaseFrames(100))
 		{
 			fprintf(stderr, "[GeneralsX] REPLAY_CRC_CHECKPOINT frame=%u inGame=0x%08X replay=0x%08X\n",
 				mismatchFrame, playbackCRC, newCRC);

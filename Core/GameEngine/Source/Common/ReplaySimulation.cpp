@@ -125,11 +125,12 @@ int ReplaySimulation::simulateReplaysInThisProcess(const std::vector<AsciiString
 			if (!TheRecorder->sawCRCMismatch())
 			{
 				const UnsignedInt crcCompareCount = TheRecorder->getCRCCompareCount();
-				const UnsignedInt minFramesForCRC = REPLAY_CRC_INTERVAL > 0 ? static_cast<UnsignedInt>(REPLAY_CRC_INTERVAL) : 100u;
+				// GeneralsX @bugfix Captain97r 01/12/2026 Validate against the interval stored in this replay.
+				const UnsignedInt minFramesForCRC = static_cast<UnsignedInt>(TheRecorder->getGameInfo()->getCRCInterval());
 				if (TheRecorder->getPlaybackFrameCount() >= minFramesForCRC && crcCompareCount == 0)
 				{
-					fprintf(stderr, "[GeneralsX] REPLAY_CRC_NOT_VERIFIED frameCount=%u crcInterval=%d comparisons=0\n",
-						TheRecorder->getPlaybackFrameCount(), REPLAY_CRC_INTERVAL);
+					fprintf(stderr, "[GeneralsX] REPLAY_CRC_NOT_VERIFIED frameCount=%u crcInterval=%u comparisons=0\n",
+						TheRecorder->getPlaybackFrameCount(), minFramesForCRC);
 					fflush(stderr);
 					printf("Error: Replay finished without comparing any CRC\n");
 					fflush(stdout);

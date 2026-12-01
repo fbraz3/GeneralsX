@@ -5,6 +5,7 @@
  * Usage:
  *   node scripts/qa/smoke/run-wasm-replay.mjs <replay.rep> [--runtime path/to/GeneralsXZH.js]
  *        [--zh-dir /path/to/GeneralsZH] [--gen-dir /path/to/Generals] [--user-data /path/to/UserData]
+ *        [--checkpoint-frame 100|200] [--expect-crc hex]
  */
 
 import fs from "node:fs";
@@ -20,6 +21,8 @@ function parseArgs(argv) {
     genDir: process.env.CNC_GENERALS_PATH || "",
     userData: "",
     ignoreSyncErrors: false,
+    // GeneralsX @feature Captain97r 01/12/2026 Check frame 100 by default and frame 200 for a 60 Hz replay.
+    checkpointFrame: "100",
     expectCrc: "",
   };
   for (let i = 2; i < argv.length; i++) {
@@ -30,6 +33,13 @@ function parseArgs(argv) {
     else if (arg === "--user-data" && argv[i + 1]) args.userData = argv[++i];
     else if (arg === "--ignore-sync-errors") args.ignoreSyncErrors = true;
     else if (arg === "--expect-crc" && argv[i + 1]) args.expectCrc = argv[++i].replace(/^0x/i, "").toUpperCase();
+    else if (arg === "--checkpoint-frame") {
+      args.checkpointFrame = argv[++i];
+      if (args.checkpointFrame !== "100" && args.checkpointFrame !== "200") {
+        console.error("ERROR: --checkpoint-frame requires 100 (30 Hz) or 200 (60 Hz).");
+        process.exit(2);
+      }
+    }
     else if (!arg.startsWith("-") && !args.replay) args.replay = arg;
   }
   return args;
@@ -67,7 +77,7 @@ function firstExistingDir(candidates) {
 
 const opts = parseArgs(process.argv);
 if (!opts.replay || !fs.existsSync(opts.replay)) {
-  console.error(`Usage: node run-wasm-replay.mjs <replay.rep> [--runtime GeneralsXZH.js]`);
+  console.error(`Usage: node run-wasm-replay.mjs <replay.rep> [--runtime GeneralsXZH.js] [--checkpoint-frame 100|200]`);
   process.exit(2);
 }
 
@@ -128,20 +138,17 @@ const dataPath = path.join(runtimeDir, "GeneralsXZH.data");
 
 let exitCode = 0;
 let sawReplayMismatch = false;
-let observedFrame100Crc = "";
+let observedCheckpointCrc = "";
 const inspectLogLine = (line) => {
   if (typeof line !== "string") return;
   if (line.includes("REPLAY_CRC_MISMATCH") || line.includes("REPLAY_CRC_NOT_VERIFIED")) {
     sawReplayMismatch = true;
     exitCode = 1;
   }
-  const checkpoint = line.match(/REPLAY_CRC_CHECKPOINT\s+frame=100\s+inGame=0x([0-9A-Fa-f]{8})/);
-  if (checkpoint && !observedFrame100Crc) {
-    observedFrame100Crc = checkpoint[1].toUpperCase();
-  }
-  const f100 = line.match(/CRC Mismatch in Frame 100 \(ignored\) InGame:([0-9A-Fa-f]{8})/);
-  if (f100 && !observedFrame100Crc) {
-    observedFrame100Crc = f100[1].toUpperCase();
+  const checkpoint = line.match(/REPLAY_CRC_CHECKPOINT\s+frame=(\d+)\s+inGame=0x([0-9A-Fa-f]{8})/)
+    || line.match(/CRC Mismatch in Frame (\d+) \(ignored\) InGame:([0-9A-Fa-f]{8})/);
+  if (checkpoint && checkpoint[1] === opts.checkpointFrame && !observedCheckpointCrc) {
+    observedCheckpointCrc = checkpoint[2].toUpperCase();
   }
   const m = line.match(/(?:GameMain\(\) returned with code|Exiting with code)\s+(-?\d+)/);
   if (m) {
@@ -160,19 +167,19 @@ engineArgs.push("-replay", vfsReplayPath);
 
 const finalizeExitCode = (runtimeCode = 0) => {
   let finalCode = runtimeCode !== 0 ? runtimeCode : (exitCode || (sawReplayMismatch ? 1 : 0));
-  if (finalCode === 0 && !observedFrame100Crc) {
-    console.error("ERROR: Replay exited 0 without observing a Frame 100 REPLAY_CRC_CHECKPOINT.");
+  if (finalCode === 0 && !observedCheckpointCrc) {
+    console.error(`ERROR: Replay exited 0 without observing a Frame ${opts.checkpointFrame} REPLAY_CRC_CHECKPOINT.`);
     finalCode = 1;
   }
   if (opts.expectCrc) {
-    if (!observedFrame100Crc) {
-      console.error(`ERROR: Expected Frame 100 InGame CRC 0x${opts.expectCrc}, but no Frame 100 checkpoint was observed.`);
+    if (!observedCheckpointCrc) {
+      console.error(`ERROR: Expected Frame ${opts.checkpointFrame} InGame CRC 0x${opts.expectCrc}, but no Frame ${opts.checkpointFrame} checkpoint was observed.`);
       finalCode = 1;
-    } else if (observedFrame100Crc !== opts.expectCrc) {
-      console.error(`ERROR: Frame 100 InGame CRC mismatch: got 0x${observedFrame100Crc}, expected 0x${opts.expectCrc}`);
+    } else if (observedCheckpointCrc !== opts.expectCrc) {
+      console.error(`ERROR: Frame ${opts.checkpointFrame} InGame CRC mismatch: got 0x${observedCheckpointCrc}, expected 0x${opts.expectCrc}`);
       finalCode = 1;
     } else {
-      console.log(`VERIFIED Frame 100 InGame CRC: 0x${observedFrame100Crc}`);
+      console.log(`VERIFIED Frame ${opts.checkpointFrame} InGame CRC: 0x${observedCheckpointCrc}`);
     }
   }
   return finalCode;
