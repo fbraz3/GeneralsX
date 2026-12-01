@@ -144,13 +144,10 @@ W3DShadowManager::W3DShadowManager()
 
 	TheW3DVolumetricShadowManager = NEW W3DVolumetricShadowManager;
 	TheProjectedShadowManager = TheW3DProjectedShadowManager = NEW W3DProjectedShadowManager;
-	// GeneralsX @bugfix fbraz3 12/10/2026 Register cleanup hook for device resets
-	DX8Wrapper::AddCleanupHook(this);
 }
 
 W3DShadowManager::~W3DShadowManager()
 {
-	DX8Wrapper::RemoveCleanupHook(this);
 	delete TheW3DVolumetricShadowManager;
 	TheW3DVolumetricShadowManager = nullptr;
 	delete TheW3DProjectedShadowManager;
