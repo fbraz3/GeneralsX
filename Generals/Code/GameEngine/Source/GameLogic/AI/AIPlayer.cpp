@@ -55,9 +55,11 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/AutoHealBehavior.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
+#include "GameLogic/Module/PropagandaTowerBehavior.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/UpdateModule.h"
@@ -94,6 +96,7 @@ m_curWarehouseID(INVALID_ID),
 m_isMaverickAI(false),
 m_scoutTimer(1),
 m_startIntelFrame(0),
+m_maverickLastEnemyFrame(0),
 m_expansionTimer(60 * LOGICFRAMES_PER_SECOND),
 m_capturerID(INVALID_ID),
 m_hijackerID(INVALID_ID),
@@ -103,6 +106,7 @@ m_captureTimer(5 * LOGICFRAMES_PER_SECOND),
 m_hijackTimer(5 * LOGICFRAMES_PER_SECOND)
 {
 	m_frameLastBuildingBuilt = TheGameLogic->getFrame();
+	m_maverickLastEnemyPos.zero();
 	p->setCanBuildUnits(false); // turn off ai production by default.
 
 	Int i;
@@ -1685,6 +1689,69 @@ Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 	return false;
 }
 
+// GeneralsX @feature fbraz3 01/12/2026 Fog-of-War reactive team scoring helpers for Maverick AI (Ciclo 2)
+static Bool maverickKnowsAbout( const Object *obj, Int observerNdx );
+static Bool maverickIsMobileHealer( const Object *obj );
+
+static Bool maverickTemplateHasModule( const ThingTemplate *tmpl, const char *moduleName )
+{
+	if( tmpl == nullptr || moduleName == nullptr )
+		return FALSE;
+	const ModuleInfo &modInfo = tmpl->getBehaviorModuleInfo();
+	for( Int i = 0; i < modInfo.getCount(); ++i )
+	{
+		if( modInfo.getNthName( i ) == moduleName )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static Bool maverickTemplateHasContain( const ThingTemplate *tmpl )
+{
+	if( tmpl == nullptr )
+		return FALSE;
+	const ModuleInfo &modInfo = tmpl->getBehaviorModuleInfo();
+	for( Int i = 0; i < modInfo.getCount(); ++i )
+	{
+		if( strstr( modInfo.getNthName( i ).str(), "Contain" ) != nullptr )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static Bool maverickTemplateCanAttackAir( const ThingTemplate *tmpl )
+{
+	if( tmpl == nullptr )
+		return FALSE;
+	const WeaponTemplateSetVector &sets = tmpl->getWeaponTemplateSets();
+	for( size_t s = 0; s < sets.size(); ++s )
+	{
+		for( Int slot = 0; slot < WEAPONSLOT_COUNT; ++slot )
+		{
+			const WeaponTemplate *wt = sets[s].getNth( (WeaponSlotType)slot );
+			if( wt && (wt->getAntiMask() & WEAPON_ANTI_AIRBORNE_VEHICLE) != 0 )
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static Bool maverickTemplatePreferredAgainst( const ThingTemplate *tmpl, KindOfType kind )
+{
+	if( tmpl == nullptr )
+		return FALSE;
+	const WeaponTemplateSetVector &sets = tmpl->getWeaponTemplateSets();
+	for( size_t s = 0; s < sets.size(); ++s )
+	{
+		for( Int slot = 0; slot < WEAPONSLOT_COUNT; ++slot )
+		{
+			if( sets[s].getNthPreferredAgainstMask( (WeaponSlotType)slot ).test( kind ) )
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Determine the next team to build.  Return true if one was selected. */
 // ------------------------------------------------------------------------------------------------
@@ -1735,20 +1802,115 @@ Bool AIPlayer::selectTeamToBuild()
 		}
 	}
 
-	// pick a random team from the hi-priority set
-	Int which = GameLogicRandomValue( 0, count-1 );
-
 	TeamPrototype *teamProto = nullptr;
-	Int i = 0;
-	for (t = candidateList.begin(); t != candidateList.end(); ++t)
-	{
-		if (i == which)
-		{
-			teamProto = (*t);
-			break;
+	if (isMaverickAI() && count > 1) {
+		// GeneralsX @feature fbraz3 01/12/2026 Score candidate teams against Fog-of-War enemy intel and army gaps
+		Int enemyAir = 0, enemyStealth = 0, enemyArmor = 0, enemyInfantry = 0;
+		Int myCombatGround = 0, myAntiAir = 0, myDetectors = 0, myMobileHealers = 0;
+		const Int me = m_player->getPlayerIndex();
+		static const NameKeyType key_StealthDetectorUpdate = NAMEKEY("StealthDetectorUpdate");
+
+		for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
+			if (obj->isEffectivelyDead() || obj->isKindOf(KINDOF_PROJECTILE))
+				continue;
+			if (obj->getControllingPlayer() == m_player) {
+				if (maverickIsMobileHealer(obj))
+					++myMobileHealers;
+				if (!obj->isKindOf(KINDOF_STRUCTURE) && obj->findUpdateModule(key_StealthDetectorUpdate) != nullptr)
+					++myDetectors;
+				if (!obj->isKindOf(KINDOF_STRUCTURE) && !obj->isKindOf(KINDOF_DOZER) && !obj->isKindOf(KINDOF_HARVESTER)) {
+					if (obj->isKindOf(KINDOF_CAN_ATTACK) && !obj->isKindOf(KINDOF_AIRCRAFT))
+						++myCombatGround;
+					if (maverickTemplateCanAttackAir(obj->getTemplate()))
+						++myAntiAir;
+				}
+			} else if (m_player->getRelationship(obj->getTeam()) == ENEMIES && maverickKnowsAbout(obj, me)) {
+				if (obj->isKindOf(KINDOF_AIRCRAFT) || obj->isKindOf(KINDOF_FS_AIRFIELD))
+					++enemyAir;
+				if (obj->testStatus(OBJECT_STATUS_STEALTHED) || obj->isKindOf(KINDOF_STEALTH_GARRISON) ||
+					strstr(obj->getTemplate()->getName().str(), "Palace") != nullptr ||
+					strstr(obj->getTemplate()->getName().str(), "Propaganda") != nullptr)
+					++enemyStealth;
+				if (obj->isKindOf(KINDOF_VEHICLE) && obj->isKindOf(KINDOF_CAN_ATTACK) &&
+					!obj->isKindOf(KINDOF_AIRCRAFT) && !obj->isKindOf(KINDOF_DOZER) && !obj->isKindOf(KINDOF_HARVESTER))
+					++enemyArmor;
+				if (obj->isKindOf(KINDOF_INFANTRY) && obj->isKindOf(KINDOF_CAN_ATTACK))
+					++enemyInfantry;
+			}
 		}
 
-		i++;
+		Int bestScore = -99999;
+		Player::PlayerTeamList bestList;
+		Int bestCount = 0;
+		for (t = candidateList.begin(); t != candidateList.end(); ++t) {
+			TeamPrototype *cand = (*t);
+			const TeamTemplateInfo *tInfo = cand->getTemplateInfo();
+			Int score = 0;
+			Int totalUnits = 0;
+			Bool hasGroundAttacker = FALSE;
+			for (Int u = 0; u < tInfo->m_numUnitsInfo; ++u) {
+				const Int units = tInfo->m_unitsInfo[u].maxUnits;
+				if (units <= 0)
+					continue;
+				totalUnits += units;
+				const ThingTemplate *ut = TheThingFactory->findTemplate(tInfo->m_unitsInfo[u].unitThingName);
+				if (ut == nullptr)
+					continue;
+				const Bool isHealer = !ut->isKindOf(KINDOF_CAN_ATTACK) && maverickTemplateHasModule(ut, "AutoHealBehavior");
+				const Bool isPureAA = maverickTemplateCanAttackAir(ut) && !maverickTemplatePreferredAgainst(ut, KINDOF_VEHICLE) && !maverickTemplatePreferredAgainst(ut, KINDOF_INFANTRY);
+				if (ut->isKindOf(KINDOF_CAN_ATTACK) && !isHealer && !isPureAA)
+					hasGroundAttacker = TRUE;
+				if (maverickTemplateCanAttackAir(ut))
+					score += (enemyAir > 0 ? (myAntiAir < 2 ? 45 : 30) : 5) * units;
+				if (maverickTemplateHasModule(ut, "StealthDetectorUpdate"))
+					score += (enemyStealth > 0 && myDetectors < 2 ? 35 : 5);
+				if (maverickTemplatePreferredAgainst(ut, KINDOF_VEHICLE) && enemyArmor >= 3)
+					score += 20 * units;
+				if (maverickTemplatePreferredAgainst(ut, KINDOF_INFANTRY) && enemyInfantry >= 4)
+					score += 20 * units;
+				if (isHealer)
+					score += (myMobileHealers == 0 && myCombatGround >= 2 ? 30 : 2);
+				if (maverickTemplateHasModule(ut, "PropagandaTowerBehavior"))
+					score += 15;
+				if (maverickTemplateHasContain(ut))
+					score += 15;
+			}
+			// GeneralsX @feature fbraz3 01/12/2026 Avoid picking lone support/AA-only teams as solo attack waves
+			if (totalUnits <= 1 && !hasGroundAttacker)
+				score -= 100;
+			if (score > bestScore) {
+				bestScore = score;
+				bestList.clear();
+				bestList.push_back(cand);
+				bestCount = 1;
+			} else if (score == bestScore) {
+				bestList.push_back(cand);
+				++bestCount;
+			}
+		}
+		Int which = GameLogicRandomValue(0, bestCount - 1);
+		Int i = 0;
+		for (t = bestList.begin(); t != bestList.end(); ++t, ++i) {
+			if (i == which) {
+				teamProto = (*t);
+				break;
+			}
+		}
+	} else {
+		// pick a random team from the hi-priority set
+		Int which = GameLogicRandomValue( 0, count-1 );
+
+		Int i = 0;
+		for (t = candidateList.begin(); t != candidateList.end(); ++t)
+		{
+			if (i == which)
+			{
+				teamProto = (*t);
+				break;
+			}
+
+			i++;
+		}
 	}
 	if (teamProto) {
 		if (!teamProto->getTemplateInfo()->m_hasHomeLocation && !isSkirmishAI()) {
@@ -2742,6 +2904,10 @@ void AIPlayer::doTeamBuilding()
 	if (m_player->getCanBuildUnits()) {
 		// See if we are ready to start trying a team.
 		if (!m_readyToBuildTeam) {
+			// GeneralsX @feature fbraz3 01/12/2026 Accelerate team cadence when Maverick floats surplus cash
+			if (isMaverickAI() && m_player->getMoney()->countMoney() >= 3000 && m_teamTimer > 2 * LOGICFRAMES_PER_SECOND) {
+				m_teamTimer = 2 * LOGICFRAMES_PER_SECOND;
+			}
 			m_teamTimer--;
 			if (m_teamTimer<=0) {
 				m_readyToBuildTeam = true;
@@ -2824,10 +2990,16 @@ void AIPlayer::doUpgradesAndSkills()
 		Int i;
 		for (i=0; i<skillset->m_numSkills; i++) {
 			ScienceType science = skillset->m_skills[i];
-			if (isMaverickAI() && !m_player->hasScience(science)) {
-				const Int cost = TheScienceStore->getSciencePurchaseCost(science);
-				if (cost > m_player->getSciencePurchasePoints()) {
-					break;
+			if (isMaverickAI()) {
+				// GeneralsX @feature fbraz3 01/12/2026 Skip low-value Repair powers so Maverick buys combat/recon/eco powers
+				if (strstr(TheScienceStore->getInternalNameForScience(science).str(), "Repair") != nullptr) {
+					continue;
+				}
+				if (!m_player->hasScience(science)) {
+					const Int cost = TheScienceStore->getSciencePurchaseCost(science);
+					if (cost > m_player->getSciencePurchasePoints()) {
+						break;
+					}
 				}
 			}
 			if (m_player->isCapableOfPurchasingScience(science)) {
@@ -3323,6 +3495,8 @@ void AIPlayer::xfer( Xfer *xfer )
 		xfer->xferBool( &m_isMaverickAI );
 		xfer->xferInt( &m_scoutTimer );
 		xfer->xferUnsignedInt( &m_startIntelFrame );
+		xfer->xferCoord3D( &m_maverickLastEnemyPos );
+		xfer->xferUnsignedInt( &m_maverickLastEnemyFrame );
 		xfer->xferInt( &m_expansionTimer );
 		xfer->xferObjectID( &m_capturerID );
 		xfer->xferObjectID( &m_hijackerID );
@@ -4109,6 +4283,88 @@ void AIPlayer::doScouting()
 		return;
 	m_scoutTimer = 2 * LOGICFRAMES_PER_SECOND;
 
+	const UnsignedInt now = TheGameLogic->getFrame();
+	const Int me = m_player->getPlayerIndex();
+
+	// GeneralsX @feature fbraz3 01/12/2026 Remember last seen enemy position across Fog of War & trigger ready recon powers
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->isEffectivelyDead() || obj->isKindOf( KINDOF_PROJECTILE ) )
+			continue;
+		if( m_player->getRelationship( obj->getTeam() ) == ENEMIES && maverickKnowsAbout( obj, me ) )
+		{
+			if( obj->isKindOf( KINDOF_STRUCTURE ) || obj->isKindOf( KINDOF_CAN_ATTACK ) )
+			{
+				m_maverickLastEnemyPos = *obj->getPosition();
+				m_maverickLastEnemyFrame = now;
+				if( obj->isKindOf( KINDOF_CAN_ATTACK ) )
+					break;
+			}
+		}
+	}
+
+	// Fire ready map-reveal powers (Spy Satellite, Spy Drone, Radar Van Scan) on fogged threats or unsearched starts
+	static const SpecialPowerType kReconPowers[] = { SPECIAL_SPY_SATELLITE, SPECIAL_SPY_DRONE, SPECIAL_RADAR_VAN_SCAN };
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->isEffectivelyDead() || obj->getControllingPlayer() != m_player )
+			continue;
+		for( Int p = 0; p < 3; ++p )
+		{
+			SpecialPowerModuleInterface *mod = obj->findSpecialPowerModuleInterface( kReconPowers[p] );
+			if( mod == nullptr || !mod->isReady() )
+				continue;
+
+			Coord3D reconTarget;
+			Bool hasReconTarget = FALSE;
+			if( m_maverickLastEnemyFrame > 0 && (now - m_maverickLastEnemyFrame) <= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
+				ThePartitionManager->getShroudStatusForPlayer( me, &m_maverickLastEnemyPos ) != CELLSHROUD_CLEAR )
+			{
+				reconTarget = m_maverickLastEnemyPos;
+				hasReconTarget = TRUE;
+			}
+			else
+			{
+				UnsignedInt oldestSeen = now;
+				for( Int startNdx = 0; startNdx < MAX_PLAYER_COUNT; ++startNdx )
+				{
+					Coord3D there;
+					if( !maverickStartPositionLoc( startNdx, &there ) )
+						continue;
+					if( !m_startChecked[startNdx] || m_startOccupied[startNdx] )
+					{
+						if( ThePartitionManager->getShroudStatusForPlayer( me, &there ) != CELLSHROUD_CLEAR &&
+							(!hasReconTarget || m_scoutSeenFrame[startNdx] < oldestSeen) )
+						{
+							oldestSeen = m_scoutSeenFrame[startNdx];
+							reconTarget = there;
+							hasReconTarget = TRUE;
+						}
+					}
+				}
+			}
+			if( !hasReconTarget )
+			{
+				for( Object *sup = TheGameLogic->getFirstObject(); sup; sup = sup->getNextObject() )
+				{
+					if( sup->isEffectivelyDead() )
+						continue;
+					if( sup->isKindOf( KINDOF_SUPPLY_SOURCE ) &&
+						ThePartitionManager->getShroudStatusForPlayer( me, sup->getPosition() ) != CELLSHROUD_CLEAR )
+					{
+						reconTarget = *sup->getPosition();
+						hasReconTarget = TRUE;
+						break;
+					}
+				}
+			}
+			if( hasReconTarget )
+			{
+				mod->doSpecialPowerAtLocation( &reconTarget, 0.0f, CMD_FROM_AI );
+			}
+		}
+	}
+
 	Bool ordered = FALSE;
 	Bool needScout = FALSE;
 
@@ -4142,13 +4398,91 @@ void AIPlayer::doScouting()
 			ai->aiMoveToPosition( &goal, CMD_FROM_AI );
 			ordered = TRUE;
 		}
+		else
+		{
+			// Explore shrouded supply expansions or neutral tech buildings once start positions are checked
+			Object *bestExplore = nullptr;
+			Real bestDistSqr = 0.0f;
+			const Coord3D *sPos = scout->getPosition();
+			for( Object *sup = TheGameLogic->getFirstObject(); sup; sup = sup->getNextObject() )
+			{
+				if( sup->isEffectivelyDead() )
+					continue;
+				if( !sup->isKindOf( KINDOF_SUPPLY_SOURCE ) && !sup->isKindOf( KINDOF_TECH_BUILDING ) )
+					continue;
+				if( ThePartitionManager->getShroudStatusForPlayer( me, sup->getPosition() ) != CELLSHROUD_SHROUDED )
+					continue;
+				const Real d = sqr( sup->getPosition()->x - sPos->x ) + sqr( sup->getPosition()->y - sPos->y );
+				if( bestExplore == nullptr || d < bestDistSqr )
+				{
+					bestExplore = sup;
+					bestDistSqr = d;
+				}
+			}
+			if( bestExplore != nullptr )
+			{
+				goal = *bestExplore->getPosition();
+				ai->aiMoveToPosition( &goal, CMD_FROM_AI );
+				ordered = TRUE;
+			}
+		}
 	}
 
 	if( needScout )
 		queueScout();
 
 	if( ordered )
-		m_scoutTimer = 25 * LOGICFRAMES_PER_SECOND;
+		m_scoutTimer = 12 * LOGICFRAMES_PER_SECOND;
+}
+
+// GeneralsX @feature fbraz3 01/12/2026 Mod-safe healing and propaganda support helpers for Maverick AI
+static Bool maverickHasPropagandaBehavior( const Object *obj )
+{
+	if( obj == nullptr )
+		return FALSE;
+	static const NameKeyType key_PropagandaTowerBehavior = NAMEKEY( "PropagandaTowerBehavior" );
+	return obj->findUpdateModule( key_PropagandaTowerBehavior ) != nullptr;
+}
+
+static Bool maverickIsMobileHealer( const Object *obj )
+{
+	if( obj == nullptr || obj->isKindOf( KINDOF_STRUCTURE ) || obj->isKindOf( KINDOF_CAN_ATTACK ) )
+		return FALSE;
+	static const NameKeyType key_AutoHealBehavior = NAMEKEY( "AutoHealBehavior" );
+	const AutoHealBehavior *ahb = (const AutoHealBehavior *)obj->findUpdateModule( key_AutoHealBehavior );
+	if( ahb == nullptr )
+		return FALSE;
+	const AutoHealBehaviorModuleData *d = ahb->getHealModuleData();
+	return d != nullptr && d->m_radius > 0.0f;
+}
+
+static Bool maverickCanAutoHealUnit( const Object *healer, const Object *unit )
+{
+	if( healer == nullptr || unit == nullptr )
+		return FALSE;
+	static const NameKeyType key_AutoHealBehavior = NAMEKEY( "AutoHealBehavior" );
+	const AutoHealBehavior *ahb = (const AutoHealBehavior *)healer->findUpdateModule( key_AutoHealBehavior );
+	if( ahb == nullptr )
+		return FALSE;
+	const AutoHealBehaviorModuleData *d = ahb->getHealModuleData();
+	if( d == nullptr || d->m_radius <= 0.0f )
+		return FALSE;
+	return unit->isAnyKindOf( d->m_kindOf );
+}
+
+static Bool maverickTemplateHasPropagandaBehavior( const ThingTemplate *tmpl )
+{
+	return maverickTemplateHasModule( tmpl, "PropagandaTowerBehavior" );
+}
+
+static Bool maverickIsSafeHub( const Object *hub, const AIInfluenceMap &influence )
+{
+	if( hub == nullptr || hub->isEffectivelyDead() )
+		return FALSE;
+	if( hub->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || hub->testStatus( OBJECT_STATUS_SOLD ) )
+		return FALSE;
+	const Coord3D *pos = hub->getPosition();
+	return influence.enemyAt( pos->x, pos->y ) <= influence.friendAt( pos->x, pos->y );
 }
 
 void AIPlayer::doAdaptiveEconomy()
@@ -4158,9 +4492,365 @@ void AIPlayer::doAdaptiveEconomy()
 
 	if( --m_expansionTimer > 0 )
 		return;
-	m_expansionTimer = 60 * LOGICFRAMES_PER_SECOND;
+	m_expansionTimer = 15 * LOGICFRAMES_PER_SECOND;
 
-	if( m_player->getMoney()->countMoney() < 2500 )
+	if( !m_influence.isBuilt() )
+		rebuildInfluence();
+
+	// GeneralsX @feature fbraz3 01/12/2026 Actively build China Speaker/Propaganda Towers near production/choke hubs
+	if( m_baseCenterSet && m_player->getMoney()->countMoney() >= 800 )
+	{
+		const ThingTemplate *speakerTmpl = nullptr;
+		for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
+		{
+			if( !t->isKindOf( KINDOF_STRUCTURE ) || !m_player->canBuild( t ) )
+				continue;
+			if( maverickTemplateHasPropagandaBehavior( t ) )
+			{
+				speakerTmpl = t;
+				break;
+			}
+		}
+
+		if( speakerTmpl != nullptr )
+		{
+			Int speakerCount = 0;
+			for( BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext() )
+			{
+				if( info->getTemplateName() == speakerTmpl->getName() )
+				{
+					Object *existing = TheGameLogic->findObjectByID( info->getObjectID() );
+					if( existing != nullptr || (info->getObjectID() == INVALID_ID && info->isBuildable()) )
+						++speakerCount;
+				}
+			}
+
+			const Int targetSpeakers = (m_player->getMoney()->countMoney() >= 1600) ? 2 : 1;
+			if( speakerCount < targetSpeakers )
+			{
+				Coord3D anchor = m_baseCenter;
+				for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+				{
+					if( obj->isEffectivelyDead() || obj->getControllingPlayer() != m_player )
+						continue;
+					if( obj->isKindOf( KINDOF_FS_WARFACTORY ) && !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+					{
+						anchor = *obj->getPosition();
+						break;
+					}
+				}
+
+				const Real angle = speakerTmpl->getPlacementViewAngle();
+				static const Real offsets[4][2] = { { 130.0f, 0.0f }, { -130.0f, 0.0f }, { 0.0f, 130.0f }, { 0.0f, -130.0f } };
+				Coord3D buildPos = anchor;
+				Bool foundLegal = FALSE;
+				for( Int ring = 0; ring < 2 && !foundLegal; ++ring )
+				{
+					const Real scale = (ring == 0) ? 1.0f : 1.6f;
+					for( Int dir = 0; dir < 4; ++dir )
+					{
+						Coord3D candidate = anchor;
+						candidate.x += offsets[dir][0] * scale;
+						candidate.y += offsets[dir][1] * scale;
+						candidate.z = TheTerrainLogic->getGroundHeight( candidate.x, candidate.y );
+						if( TheBuildAssistant->isLocationLegalToBuild( &candidate, speakerTmpl, angle,
+								BuildAssistant::CLEAR_PATH | BuildAssistant::TERRAIN_RESTRICTIONS | BuildAssistant::NO_OBJECT_OVERLAP,
+								nullptr, m_player ) == LBC_OK )
+						{
+							buildPos = candidate;
+							foundLegal = TRUE;
+							break;
+						}
+					}
+				}
+				TheTerrainVisual->removeAllBibs();
+				if( foundLegal )
+				{
+					buildPos.z = 0;
+					m_player->addToPriorityBuildList( speakerTmpl->getName(), &buildPos, angle );
+				}
+			}
+		}
+	}
+
+	// GeneralsX @feature fbraz3 01/12/2026 Rebuild destroyed Command Center anywhere safe, or build a 2nd CC when wealthy
+	{
+		const ThingTemplate *ccTmpl = nullptr;
+		for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
+		{
+			if( t->isKindOf( KINDOF_STRUCTURE ) && t->isKindOf( KINDOF_COMMANDCENTER ) && m_player->canBuild( t ) )
+			{
+				ccTmpl = t;
+				break;
+			}
+		}
+
+		if( ccTmpl != nullptr )
+		{
+			Int ccCount = 0;
+			Int myCombatGround = 0;
+			Coord3D firstCCPos = m_baseCenter;
+			Coord3D safeHubPos = m_baseCenter;
+			Int safeHubPriority = 0;
+			Bool hasOldBaseStructure = FALSE;
+
+			for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+			{
+				if( obj->isEffectivelyDead() || obj->getControllingPlayer() != m_player )
+					continue;
+				if( obj->isKindOf( KINDOF_COMMANDCENTER ) && !obj->testStatus( OBJECT_STATUS_SOLD ) )
+				{
+					if( ccCount == 0 )
+						firstCCPos = *obj->getPosition();
+					++ccCount;
+				}
+				if( obj->isKindOf( KINDOF_VEHICLE ) && obj->isKindOf( KINDOF_CAN_ATTACK ) &&
+					!obj->isKindOf( KINDOF_AIRCRAFT ) && !obj->isKindOf( KINDOF_DOZER ) && !obj->isKindOf( KINDOF_HARVESTER ) )
+				{
+					++myCombatGround;
+				}
+				if( obj->isKindOf( KINDOF_STRUCTURE ) && !obj->testStatus( OBJECT_STATUS_SOLD ) )
+				{
+					if( sqr( obj->getPosition()->x - m_baseCenter.x ) + sqr( obj->getPosition()->y - m_baseCenter.y ) <= sqr( m_baseRadius ) )
+						hasOldBaseStructure = TRUE;
+					if( maverickIsSafeHub( obj, m_influence ) )
+					{
+						Int prio = 1;
+						if( obj->isKindOf( KINDOF_CASH_GENERATOR ) )
+							prio = 2;
+						if( obj->isKindOf( KINDOF_FS_WARFACTORY ) )
+							prio = 3;
+						if( prio > safeHubPriority )
+						{
+							safeHubPriority = prio;
+							safeHubPos = *obj->getPosition();
+						}
+					}
+				}
+			}
+
+			for( BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext() )
+			{
+				if( info->getTemplateName() == ccTmpl->getName() && info->getObjectID() == INVALID_ID && info->isBuildable() )
+					++ccCount;
+			}
+
+			Object *dozer = findDozer( &m_baseCenter );
+			const UnsignedInt cash = m_player->getMoney()->countMoney();
+			const Bool needRebuildCC = (ccCount == 0);
+			const Bool wantSecondCC = (ccCount == 1 && cash >= 6000 && myCombatGround >= 6);
+
+			if( (needRebuildCC || wantSecondCC) && dozer != nullptr && TheBuildAssistant->canMakeUnit( dozer, ccTmpl ) == CANMAKE_OK )
+			{
+				Coord3D anchor = m_baseCenter;
+				if( needRebuildCC )
+				{
+					if( safeHubPriority > 0 )
+						anchor = safeHubPos;
+					else if( maverickIsSafeHub( dozer, m_influence ) )
+						anchor = *dozer->getPosition();
+				}
+				else
+				{
+					for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+					{
+						if( obj->isEffectivelyDead() || obj->getControllingPlayer() != m_player )
+							continue;
+						if( obj->isKindOf( KINDOF_CASH_GENERATOR ) && maverickIsSafeHub( obj, m_influence ) )
+						{
+							if( sqr( obj->getPosition()->x - firstCCPos.x ) + sqr( obj->getPosition()->y - firstCCPos.y ) >= sqr( 350.0f ) )
+							{
+								anchor = *obj->getPosition();
+								break;
+							}
+						}
+					}
+				}
+
+				static const Real kDirs[8][2] = {
+					{  1.0f,  0.0f }, { -1.0f,  0.0f }, {  0.0f,  1.0f }, {  0.0f, -1.0f },
+					{  0.70710678f,  0.70710678f }, { -0.70710678f,  0.70710678f },
+					{  0.70710678f, -0.70710678f }, { -0.70710678f, -0.70710678f }
+				};
+				static const Real kRebuildRings[4] = { 0.0f, 180.0f, 320.0f, 480.0f };
+				static const Real kSecondRings[3] = { 260.0f, 400.0f, 540.0f };
+				const Real *rings = needRebuildCC ? kRebuildRings : kSecondRings;
+				const Int numRings = needRebuildCC ? 4 : 3;
+				const Real angle = ccTmpl->getPlacementViewAngle();
+				Coord3D buildPos = anchor;
+				Bool foundLegal = FALSE;
+
+				for( Int r = 0; r < numRings && !foundLegal; ++r )
+				{
+					const Int dirCount = (rings[r] <= 1.0f) ? 1 : 8;
+					for( Int d = 0; d < dirCount; ++d )
+					{
+						Coord3D cand = anchor;
+						cand.x += kDirs[d][0] * rings[r];
+						cand.y += kDirs[d][1] * rings[r];
+						cand.z = TheTerrainLogic->getGroundHeight( cand.x, cand.y );
+						if( wantSecondCC && (sqr( cand.x - firstCCPos.x ) + sqr( cand.y - firstCCPos.y ) < sqr( 350.0f )) )
+							continue;
+						if( m_influence.enemyAt( cand.x, cand.y ) > m_influence.friendAt( cand.x, cand.y ) )
+							continue;
+						if( !isLocationSafe( &cand, ccTmpl ) )
+							continue;
+						if( TheBuildAssistant->isLocationLegalToBuild( &cand, ccTmpl, angle,
+								BuildAssistant::CLEAR_PATH | BuildAssistant::TERRAIN_RESTRICTIONS | BuildAssistant::NO_OBJECT_OVERLAP,
+								nullptr, m_player ) == LBC_OK )
+						{
+							buildPos = cand;
+							foundLegal = TRUE;
+							break;
+						}
+					}
+				}
+				TheTerrainVisual->removeAllBibs();
+				if( foundLegal )
+				{
+					buildPos.z = 0;
+					m_player->addToPriorityBuildList( ccTmpl->getName(), &buildPos, angle );
+					if( needRebuildCC && !hasOldBaseStructure )
+					{
+						m_baseCenter = buildPos;
+						m_baseCenterSet = TRUE;
+					}
+				}
+			}
+		}
+	}
+
+	// GeneralsX @feature fbraz3 01/12/2026 Inject missing support units (mobile healer / stealth detector / transport passengers) and pro faction upgrades
+	if( m_player->getMoney()->countMoney() >= 900 && !scoutInQueue() )
+	{
+		Int myCombatGround = 0, myHealers = 0, myDetectors = 0, enemyStealth = 0;
+		Int myUnderfilledTransports = 0, myFreeInfantry = 0;
+		const Int me = m_player->getPlayerIndex();
+		static const NameKeyType key_StealthDetectorUpdate = NAMEKEY( "StealthDetectorUpdate" );
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->isEffectivelyDead() )
+				continue;
+			if( obj->getControllingPlayer() == m_player )
+			{
+				if( maverickIsMobileHealer( obj ) )
+					++myHealers;
+				if( !obj->isKindOf( KINDOF_STRUCTURE ) && obj->findUpdateModule( key_StealthDetectorUpdate ) != nullptr )
+					++myDetectors;
+				if( obj->isKindOf( KINDOF_VEHICLE ) && obj->isKindOf( KINDOF_CAN_ATTACK ) && !obj->isKindOf( KINDOF_AIRCRAFT ) && !obj->isKindOf( KINDOF_DOZER ) && !obj->isKindOf( KINDOF_HARVESTER ) )
+					++myCombatGround;
+				const ContainModuleInterface *contain = obj->getContain();
+				if( !obj->isKindOf( KINDOF_STRUCTURE ) && !obj->isKindOf( KINDOF_AIRCRAFT ) && contain != nullptr && contain->isPassengerAllowedToFire() &&
+					contain->getContainMax() > 0 && contain->getContainCount() < (UnsignedInt)contain->getContainMax() )
+					++myUnderfilledTransports;
+				if( !obj->isContained() && obj->isKindOf( KINDOF_INFANTRY ) && obj->isKindOf( KINDOF_CAN_ATTACK ) && !obj->isKindOf( KINDOF_DOZER ) )
+					++myFreeInfantry;
+			}
+			else if( m_player->getRelationship( obj->getTeam() ) == ENEMIES && maverickKnowsAbout( obj, me ) )
+			{
+				if( obj->testStatus( OBJECT_STATUS_STEALTHED ) || obj->isKindOf( KINDOF_STEALTH_GARRISON ) )
+					++enemyStealth;
+			}
+		}
+
+		const ThingTemplate *supportTmpl = nullptr;
+		if( myUnderfilledTransports > 0 && myFreeInfantry < 2 )
+		{
+			const ThingTemplate *fallbackInf = nullptr;
+			for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
+			{
+				if( !t->isKindOf( KINDOF_INFANTRY ) || !t->isKindOf( KINDOF_CAN_ATTACK ) || t->isKindOf( KINDOF_DOZER ) || !m_player->canBuild( t ) )
+					continue;
+				if( findMaverickUnitFactory( t ) == nullptr )
+					continue;
+				if( maverickTemplatePreferredAgainst( t, KINDOF_VEHICLE ) )
+				{
+					supportTmpl = t;
+					break;
+				}
+				if( fallbackInf == nullptr )
+					fallbackInf = t;
+			}
+			if( supportTmpl == nullptr )
+				supportTmpl = fallbackInf;
+		}
+		else if( m_player->getMoney()->countMoney() >= 1400 && myCombatGround >= 2 && myHealers == 0 )
+		{
+			for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
+			{
+				if( !t->isKindOf( KINDOF_VEHICLE ) || t->isKindOf( KINDOF_CAN_ATTACK ) || t->isKindOf( KINDOF_STRUCTURE ) || !m_player->canBuild( t ) )
+					continue;
+				if( maverickTemplateHasModule( t, "AutoHealBehavior" ) && findMaverickUnitFactory( t ) != nullptr )
+				{
+					supportTmpl = t;
+					break;
+				}
+			}
+		}
+		else if( m_player->getMoney()->countMoney() >= 1400 && enemyStealth > 0 && myDetectors == 0 )
+		{
+			for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
+			{
+				if( t->isKindOf( KINDOF_STRUCTURE ) || t->isKindOf( KINDOF_AIRCRAFT ) || !m_player->canBuild( t ) )
+					continue;
+				if( maverickTemplateHasModule( t, "StealthDetectorUpdate" ) && findMaverickUnitFactory( t ) != nullptr )
+				{
+					supportTmpl = t;
+					break;
+				}
+			}
+		}
+		if( supportTmpl != nullptr )
+		{
+			Bool canBuildUnits = m_player->getCanBuildUnits();
+			m_player->setCanBuildUnits( true );
+			queueMaverickDefaultTeamUnit( supportTmpl );
+			m_player->setCanBuildUnits( canBuildUnits );
+		}
+	}
+
+	if( TheUpgradeCenter != nullptr && m_player->getMoney()->countMoney() >= 1000 )
+	{
+		static const char *const kProUpgrades[] = {
+			"Upgrade_AmericaSupplyLines",
+			"Upgrade_GLAWorkerShoes",
+			"Upgrade_ChinaSubliminalMessaging",
+			"Upgrade_GLAFortifiedStructure",
+			"Upgrade_AmericaTOWMissile",
+			"Upgrade_AmericaCountermeasures",
+			"Upgrade_AmericaStealthComanche",
+			"Upgrade_AirForceLaserMissiles",
+			"Upgrade_GLABuggyAmmo",
+			"Upgrade_GLAAPBullets",
+			"Upgrade_GLAScorpionRocket",
+			"Upgrade_GLAAnthraxGamma",
+			"Upgrade_GLADemolitions",
+			"Upgrade_ChinaBlackNapalm",
+			"Upgrade_AmericaAdvancedTraining",
+			"Upgrade_ChinaChainGuns",
+			"Upgrade_ChinaUraniumShells",
+			"Upgrade_ChinaNuclearTanks",
+		};
+		const UnsignedInt cash = m_player->getMoney()->countMoney();
+		for( size_t i = 0; i < sizeof(kProUpgrades) / sizeof(kProUpgrades[0]); ++i )
+		{
+			const AsciiString upgName( kProUpgrades[i] );
+			const UpgradeTemplate *upg = TheUpgradeCenter->findUpgrade( upgName );
+			if( upg == nullptr || upg->getUpgradeType() == UPGRADE_TYPE_OBJECT )
+				continue;
+			if( m_player->hasUpgradeComplete( upg ) || m_player->hasUpgradeInProduction( upg ) )
+				continue;
+			if( strcmp( kProUpgrades[i], "Upgrade_ChinaChainGuns" ) == 0 && cash < 2000 )
+				continue;
+			if( TheUpgradeCenter->canAffordUpgrade( m_player, upg ) )
+			{
+				buildUpgrade( upgName );
+				break;
+			}
+		}
+	}
+
+	if( m_player->getMoney()->countMoney() < 1500 )
 		return;
 
 	AsciiString supplyCenterName;
@@ -4273,6 +4963,121 @@ void AIPlayer::rebuildInfluence()
 	m_influence.markBuilt( TheGameLogic->getFrame() );
 }
 
+// GeneralsX @feature fbraz3 01/12/2026 Influence-gradient kiting step and high-value target scoring for Maverick AI
+static Bool maverickFindBestSafeStep( const AIInfluenceMap &inf, const Coord3D &pos, const Coord3D &baseCenter, Real stepDist, Coord3D &outPos )
+{
+	static const Real kDirs[8][2] = {
+		{  1.0f,  0.0f }, { -1.0f,  0.0f }, {  0.0f,  1.0f }, {  0.0f, -1.0f },
+		{  0.70710678f,  0.70710678f }, { -0.70710678f,  0.70710678f },
+		{  0.70710678f, -0.70710678f }, { -0.70710678f, -0.70710678f }
+	};
+	const Real curEnemy = inf.enemyAt( pos.x, pos.y );
+	const Real curNet = inf.friendAt( pos.x, pos.y ) - curEnemy;
+	Bool found = FALSE;
+	Real bestEnemy = curEnemy;
+	Real bestNet = curNet;
+	Real bestBaseDistSqr = 0.0f;
+
+	for( Int i = 0; i < 8; ++i )
+	{
+		Coord3D cand;
+		cand.x = pos.x + kDirs[i][0] * stepDist;
+		cand.y = pos.y + kDirs[i][1] * stepDist;
+		cand.z = TheTerrainLogic->getGroundHeight( cand.x, cand.y );
+		const Real candEnemy = inf.enemyAt( cand.x, cand.y );
+		const Real candNet = inf.friendAt( cand.x, cand.y ) - candEnemy;
+		if( candEnemy >= curEnemy && candNet <= curNet + 10.0f )
+			continue;
+
+		const Real baseDistSqr = sqr( cand.x - baseCenter.x ) + sqr( cand.y - baseCenter.y );
+		if( !found || candNet > bestNet + 1.0f || (WWMath::Fabs( candNet - bestNet ) <= 1.0f && (candEnemy < bestEnemy || baseDistSqr < bestBaseDistSqr)) )
+		{
+			found = TRUE;
+			bestEnemy = candEnemy;
+			bestNet = candNet;
+			bestBaseDistSqr = baseDistSqr;
+			outPos = cand;
+		}
+	}
+	return found;
+}
+
+static Real maverickScoreTarget( const Object *attacker, const Object *enemy )
+{
+	if( attacker == nullptr || enemy == nullptr )
+		return -10000.0f;
+
+	Real score = 0.0f;
+	if( maverickIsMobileHealer( enemy ) )
+		score += 400.0f;
+
+	const ContainModuleInterface *contain = enemy->getContain();
+	if( contain != nullptr && contain->isPassengerAllowedToFire() && contain->getContainCount() > 0 )
+		score += 320.0f;
+
+	if( enemy->isKindOf( KINDOF_DOZER ) || enemy->isKindOf( KINDOF_HARVESTER ) )
+		score += 260.0f;
+
+	const BodyModuleInterface *body = enemy->getBodyModule();
+	if( body != nullptr && body->getMaxHealth() > 0.0f )
+	{
+		const Real hpRatio = WWMath::Div_Safe( body->getHealth(), body->getMaxHealth(), 1.0f );
+		if( hpRatio < 0.35f )
+			score += 220.0f;
+	}
+
+	static const NameKeyType key_StealthDetectorUpdate = NAMEKEY( "StealthDetectorUpdate" );
+	if( !enemy->isKindOf( KINDOF_STRUCTURE ) && enemy->findUpdateModule( key_StealthDetectorUpdate ) != nullptr )
+		score += 180.0f;
+
+	const Coord3D *aPos = attacker->getPosition();
+	const Coord3D *ePos = enemy->getPosition();
+	const Real dist = WWMath::Sqrtf( sqr( aPos->x - ePos->x ) + sqr( aPos->y - ePos->y ) );
+	score -= dist * 0.1f;
+	return score;
+}
+
+static Bool maverickIsPureAASupport( const Object *unit )
+{
+	if( unit == nullptr || !unit->isKindOf( KINDOF_CAN_ATTACK ) )
+		return TRUE;
+	const ThingTemplate *t = unit->getTemplate();
+	return maverickTemplateCanAttackAir( t ) &&
+		!maverickTemplatePreferredAgainst( t, KINDOF_VEHICLE ) &&
+		!maverickTemplatePreferredAgainst( t, KINDOF_INFANTRY );
+}
+
+static Int maverickCountNearbyCombatAllies( const Player *player, const Object *self, Real radiusSqr )
+{
+	if( player == nullptr || self == nullptr )
+		return 0;
+	const Coord3D *pos = self->getPosition();
+	Int count = 0;
+	for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+	{
+		if( ally == self || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != player )
+			continue;
+		if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
+			continue;
+		if( maverickIsPureAASupport( ally ) )
+			continue;
+		const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+		if( d <= radiusSqr )
+			++count;
+	}
+	return count;
+}
+
+static Bool maverickInTeamArray( const Team *team, const Team *const *arr, Int count )
+{
+	for( Int i = 0; i < count; ++i )
+	{
+		if( arr[ i ] == team )
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void AIPlayer::doTactics()
 {
 	if( m_player == nullptr || !m_player->isPlayableSide() || !m_baseCenterSet )
@@ -4287,6 +5092,83 @@ void AIPlayer::doTactics()
 	m_tacticsTimer = LOGICFRAMES_PER_SECOND / 2;
 
 	const Real homeRadiusSqr = sqr( m_baseRadius * 1.25f );
+	const Int me = m_player->getPlayerIndex();
+	const Bool baseUnderAttack = m_influence.enemyAt( m_baseCenter.x, m_baseCenter.y ) > m_influence.friendAt( m_baseCenter.x, m_baseCenter.y ) * 0.5f;
+
+	const Team *assemblingTeams[64];
+	Int numAssembling = 0;
+	for( DLINK_ITERATOR<TeamInQueue> qIt = iterate_TeamBuildQueue(); !qIt.done() && numAssembling < 64; qIt.advance() )
+	{
+		if( qIt.cur() && qIt.cur()->m_team != nullptr && qIt.cur()->m_team != m_player->getDefaultTeam() )
+			assemblingTeams[ numAssembling++ ] = qIt.cur()->m_team;
+	}
+	for( DLINK_ITERATOR<TeamInQueue> qIt = iterate_TeamReadyQueue(); !qIt.done() && numAssembling < 64; qIt.advance() )
+	{
+		if( qIt.cur() && qIt.cur()->m_team != nullptr && qIt.cur()->m_team != m_player->getDefaultTeam() &&
+			!maverickInTeamArray( qIt.cur()->m_team, assemblingTeams, numAssembling ) )
+		{
+			assemblingTeams[ numAssembling++ ] = qIt.cur()->m_team;
+		}
+	}
+
+	// GeneralsX @feature fbraz3 01/12/2026 Identify threatened eco/base assets for dynamic mobile defense and exposed enemy harvesters for flank raids
+	Coord3D threatenedAssetPos = m_baseCenter;
+	Real highestAssetThreat = 0.0f;
+	Object *flankHarvester = nullptr;
+	Real bestHarvesterDistSqr = 0.0f;
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->isEffectivelyDead() )
+			continue;
+		const Coord3D *oPos = obj->getPosition();
+		if( obj->getControllingPlayer() == m_player )
+		{
+			if( obj->isKindOf( KINDOF_CASH_GENERATOR ) || obj->isKindOf( KINDOF_DOZER ) || obj->isKindOf( KINDOF_HARVESTER ) )
+			{
+				const Real eThreat = m_influence.enemyAt( oPos->x, oPos->y );
+				const Real fPower = m_influence.friendAt( oPos->x, oPos->y );
+				if( eThreat > fPower * 0.75f && eThreat > highestAssetThreat )
+				{
+					highestAssetThreat = eThreat;
+					threatenedAssetPos = *oPos;
+				}
+			}
+		}
+		else if( m_player->getRelationship( obj->getTeam() ) == ENEMIES && maverickKnowsAbout( obj, me ) )
+		{
+			if( (obj->isKindOf( KINDOF_HARVESTER ) || obj->isKindOf( KINDOF_DOZER )) && m_influence.enemyAt( oPos->x, oPos->y ) <= 300.0f )
+			{
+				const Real d = sqr( oPos->x - m_baseCenter.x ) + sqr( oPos->y - m_baseCenter.y );
+				if( flankHarvester == nullptr || d < bestHarvesterDistSqr )
+				{
+					flankHarvester = obj;
+					bestHarvesterDistSqr = d;
+				}
+			}
+		}
+	}
+
+	Object *threatenedRaider = nullptr;
+	if( highestAssetThreat > 0.0f )
+	{
+		Real bestRaiderDistSqr = sqr( 900.0f );
+		for( Object *enemy = TheGameLogic->getFirstObject(); enemy; enemy = enemy->getNextObject() )
+		{
+			if( enemy->isEffectivelyDead() || m_player->getRelationship( enemy->getTeam() ) != ENEMIES || !maverickKnowsAbout( enemy, me ) )
+				continue;
+			const Real d = sqr( enemy->getPosition()->x - threatenedAssetPos.x ) + sqr( enemy->getPosition()->y - threatenedAssetPos.y );
+			if( d < bestRaiderDistSqr )
+			{
+				bestRaiderDistSqr = d;
+				threatenedRaider = enemy;
+			}
+		}
+	}
+
+	const Bool defendingHome = (baseUnderAttack || threatenedRaider != nullptr);
+	Int defendersSent = 0;
+	Int flankersSent = 0;
+	Int fogPressSent = 0;
 
 	for( Player::PlayerTeamList::const_iterator t = m_player->getPlayerTeams()->begin(); t != m_player->getPlayerTeams()->end(); ++t )
 	{
@@ -4295,6 +5177,7 @@ void AIPlayer::doTactics()
 			Team *team = iter.cur();
 			if( team == nullptr )
 				continue;
+			const Bool isTeamAssembling = maverickInTeamArray( team, assemblingTeams, numAssembling );
 
 			for( DLINK_ITERATOR<Object> objIter = team->iterate_TeamMemberList(); !objIter.done(); objIter.advance() )
 			{
@@ -4303,51 +5186,376 @@ void AIPlayer::doTactics()
 					continue;
 				if( unit->isKindOf( KINDOF_STRUCTURE ) || unit->isKindOf( KINDOF_DOZER ) || unit->isKindOf( KINDOF_HARVESTER ) || unit->isKindOf( KINDOF_AIRCRAFT ) )
 					continue;
+				if( unit->getID() == m_capturerID || unit->getID() == m_hijackerID || unit->getID() == m_scoutID[0] || unit->getID() == m_scoutID[1] )
+					continue;
 				AIUpdateInterface *ai = unit->getAI();
 				if( ai == nullptr )
 					continue;
 
 				const Coord3D *pos = unit->getPosition();
+
+				// GeneralsX @feature fbraz3 01/12/2026 Escort mobile healers (e.g., Ambulance) behind active combat blobs
+				if( maverickIsMobileHealer( unit ) )
+				{
+					Object *bestFrontBlob = nullptr;
+					Real bestFrontBlobSqr = 0.0f;
+					Object *bestAnyBlob = nullptr;
+					Real bestAnyBlobSqr = 0.0f;
+					Object *bestFrontSolo = nullptr;
+					Real bestFrontSoloSqr = 0.0f;
+					Object *bestAnyCombat = nullptr;
+					Real bestAnyCombatSqr = 0.0f;
+					for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+					{
+						if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+							continue;
+						if( !ally->isKindOf( KINDOF_CAN_ATTACK ) || ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
+							continue;
+						if( maverickIsPureAASupport( ally ) )
+							continue;
+						const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+						const Real dHome = sqr( ally->getPosition()->x - m_baseCenter.x ) + sqr( ally->getPosition()->y - m_baseCenter.y );
+						const Bool inBlob = (maverickCountNearbyCombatAllies( m_player, ally, sqr( 350.0f ) ) >= 1);
+						if( dHome > homeRadiusSqr )
+						{
+							if( inBlob && (bestFrontBlob == nullptr || d < bestFrontBlobSqr) )
+							{
+								bestFrontBlob = ally;
+								bestFrontBlobSqr = d;
+							}
+							if( bestFrontSolo == nullptr || d < bestFrontSoloSqr )
+							{
+								bestFrontSolo = ally;
+								bestFrontSoloSqr = d;
+							}
+						}
+						if( inBlob && (bestAnyBlob == nullptr || d < bestAnyBlobSqr) )
+						{
+							bestAnyBlob = ally;
+							bestAnyBlobSqr = d;
+						}
+						if( bestAnyCombat == nullptr || d < bestAnyCombatSqr )
+						{
+							bestAnyCombat = ally;
+							bestAnyCombatSqr = d;
+						}
+					}
+					Object *escortTarget = bestFrontBlob ? bestFrontBlob : (bestAnyBlob ? bestAnyBlob : (bestFrontSolo ? bestFrontSolo : bestAnyCombat));
+					if( escortTarget != nullptr )
+					{
+						const Coord3D *cPos = escortTarget->getPosition();
+						const Real bx = m_baseCenter.x - cPos->x;
+						const Real by = m_baseCenter.y - cPos->y;
+						const Real blen = WWMath::Sqrtf( bx * bx + by * by );
+						if( blen > 1.0f )
+						{
+							Coord3D escort;
+							escort.x = cPos->x + WWMath::Div_Safe( bx, blen, 0.0f ) * 140.0f;
+							escort.y = cPos->y + WWMath::Div_Safe( by, blen, 0.0f ) * 140.0f;
+							escort.z = TheTerrainLogic->getGroundHeight( escort.x, escort.y );
+							if( sqr( pos->x - escort.x ) + sqr( pos->y - escort.y ) > sqr( 180.0f ) )
+								ai->aiMoveToPosition( &escort, CMD_FROM_AI );
+						}
+					}
+					continue;
+				}
+
 				const Real distHomeSqr = sqr( pos->x - m_baseCenter.x ) + sqr( pos->y - m_baseCenter.y );
+				const Bool isPureAASupport = maverickIsPureAASupport( unit );
+
+				// Keep pure AA/support units (e.g. Avenger, Radar Van) escorted with combat blobs instead of suiciding solo
+				if( isPureAASupport && distHomeSqr > homeRadiusSqr )
+				{
+					Bool hasNearbyAlly = FALSE;
+					Object *nearestCombat = nullptr;
+					Real nearestCombatSqr = 0.0f;
+					for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+					{
+						if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+							continue;
+						if( !ally->isKindOf( KINDOF_CAN_ATTACK ) || ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
+							continue;
+						const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+						if( d <= sqr( 450.0f ) )
+						{
+							hasNearbyAlly = TRUE;
+							break;
+						}
+						if( nearestCombat == nullptr || d < nearestCombatSqr )
+						{
+							nearestCombat = ally;
+							nearestCombatSqr = d;
+						}
+					}
+					if( !hasNearbyAlly )
+					{
+						Coord3D regroup = (nearestCombat != nullptr) ? *nearestCombat->getPosition() : m_baseCenter;
+						ai->aiMoveToPosition( &regroup, CMD_FROM_AI );
+						continue;
+					}
+				}
+
+				const BodyModuleInterface *body = unit->getBodyModule();
+				const Real maxHp = (body != nullptr) ? body->getMaxHealth() : 0.0f;
+				const Real hpRatio = (body != nullptr && maxHp > 0.0f) ? WWMath::Div_Safe( body->getHealth(), maxHp, 1.0f ) : 1.0f;
+
+				// GeneralsX @feature fbraz3 01/12/2026 Combat transport loading (multi-slot, staging-friendly) and low-HP evacuation
+				ContainModuleInterface *contain = unit->getContain();
+				const Bool isCombatTransport = (contain != nullptr && contain->isPassengerAllowedToFire());
+				if( isCombatTransport )
+				{
+					if( hpRatio < 0.20f && contain->getContainCount() > 0 )
+					{
+						ai->aiEvacuate( FALSE, CMD_FROM_AI );
+						continue;
+					}
+					const Bool nearStaging = (distHomeSqr <= sqr( m_baseRadius * 2.0f ));
+					if( (ai->isIdle() || nearStaging) && contain->getContainMax() > 0 && contain->getContainCount() < (UnsignedInt)contain->getContainMax() )
+					{
+						UnsignedInt slotsLeft = (UnsignedInt)contain->getContainMax() - contain->getContainCount();
+						for( Object *ally = TheGameLogic->getFirstObject(); ally && slotsLeft > 0; ally = ally->getNextObject() )
+						{
+							if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+								continue;
+							if( !ally->isKindOf( KINDOF_INFANTRY ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
+								continue;
+							if( ally->getID() == m_capturerID || ally->getID() == m_hijackerID || ally->getID() == m_scoutID[0] || ally->getID() == m_scoutID[1] )
+								continue;
+							AIUpdateInterface *infAI = ally->getAI();
+							if( infAI == nullptr || infAI->isAttacking() )
+								continue;
+							if( !contain->isValidContainerFor( ally, true ) )
+								continue;
+							const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+							if( d <= sqr( 600.0f ) )
+							{
+								infAI->aiEnter( unit, CMD_FROM_AI );
+								--slotsLeft;
+							}
+						}
+					}
+				}
+
+				if( isTeamAssembling )
+					continue;
+				if( !baseUnderAttack && hpRatio < 0.70f && distHomeSqr <= homeRadiusSqr )
+					continue;
+
+				// GeneralsX @feature fbraz3 01/12/2026 Dynamic mobile defense around threatened supplies/dozers (prioritized over raids)
+				if( threatenedRaider != nullptr && defendersSent < 4 && ai->isIdle() && hpRatio >= 0.55f &&
+					!isPureAASupport && unit->isKindOf( KINDOF_CAN_ATTACK ) && distHomeSqr <= sqr( m_baseRadius * 2.5f ) )
+				{
+					const Real dRaiderSqr = sqr( pos->x - threatenedRaider->getPosition()->x ) + sqr( pos->y - threatenedRaider->getPosition()->y );
+					if( dRaiderSqr <= sqr( 1200.0f ) && unit->isAbleToAttack() &&
+						unit->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, threatenedRaider, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
+					{
+						ai->aiAttackObject( threatenedRaider, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+						++defendersSent;
+						continue;
+					}
+				}
+
+				const Real range = maverickAttackRange( unit );
+
+				// GeneralsX @feature fbraz3 01/12/2026 Paired or loaded-transport flank harassment only (never solo trickle vehicles)
+				if( !defendingHome && flankHarvester != nullptr && flankersSent < 2 && ai->isIdle() && hpRatio >= 0.75f &&
+					!isPureAASupport && unit->isKindOf( KINDOF_VEHICLE ) && unit->isKindOf( KINDOF_CAN_ATTACK ) && range < 300.0f &&
+					unit->isAbleToAttack() && unit->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, flankHarvester, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
+				{
+					const Bool isLoadedRaider = (isCombatTransport && contain->getContainCount() >= 2);
+					Object *partner = nullptr;
+					if( !isLoadedRaider )
+					{
+						Real bestPartnerSqr = sqr( 350.0f );
+						for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+						{
+							if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+								continue;
+							if( maverickInTeamArray( ally->getTeam(), assemblingTeams, numAssembling ) )
+								continue;
+							if( !ally->isKindOf( KINDOF_VEHICLE ) || !ally->isKindOf( KINDOF_CAN_ATTACK ) || ally->isKindOf( KINDOF_AIRCRAFT ) ||
+								ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) || maverickIsPureAASupport( ally ) )
+								continue;
+							if( ally->getID() == m_capturerID || ally->getID() == m_hijackerID || ally->getID() == m_scoutID[0] || ally->getID() == m_scoutID[1] )
+								continue;
+							AIUpdateInterface *pAI = ally->getAI();
+							const BodyModuleInterface *pBody = ally->getBodyModule();
+							const Real pMaxHp = (pBody != nullptr) ? pBody->getMaxHealth() : 0.0f;
+							const Real pHp = (pBody != nullptr && pMaxHp > 0.0f) ? WWMath::Div_Safe( pBody->getHealth(), pMaxHp, 1.0f ) : 1.0f;
+							if( pAI == nullptr || !pAI->isIdle() || pHp < 0.75f || maverickAttackRange( ally ) >= 300.0f )
+								continue;
+							const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+							if( d <= bestPartnerSqr && ally->isAbleToAttack() &&
+								ally->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, flankHarvester, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
+							{
+								bestPartnerSqr = d;
+								partner = ally;
+							}
+						}
+					}
+					if( isLoadedRaider || partner != nullptr )
+					{
+						ai->aiAttackObject( flankHarvester, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+						++flankersSent;
+						if( partner != nullptr )
+						{
+							partner->getAI()->aiAttackObject( flankHarvester, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+							++flankersSent;
+						}
+						continue;
+					}
+				}
+
 				if( distHomeSqr <= homeRadiusSqr )
 					continue;
 
-				const Real range = maverickAttackRange( unit );
 				const Real enemyThreat = m_influence.enemyAt( pos->x, pos->y );
 				const Real friendPower = m_influence.friendAt( pos->x, pos->y );
 
-				if( range >= 300.0f && enemyThreat > 0.0f && !ai->isMoving() )
+				// Keep long-range siege/artillery and loaded combat transports kiting to safer influence cells
+				const Bool shouldArtilleryKite = (range >= 300.0f && enemyThreat > 0.0f && !ai->isMoving());
+				const Bool shouldTransportKite = (isCombatTransport && contain->getContainCount() > 0 && range >= 140.0f && enemyThreat > friendPower * 1.1f && !ai->isMoving());
+				if( shouldArtilleryKite || shouldTransportKite )
 				{
-					Real dx = m_baseCenter.x - pos->x;
-					Real dy = m_baseCenter.y - pos->y;
-					const Real len = WWMath::Sqrtf( dx * dx + dy * dy );
-					if( len > 1.0f )
+					Coord3D back;
+					if( maverickFindBestSafeStep( m_influence, *pos, m_baseCenter, 150.0f, back ) )
 					{
-						const Real step = min<Real>( 150.0f, len );
-						Coord3D back;
-						back.x = pos->x + WWMath::Div_Safe( dx, len, 0.0f ) * step;
-						back.y = pos->y + WWMath::Div_Safe( dy, len, 0.0f ) * step;
-						back.z = TheTerrainLogic->getGroundHeight( back.x, back.y );
-						if( m_influence.enemyAt( back.x, back.y ) < enemyThreat )
+						ai->aiAttackMoveToPosition( &back, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+						continue;
+					}
+				}
+
+				// Focus-fire high-value targets (Ambulances, loaded transports, Dozers/Harvesters, red-HP units, detectors)
+				if( ai->isIdle() && unit->isKindOf( KINDOF_CAN_ATTACK ) && unit->isAbleToAttack() && enemyThreat > 0.0f )
+				{
+					Object *bestTarget = nullptr;
+					Real bestScore = 150.0f;
+					const Real scanRadiusSqr = sqr( range + 220.0f );
+					for( Object *enemy = TheGameLogic->getFirstObject(); enemy; enemy = enemy->getNextObject() )
+					{
+						if( enemy->isEffectivelyDead() || m_player->getRelationship( enemy->getTeam() ) != ENEMIES || !maverickKnowsAbout( enemy, me ) )
+							continue;
+						const Real dSqr = sqr( enemy->getPosition()->x - pos->x ) + sqr( enemy->getPosition()->y - pos->y );
+						if( dSqr > scanRadiusSqr )
+							continue;
+						if( unit->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, enemy, CMD_FROM_AI ) < ATTACKRESULT_POSSIBLE_AFTER_MOVING )
+							continue;
+						const Real score = maverickScoreTarget( unit, enemy );
+						if( score > bestScore )
 						{
-							ai->aiAttackMoveToPosition( &back, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+							bestScore = score;
+							bestTarget = enemy;
+						}
+					}
+					if( bestTarget != nullptr )
+					{
+						ai->aiAttackObject( bestTarget, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+						continue;
+					}
+				}
+
+				// GeneralsX @feature fbraz3 01/12/2026 Regroup lone stragglers and push cohesive blobs together across Fog of War
+				if( !isPureAASupport && enemyThreat == 0.0f && ai->isIdle() && unit->isKindOf( KINDOF_CAN_ATTACK ) )
+				{
+					const Int nearbyAllies = maverickCountNearbyCombatAllies( m_player, unit, sqr( 450.0f ) );
+					if( nearbyAllies == 0 )
+					{
+						Object *blobAnchor = nullptr;
+						Real bestAnchorSqr = 0.0f;
+						for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+						{
+							if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+								continue;
+							if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) || maverickIsPureAASupport( ally ) )
+								continue;
+							if( maverickCountNearbyCombatAllies( m_player, ally, sqr( 450.0f ) ) < 1 )
+								continue;
+							const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+							if( blobAnchor == nullptr || d < bestAnchorSqr )
+							{
+								blobAnchor = ally;
+								bestAnchorSqr = d;
+							}
+						}
+						Coord3D regroup = (blobAnchor != nullptr) ? *blobAnchor->getPosition() : m_baseCenter;
+						ai->aiMoveToPosition( &regroup, CMD_FROM_AI );
+						continue;
+					}
+
+					if( !defendingHome && (nearbyAllies >= 2 || friendPower >= 1200.0f) && unit->isAbleToAttack() )
+					{
+						Object *knownStruct = nullptr;
+						Real bestStructSqr = sqr( 2500.0f );
+						for( Object *enemy = TheGameLogic->getFirstObject(); enemy; enemy = enemy->getNextObject() )
+						{
+							if( enemy->isEffectivelyDead() || !enemy->isKindOf( KINDOF_STRUCTURE ) ||
+								m_player->getRelationship( enemy->getTeam() ) != ENEMIES || !maverickKnowsAbout( enemy, me ) )
+								continue;
+							const Real dSqr = sqr( enemy->getPosition()->x - pos->x ) + sqr( enemy->getPosition()->y - pos->y );
+							if( dSqr < bestStructSqr &&
+								unit->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, enemy, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
+							{
+								bestStructSqr = dSqr;
+								knownStruct = enemy;
+							}
+						}
+						const Bool useFogPos = (knownStruct == nullptr && fogPressSent == 0 && m_maverickLastEnemyFrame > 0 &&
+							(now - m_maverickLastEnemyFrame) <= (UnsignedInt)(60 * LOGICFRAMES_PER_SECOND));
+						if( knownStruct != nullptr || useFogPos )
+						{
+							Coord3D pressPos = (knownStruct != nullptr) ? *knownStruct->getPosition() : m_maverickLastEnemyPos;
+							if( knownStruct != nullptr )
+								ai->aiAttackObject( knownStruct, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+							else
+							{
+								ai->aiAttackMoveToPosition( &pressPos, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+								++fogPressSent;
+							}
+							Int squadJoined = 0;
+							for( Object *ally = TheGameLogic->getFirstObject(); ally && squadJoined < 5; ally = ally->getNextObject() )
+							{
+								if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+									continue;
+								if( maverickInTeamArray( ally->getTeam(), assemblingTeams, numAssembling ) )
+									continue;
+								if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) || maverickIsPureAASupport( ally ) )
+									continue;
+								if( ally->getID() == m_capturerID || ally->getID() == m_hijackerID || ally->getID() == m_scoutID[0] || ally->getID() == m_scoutID[1] )
+									continue;
+								AIUpdateInterface *aAI = ally->getAI();
+								const BodyModuleInterface *aBody = ally->getBodyModule();
+								const Real aMaxHp = (aBody != nullptr) ? aBody->getMaxHealth() : 0.0f;
+								const Real aHp = (aBody != nullptr && aMaxHp > 0.0f) ? WWMath::Div_Safe( aBody->getHealth(), aMaxHp, 1.0f ) : 1.0f;
+								if( aAI == nullptr || !aAI->isIdle() || aHp < 0.55f )
+									continue;
+								if( sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y ) > sqr( 450.0f ) )
+									continue;
+								if( knownStruct != nullptr )
+								{
+									if( ally->isAbleToAttack() &&
+										ally->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, knownStruct, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
+									{
+										aAI->aiAttackObject( knownStruct, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+										++squadJoined;
+									}
+								}
+								else
+								{
+									aAI->aiAttackMoveToPosition( &pressPos, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+									++squadJoined;
+								}
+							}
 							continue;
 						}
 					}
 				}
 
-				if( enemyThreat > friendPower * 1.6f && ai->isIdle() )
+				// Kite back to best safe adjacent influence cell only when badly outnumbered and damaged
+				if( enemyThreat > friendPower * 2.0f && ai->isIdle() )
 				{
-					Real dx = m_baseCenter.x - pos->x;
-					Real dy = m_baseCenter.y - pos->y;
-					const Real len = WWMath::Sqrtf( dx * dx + dy * dy );
-					if( len > 1.0f )
+					Coord3D back;
+					if( hpRatio < 0.55f && maverickFindBestSafeStep( m_influence, *pos, m_baseCenter, 120.0f, back ) )
 					{
-						const Real step = min<Real>( 120.0f, len );
-						Coord3D back;
-						back.x = pos->x + WWMath::Div_Safe( dx, len, 0.0f ) * step;
-						back.y = pos->y + WWMath::Div_Safe( dy, len, 0.0f ) * step;
-						back.z = TheTerrainLogic->getGroundHeight( back.x, back.y );
 						ai->aiMoveToPosition( &back, CMD_FROM_AI );
 					}
 				}
@@ -4365,27 +5573,56 @@ void AIPlayer::doRetreats()
 		return;
 	m_retreatTimer = 2 * LOGICFRAMES_PER_SECOND;
 
-	const Real homeRadiusSqr = sqr( m_baseRadius * 1.3f );
+	if( !m_influence.isBuilt() )
+		rebuildInfluence();
 
-	Object *homeTunnel = nullptr;
-	if( m_player->getTunnelSystem() != nullptr )
+	const Real homeRadiusSqr = sqr( m_baseRadius * 1.3f );
+	const Bool baseUnderAttack = m_influence.enemyAt( m_baseCenter.x, m_baseCenter.y ) > m_influence.friendAt( m_baseCenter.x, m_baseCenter.y ) * 0.5f;
+
+	// GeneralsX @feature fbraz3 01/12/2026 Garrison empty defensive bunkers/firebases near base
+	Object *emptyGarrison = nullptr;
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
 	{
-		Real bestSqr = 0.0f;
-		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		if( obj->isEffectivelyDead() || obj->getControllingPlayer() != m_player )
+			continue;
+		if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->testStatus( OBJECT_STATUS_SOLD ) )
+			continue;
+		ContainModuleInterface *contain = obj->getContain();
+		if( contain == nullptr || contain->isTunnelContain() || contain->getContainMax() <= 0 || contain->getContainCount() > 0 )
+			continue;
+		if( sqr( obj->getPosition()->x - m_baseCenter.x ) + sqr( obj->getPosition()->y - m_baseCenter.y ) <= homeRadiusSqr )
 		{
-			if( obj->isEffectivelyDead() || obj->getControllingPlayer() != m_player )
-				continue;
-			if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->getContain() == nullptr || !obj->getContain()->isTunnelContain() )
-				continue;
-			const Real d = sqr( obj->getPosition()->x - m_baseCenter.x ) + sqr( obj->getPosition()->y - m_baseCenter.y );
-			if( homeTunnel == nullptr || d < bestSqr )
-			{
-				homeTunnel = obj;
-				bestSqr = d;
-			}
+			emptyGarrison = obj;
+			break;
 		}
 	}
+	if( emptyGarrison != nullptr )
+	{
+		Object *bestInf = nullptr;
+		Real bestInfSqr = sqr( 450.0f );
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+		{
+			if( obj->isEffectivelyDead() || obj->isContained() || obj->getControllingPlayer() != m_player )
+				continue;
+			if( !obj->isKindOf( KINDOF_INFANTRY ) || obj->isKindOf( KINDOF_DOZER ) )
+				continue;
+			if( obj->getID() == m_capturerID || obj->getID() == m_hijackerID || obj->getID() == m_scoutID[0] || obj->getID() == m_scoutID[1] )
+				continue;
+			AIUpdateInterface *infAI = obj->getAI();
+			if( infAI == nullptr || !infAI->isIdle() || !emptyGarrison->getContain()->isValidContainerFor( obj, TRUE ) )
+				continue;
+			const Real d = sqr( obj->getPosition()->x - emptyGarrison->getPosition()->x ) + sqr( obj->getPosition()->y - emptyGarrison->getPosition()->y );
+			if( d < bestInfSqr )
+			{
+				bestInf = obj;
+				bestInfSqr = d;
+			}
+		}
+		if( bestInf != nullptr )
+			bestInf->getAI()->aiEnter( emptyGarrison, CMD_FROM_AI );
+	}
 
+	// GeneralsX @feature fbraz3 01/12/2026 Mod-safe support-aware retreat routing (Tunnel, Speaker/AutoHeal, War Factory)
 	for( Player::PlayerTeamList::const_iterator t = m_player->getPlayerTeams()->begin(); t != m_player->getPlayerTeams()->end(); ++t )
 	{
 		const TeamTemplateInfo *info = (*t)->getTemplateInfo();
@@ -4412,21 +5649,100 @@ void AIPlayer::doRetreats()
 				if( ai == nullptr || body == nullptr )
 					continue;
 
-				const Coord3D *pos = unit->getPosition();
-				if( sqr( pos->x - m_baseCenter.x ) + sqr( pos->y - m_baseCenter.y ) <= homeRadiusSqr )
-					continue;
-
 				const Real maxHp = body->getMaxHealth();
 				if( maxHp <= 0.0f )
 					continue;
 				const Real hpRatio = WWMath::Div_Safe( body->getHealth(), maxHp, 1.0f );
+				const Coord3D *pos = unit->getPosition();
+
+				// Heal-hold hysteresis: keep wounded units resting near a safe healing hub until 70% HP
+				if( hpRatio < 0.70f && !baseUnderAttack && m_influence.enemyAt( pos->x, pos->y ) <= 0.0f )
+				{
+					Bool nearSafeHealer = FALSE;
+					for( Object *hub = TheGameLogic->getFirstObject(); hub; hub = hub->getNextObject() )
+					{
+						if( hub == unit || !maverickIsSafeHub( hub, m_influence ) )
+							continue;
+						const Relationship rel = m_player->getRelationship( hub->getTeam() );
+						if( hub->getControllingPlayer() != m_player && rel != ALLIES )
+							continue;
+						const Bool isHealAura = maverickHasPropagandaBehavior( hub ) || maverickCanAutoHealUnit( hub, unit );
+						const Bool isFactoryHeal = (hub->getControllingPlayer() == m_player) && unit->isKindOf( KINDOF_VEHICLE ) &&
+							(hub->isKindOf( KINDOF_FS_WARFACTORY ) || hub->isKindOf( KINDOF_REPAIR_PAD ));
+						if( !isHealAura && !isFactoryHeal )
+							continue;
+						if( sqr( hub->getPosition()->x - pos->x ) + sqr( hub->getPosition()->y - pos->y ) <= sqr( 160.0f ) )
+						{
+							nearSafeHealer = TRUE;
+							break;
+						}
+					}
+					if( nearSafeHealer )
+					{
+						if( ai->isMoving() )
+							ai->aiIdle( CMD_FROM_AI );
+						continue;
+					}
+				}
+
+				if( sqr( pos->x - m_baseCenter.x ) + sqr( pos->y - m_baseCenter.y ) <= homeRadiusSqr )
+					continue;
+
 				const Bool isVeteran = unit->getVeterancyLevel() >= LEVEL_VETERAN;
 				const Bool outnumbered = m_influence.enemyAt( pos->x, pos->y ) > m_influence.friendAt( pos->x, pos->y ) * 1.5f;
 
-				if( (isVeteran && hpRatio < 0.45f) || (outnumbered && hpRatio < 0.30f) )
+				if( (isVeteran && hpRatio < 0.35f) || (outnumbered && hpRatio < 0.25f) )
 				{
-					if( homeTunnel != nullptr && homeTunnel->getContain() && homeTunnel->getContain()->isValidContainerFor( unit, TRUE ) )
-						ai->aiEnter( homeTunnel, CMD_FROM_AI );
+					Object *bestTunnel = nullptr;
+					Real bestTunnelSqr = 0.0f;
+					Object *bestHeal = nullptr;
+					Real bestHealSqr = 0.0f;
+					Object *bestFactory = nullptr;
+					Real bestFactorySqr = 0.0f;
+
+					for( Object *hub = TheGameLogic->getFirstObject(); hub; hub = hub->getNextObject() )
+					{
+						if( hub == unit || !maverickIsSafeHub( hub, m_influence ) )
+							continue;
+						const Bool mine = (hub->getControllingPlayer() == m_player);
+						const Relationship rel = m_player->getRelationship( hub->getTeam() );
+						if( !mine && rel != ALLIES )
+							continue;
+
+						const Real d = sqr( hub->getPosition()->x - pos->x ) + sqr( hub->getPosition()->y - pos->y );
+						if( mine && hub->isKindOf( KINDOF_STRUCTURE ) && hub->getContain() && hub->getContain()->isTunnelContain() &&
+							hub->getContain()->isValidContainerFor( unit, TRUE ) )
+						{
+							if( bestTunnel == nullptr || d < bestTunnelSqr )
+							{
+								bestTunnel = hub;
+								bestTunnelSqr = d;
+							}
+						}
+						else if( maverickHasPropagandaBehavior( hub ) || maverickCanAutoHealUnit( hub, unit ) )
+						{
+							if( bestHeal == nullptr || d < bestHealSqr )
+							{
+								bestHeal = hub;
+								bestHealSqr = d;
+							}
+						}
+						else if( mine && unit->isKindOf( KINDOF_VEHICLE ) && (hub->isKindOf( KINDOF_FS_WARFACTORY ) || hub->isKindOf( KINDOF_REPAIR_PAD )) )
+						{
+							if( bestFactory == nullptr || d < bestFactorySqr )
+							{
+								bestFactory = hub;
+								bestFactorySqr = d;
+							}
+						}
+					}
+
+					if( bestTunnel != nullptr )
+						ai->aiEnter( bestTunnel, CMD_FROM_AI );
+					else if( bestHeal != nullptr )
+						ai->aiMoveToPosition( bestHeal->getPosition(), CMD_FROM_AI );
+					else if( bestFactory != nullptr )
+						ai->aiMoveToPosition( bestFactory->getPosition(), CMD_FROM_AI );
 					else
 						ai->aiMoveToPosition( &m_baseCenter, CMD_FROM_AI );
 				}

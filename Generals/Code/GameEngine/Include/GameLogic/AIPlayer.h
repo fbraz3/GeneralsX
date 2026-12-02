@@ -294,6 +294,8 @@ protected:
 	Int				m_scoutTimer;
 	UnsignedInt m_scoutSeenFrame[MAX_PLAYER_COUNT];
 	UnsignedInt m_startIntelFrame;
+	Coord3D			m_maverickLastEnemyPos;
+	UnsignedInt m_maverickLastEnemyFrame;
 	Bool			m_startChecked[MAX_PLAYER_COUNT];
 	Bool			m_startOccupied[MAX_PLAYER_COUNT];
 	Int				m_playerStartNdx[MAX_PLAYER_COUNT];

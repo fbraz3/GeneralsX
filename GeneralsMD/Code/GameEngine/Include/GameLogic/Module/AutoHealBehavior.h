@@ -119,6 +119,8 @@ public:
 	AutoHealBehavior( Thing *thing, const ModuleData* moduleData );
 	// virtual destructor prototype provided by memory pool declaration
 
+	const AutoHealBehaviorModuleData* getHealModuleData() const { return getAutoHealBehaviorModuleData(); }
+
 	// module methods
 	static Int getInterfaceMask() { return UpdateModule::getInterfaceMask() | MODULEINTERFACE_UPGRADE | MODULEINTERFACE_DAMAGE; }
 
