@@ -5207,6 +5207,40 @@ static Bool maverickInTeamArray( const Team *team, const Team *const *arr, Int c
 	return FALSE;
 }
 
+// GeneralsX @feature fbraz3 02/12/2026 Combined-arms role helpers: heavy frontline screens protecting long-range siege/artillery
+static Bool maverickIsLongRangeSiege( const Object *unit )
+{
+	if( unit == nullptr || unit->isKindOf( KINDOF_STRUCTURE ) || unit->isKindOf( KINDOF_AIRCRAFT ) )
+		return FALSE;
+	return maverickAttackRange( unit ) >= 300.0f;
+}
+
+static Bool maverickIsHeavyFrontliner( const Object *unit )
+{
+	if( unit == nullptr || !unit->isKindOf( KINDOF_VEHICLE ) || !unit->isKindOf( KINDOF_CAN_ATTACK ) ||
+		unit->isKindOf( KINDOF_AIRCRAFT ) || unit->isKindOf( KINDOF_DOZER ) || unit->isKindOf( KINDOF_HARVESTER ) )
+		return FALSE;
+	if( maverickIsPureAASupport( unit ) || maverickAttackRange( unit ) >= 300.0f )
+		return FALSE;
+	const BodyModuleInterface *body = unit->getBodyModule();
+	return body != nullptr && body->getMaxHealth() >= 300.0f;
+}
+
+static Coord3D maverickComputeOffsetToward( const Coord3D &from, const Coord3D &toward, Real dist )
+{
+	const Real dx = toward.x - from.x;
+	const Real dy = toward.y - from.y;
+	const Real len = WWMath::Sqrtf( dx * dx + dy * dy );
+	if( len <= 1.0f )
+		return from;
+	const Real step = min<Real>( dist, len * 0.8f );
+	Coord3D res;
+	res.x = from.x + WWMath::Div_Safe( dx, len, 0.0f ) * step;
+	res.y = from.y + WWMath::Div_Safe( dy, len, 0.0f ) * step;
+	res.z = TheTerrainLogic->getGroundHeight( res.x, res.y );
+	return res;
+}
+
 void AIPlayer::doTactics()
 {
 	if( m_player == nullptr || !m_player->isPlayableSide() || !m_baseCenterSet )
@@ -5332,6 +5366,44 @@ void AIPlayer::doTactics()
 		}
 	}
 
+	// Find any frontline long-range siege/artillery unit lacking a heavy frontline screen
+	Object *exposedArtillery = nullptr;
+	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( obj->isEffectivelyDead() || obj->isContained() || obj->getControllingPlayer() != m_player )
+			continue;
+		if( !maverickIsLongRangeSiege( obj ) )
+			continue;
+		const Coord3D *aPos = obj->getPosition();
+		const Real artDistHomeSqr = sqr( aPos->x - m_baseCenter.x ) + sqr( aPos->y - m_baseCenter.y );
+		if( artDistHomeSqr <= homeRadiusSqr )
+			continue;
+		Int frontScreens = 0;
+		for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+		{
+			if( ally == obj || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+				continue;
+			if( !maverickIsHeavyFrontliner( ally ) )
+				continue;
+			const Coord3D *fPos = ally->getPosition();
+			if( sqr( fPos->x - aPos->x ) + sqr( fPos->y - aPos->y ) > sqr( 350.0f ) )
+				continue;
+			const Real allyDistHome = WWMath::Sqrtf( sqr( fPos->x - m_baseCenter.x ) + sqr( fPos->y - m_baseCenter.y ) );
+			const Real artDistHome = WWMath::Sqrtf( artDistHomeSqr );
+			if( allyDistHome >= artDistHome - 80.0f )
+			{
+				++frontScreens;
+				if( frontScreens >= 2 )
+					break;
+			}
+		}
+		if( frontScreens < 2 )
+		{
+			exposedArtillery = obj;
+			break;
+		}
+	}
+
 	Object *threatenedRaider = nullptr;
 	if( highestAssetThreat > 0.0f )
 	{
@@ -5352,6 +5424,7 @@ void AIPlayer::doTactics()
 	const Bool defendingHome = (baseUnderAttack || threatenedRaider != nullptr);
 	Int defendersSent = 0;
 	Int supplyGuardsSent = 0;
+	Int artilleryEscortsSent = 0;
 	Int flankersSent = 0;
 	Int fogPressSent = 0;
 
@@ -5619,6 +5692,39 @@ void AIPlayer::doTactics()
 					}
 				}
 
+				// Keep long-range siege/artillery behind its heavy frontline screen
+				if( maverickIsLongRangeSiege( unit ) )
+				{
+					Object *screenAlly = nullptr;
+					Real bestScreenSqr = sqr( 650.0f );
+					const Real unitDistHome = WWMath::Sqrtf( distHomeSqr );
+					for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+					{
+						if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+							continue;
+						if( !maverickIsHeavyFrontliner( ally ) )
+							continue;
+						const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+						if( d > bestScreenSqr )
+							continue;
+						const Real allyDistHome = WWMath::Sqrtf( sqr( ally->getPosition()->x - m_baseCenter.x ) + sqr( ally->getPosition()->y - m_baseCenter.y ) );
+						if( unitDistHome > allyDistHome + 80.0f )
+						{
+							bestScreenSqr = d;
+							screenAlly = ally;
+						}
+					}
+					if( screenAlly != nullptr )
+					{
+						Coord3D standoff = maverickComputeOffsetToward( *screenAlly->getPosition(), m_baseCenter, 200.0f );
+						if( sqr( pos->x - standoff.x ) + sqr( pos->y - standoff.y ) > sqr( 120.0f ) )
+						{
+							ai->aiAttackMoveToPosition( &standoff, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+							continue;
+						}
+					}
+				}
+
 				// Focus-fire high-value targets (Ambulances, loaded transports, Dozers/Harvesters, red-HP units, detectors)
 				if( ai->isIdle() && unit->isKindOf( KINDOF_CAN_ATTACK ) && unit->isAbleToAttack() && enemyThreat > 0.0f )
 				{
@@ -5645,6 +5751,35 @@ void AIPlayer::doTactics()
 					{
 						ai->aiAttackObject( bestTarget, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
 						continue;
+					}
+				}
+
+				// Position heavy frontline armor ahead of exposed long-range artillery
+				if( !defendingHome && exposedArtillery != nullptr && artilleryEscortsSent < 2 &&
+					maverickIsHeavyFrontliner( unit ) && ai->isIdle() && hpRatio >= 0.55f && enemyThreat == 0.0f )
+				{
+					const Coord3D *artPos = exposedArtillery->getPosition();
+					if( sqr( pos->x - artPos->x ) + sqr( pos->y - artPos->y ) <= sqr( 700.0f ) )
+					{
+						Coord3D forwardRef;
+						if( m_maverickLastEnemyFrame > 0 && (now - m_maverickLastEnemyFrame) <= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
+							sqr( m_maverickLastEnemyPos.x - artPos->x ) + sqr( m_maverickLastEnemyPos.y - artPos->y ) > sqr( 200.0f ) )
+						{
+							forwardRef = m_maverickLastEnemyPos;
+						}
+						else
+						{
+							forwardRef.x = artPos->x + (artPos->x - m_baseCenter.x);
+							forwardRef.y = artPos->y + (artPos->y - m_baseCenter.y);
+							forwardRef.z = TheTerrainLogic->getGroundHeight( forwardRef.x, forwardRef.y );
+						}
+						Coord3D screenPos = maverickComputeOffsetToward( *artPos, forwardRef, 180.0f );
+						if( sqr( pos->x - screenPos.x ) + sqr( pos->y - screenPos.y ) > sqr( 140.0f ) )
+						{
+							ai->aiAttackMoveToPosition( &screenPos, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+							++artilleryEscortsSent;
+							continue;
+						}
 					}
 				}
 
@@ -5698,7 +5833,19 @@ void AIPlayer::doTactics()
 						if( knownStruct != nullptr || useFogPos )
 						{
 							Coord3D pressPos = (knownStruct != nullptr) ? *knownStruct->getPosition() : m_maverickLastEnemyPos;
-							if( knownStruct != nullptr )
+							Coord3D siegeStandoff = maverickComputeOffsetToward( pressPos, m_baseCenter, 240.0f );
+							if( maverickIsLongRangeSiege( unit ) )
+							{
+								if( knownStruct != nullptr && sqr( pos->x - pressPos.x ) + sqr( pos->y - pressPos.y ) <= sqr( maverickAttackRange( unit ) ) )
+									ai->aiAttackObject( knownStruct, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+								else
+								{
+									ai->aiAttackMoveToPosition( &siegeStandoff, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+									if( knownStruct == nullptr )
+										++fogPressSent;
+								}
+							}
+							else if( knownStruct != nullptr )
 								ai->aiAttackObject( knownStruct, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
 							else
 							{
@@ -5724,7 +5871,21 @@ void AIPlayer::doTactics()
 									continue;
 								if( sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y ) > sqr( 450.0f ) )
 									continue;
-								if( knownStruct != nullptr )
+								if( maverickIsLongRangeSiege( ally ) )
+								{
+									if( knownStruct != nullptr && ally->isAbleToAttack() &&
+										sqr( ally->getPosition()->x - pressPos.x ) + sqr( ally->getPosition()->y - pressPos.y ) <= sqr( maverickAttackRange( ally ) ) &&
+										ally->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, knownStruct, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
+									{
+										aAI->aiAttackObject( knownStruct, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+									}
+									else
+									{
+										aAI->aiAttackMoveToPosition( &siegeStandoff, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+									}
+									++squadJoined;
+								}
+								else if( knownStruct != nullptr )
 								{
 									if( ally->isAbleToAttack() &&
 										ally->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, knownStruct, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
@@ -5879,9 +6040,11 @@ void AIPlayer::doTactics()
 					availUnits[ j + 1 ] = keyObj;
 					availDistHomeSqr[ j + 1 ] = keyDist;
 				}
+				Coord3D waveSiegePos = maverickComputeOffsetToward( rushTarget, m_baseCenter, 260.0f );
 				for( Int i = reserveCount; i < numAvail; ++i )
 				{
-					availUnits[ i ]->getAI()->aiAttackMoveToPosition( &rushTarget, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
+					const Coord3D *dest = maverickIsLongRangeSiege( availUnits[ i ] ) ? &waveSiegePos : &rushTarget;
+					availUnits[ i ]->getAI()->aiAttackMoveToPosition( dest, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
 				}
 				m_maverickLastRushFrame = now;
 			}
