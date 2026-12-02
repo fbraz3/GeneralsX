@@ -95,6 +95,20 @@ TEST(SimulationTiming, SoundLoopsKeepTheRetailImmediateRestartThreshold)
 }
 
 #ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
+TEST(SimulationTiming, NonPositiveAudioDelayIsReadyAndClearedWithoutWaiting)
+{
+	AudioRequest *request = newInstance(AudioRequest);
+	request->m_pendingEvent.Assign_No_Add_Ref(newInstance(DynamicAudioEventRTS));
+	for (Real delay : {0.0f, -4.5f})
+	{
+		SCOPED_TRACE(delay);
+		request->m_pendingEvent->decrementDelay(-delay);
+		EXPECT_TRUE(request->isReadyToProcess(request->m_queuedAtMs));
+		EXPECT_FLOAT_EQ(0.0f, request->m_pendingEvent->getDelay());
+	}
+	deleteInstance(request);
+}
+
 TEST(SimulationTiming, DelayedAudioUsesTimeSinceEnqueueAtEveryRenderRate)
 {
 	for (UnsignedInt fps : {30u, 60u, 120u})

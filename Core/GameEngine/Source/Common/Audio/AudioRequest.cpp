@@ -42,7 +42,7 @@ Bool AudioRequest::isReadyToProcess(UnsignedInt now)
 
 #ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
 	const Real delay = m_pendingEvent->getDelay();
-	if (now - m_queuedAtMs >= delay)
+	if (delay <= 0.0f || static_cast<Real>(now - m_queuedAtMs) >= delay)
 	{
 		// Miles reads any remaining delay when it configures its sample filter.
 		m_pendingEvent->decrementDelay(delay);
