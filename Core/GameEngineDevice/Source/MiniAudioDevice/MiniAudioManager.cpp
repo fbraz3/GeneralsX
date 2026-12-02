@@ -39,6 +39,12 @@
 #include "MiniAudioDevice/MiniAudioManager.h"
 #include "MiniAudioDevice/MiniAudioStream.h"
 
+#ifdef _WIN32
+// GeneralsX @build Captain97r 02/12/2026 Include the multimedia timer declaration for queued audio requests.
+#include <windows.h>
+#include <mmsystem.h>
+#endif
+
 #include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/AudioRequest.h"
