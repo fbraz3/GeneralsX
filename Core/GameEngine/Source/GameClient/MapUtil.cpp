@@ -1240,7 +1240,7 @@ const MapMetaData *MapCache::findMap(AsciiString mapName)
 		{
 			FileInfo fileInfo;
 			AsciiString fullPath(foundPath.c_str());
-			AsciiString fullPathLower = fullPath;
+			AsciiString fullPathLower = FileSystem::normalizePathSeparators(fullPath);
 			fullPathLower.toLower();
 			if (TheFileSystem->getFileInfo(fullPath, &fileInfo))
 			{
