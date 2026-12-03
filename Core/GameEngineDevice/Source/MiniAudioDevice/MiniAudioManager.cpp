@@ -39,6 +39,12 @@
 #include "MiniAudioDevice/MiniAudioManager.h"
 #include "MiniAudioDevice/MiniAudioStream.h"
 
+#ifdef _WIN32
+// GeneralsX @build Captain97r 02/12/2026 Include the multimedia timer declaration for queued audio requests.
+#include <windows.h>
+#include <mmsystem.h>
+#endif
+
 #include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/AudioRequest.h"
@@ -1337,8 +1343,7 @@ void MiniAudioManager::processRequestList(void)
 		AudioRequest *req = (*it);
 		if (req == NULL) { continue; }
 
-		if (!shouldProcessRequestThisFrame(req)) {
-			adjustRequest(req);
+		if (!req->isReadyToProcess(timeGetTime())) {
 			++it;
 			continue;
 		}
@@ -1450,22 +1455,6 @@ void MiniAudioManager::processStoppedList(void)
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool MiniAudioManager::shouldProcessRequestThisFrame(AudioRequest *req) const
-{
-	if (!req->m_pendingEvent) return true;
-	if (req->m_pendingEvent->getDelay() < MSEC_PER_LOGICFRAME_REAL) return true;
-	return false;
-}
-
-//-------------------------------------------------------------------------------------------------
-void MiniAudioManager::adjustRequest(AudioRequest *req)
-{
-	if (!req->m_pendingEvent) return;
-	req->m_pendingEvent->decrementDelay(MSEC_PER_LOGICFRAME_REAL);
-	req->m_requiresCheckForSample = true;
-}
-
-//-------------------------------------------------------------------------------------------------
 Bool MiniAudioManager::checkForSample(AudioRequest *req)
 {
 	if (!req->m_pendingEvent) return true;
@@ -1540,7 +1529,7 @@ Bool MiniAudioManager::startNextLoop(PlayingAudio *looping)
 
 	looping->m_audioEventRTS->generateFilename();
 
-	if (looping->m_audioEventRTS->getDelay() > MSEC_PER_LOGICFRAME_REAL) {
+	if (AudioRequest::shouldQueueLoop(looping->m_audioEventRTS->getDelay())) {
 		looping->m_requestStop = true;
 
 		AudioRequest *req = allocateAudioRequest();

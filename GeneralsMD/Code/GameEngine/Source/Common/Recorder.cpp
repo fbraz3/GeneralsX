@@ -25,6 +25,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/Recorder.h"
+#include "Common/SimulationFileProfile.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
 #include "Common/PlayerList.h"
@@ -67,10 +68,10 @@ extern NGMPGame* TheNGMPGame;
 #endif
 
 
-constexpr const char s_genrep[] = "GENREP";
 constexpr const UnsignedInt replayBufferBytes = 8192;
 
-Int REPLAY_CRC_INTERVAL = 100;
+// GeneralsX @feature Captain97r 26/11/2026 Use the build-specific replay signature, storage directory, and CRC interval for its simulation clock.
+Int REPLAY_CRC_INTERVAL = GameInfo::defaultCRCInterval;
 
 const char *replayExtention = ".rep";
 const char *lastReplayFileName = "00000000";	// a name the user is unlikely to ever type, but won't cause panic & confusion
@@ -560,7 +561,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 		return;
 	}
 	// TheSuperHackers @info the null terminator needs to be ignored to maintain retail replay file layout
-	m_file->writeFormat("%s", s_genrep);
+	m_file->writeFormat("%s", SimulationFileProfile::replaySignature);
 
 	//
 	// save space for stats to be filled in.
@@ -897,11 +898,11 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header, const AsciiString& fi
 		return FALSE;
 	}
 
-	// Read the GENREP header.
-	char genrep[sizeof(s_genrep) - 1] = {0};
-	m_file->read( &genrep, sizeof(s_genrep) - 1 );
-	if ( strncmp(genrep, s_genrep, sizeof(s_genrep) - 1 ) != 0 ) {
-		DEBUG_LOG(("RecorderClass::readReplayHeader - replay file did not have GENREP at the start."));
+	// Read the replay signature for this simulation rate.
+	char signature[SimulationFileProfile::signatureLength];
+	const Int length = m_file->read(signature, sizeof(signature));
+	if (!SimulationFileProfile::acceptsReplay(signature, length)) {
+		DEBUG_LOG(("RecorderClass::readReplayHeader - replay signature does not match this simulation rate."));
 		m_file->close();
 		m_file = nullptr;
 		return FALSE;
@@ -1060,8 +1061,8 @@ void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool f
 			m_crcInfo.incrementCRCCompareCount();
 		}
 
-		// GeneralsX @tweak Meeseeks 19/11/2026 Emit Frame 100 CRC checkpoint in headless mode regardless of match/mismatch.
-		if (TheGlobalData && TheGlobalData->m_headless && mismatchFrame == 100)
+		// GeneralsX @tweak Meeseeks 19/11/2026 Emit the first standard CRC checkpoint in headless mode regardless of match/mismatch.
+		if (TheGlobalData && TheGlobalData->m_headless && mismatchFrame == logicFramesFromBaseFrames(100))
 		{
 			fprintf(stderr, "[GeneralsX] REPLAY_CRC_CHECKPOINT frame=%u inGame=0x%08X replay=0x%08X\n",
 				mismatchFrame, playbackCRC, newCRC);
@@ -1290,15 +1291,13 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 	}
 #endif
 
-	REPLAY_CRC_INTERVAL = m_gameInfo.getCRCInterval();
-
 	Int difficulty = 0;
 	m_file->read(&difficulty, sizeof(difficulty));
 
 	m_file->read(&m_originalGameMode, sizeof(m_originalGameMode));
 
 	m_crcInfo = CRCInfo(header.localPlayerIndex);
-	DEBUG_LOG(("Player index is %d, replay CRC interval is %d", m_crcInfo.getLocalPlayer(), REPLAY_CRC_INTERVAL));
+	DEBUG_LOG(("Player index is %d, replay CRC interval is %d", m_crcInfo.getLocalPlayer(), m_gameInfo.getCRCInterval()));
 
 	Int rankPoints = 0;
 	m_file->read(&rankPoints, sizeof(rankPoints));
@@ -1749,10 +1748,14 @@ AsciiString RecorderClass::getReplayDir()
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so replay files are stored in the actual Replays directory.
+	tmp.concat("Replays");
+#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
+	tmp.concat("60Hz");
+#endif
 #ifdef _WIN32
-	tmp.concat("Replays\\");
+	tmp.concat('\\');
 #else
-	tmp.concat("Replays/");
+	tmp.concat('/');
 #endif
 	return tmp;
 }
@@ -1785,10 +1788,14 @@ AsciiString RecorderClass::getReplayArchiveDir()
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so archived replays are stored in the actual directory.
+	tmp.concat("ArchivedReplays");
+#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
+	tmp.concat("60Hz");
+#endif
 #ifdef _WIN32
-	tmp.concat("ArchivedReplays\\");
+	tmp.concat('\\');
 #else
-	tmp.concat("ArchivedReplays/");
+	tmp.concat('/');
 #endif
 	return tmp;
 }
