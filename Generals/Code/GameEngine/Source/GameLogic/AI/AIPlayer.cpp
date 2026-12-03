@@ -1868,9 +1868,8 @@ Bool AIPlayer::selectTeamToBuild()
 		const UnsignedInt now = TheGameLogic->getFrame();
 		const Bool earlyRushWindow = (now < (UnsignedInt)(240 * LOGICFRAMES_PER_SECOND));
 		Int bestScore = -99999;
-		TeamPrototype *candArr[128];
-		Int candScores[128];
-		Int numCands = 0;
+		std::vector<TeamPrototype *> candArr;
+		std::vector<Int> candScores;
 		for (t = candidateList.begin(); t != candidateList.end(); ++t) {
 			TeamPrototype *cand = (*t);
 			const TeamTemplateInfo *tInfo = cand->getTemplateInfo();
@@ -1928,14 +1927,12 @@ Bool AIPlayer::selectTeamToBuild()
 				score -= 100;
 			if (score > bestScore)
 				bestScore = score;
-			if (numCands < 128) {
-				candArr[numCands] = cand;
-				candScores[numCands] = score;
-				++numCands;
-			}
+			candArr.push_back(cand);
+			candScores.push_back(score);
 		}
 		Player::PlayerTeamList bestList;
 		Int bestCount = 0;
+		const Int numCands = (Int)candArr.size();
 		for (Int k = 0; k < numCands; ++k) {
 			if (candScores[k] >= bestScore - 15) {
 				bestList.push_back(candArr[k]);
@@ -2006,7 +2003,7 @@ void AIPlayer::buildSpecificAIBuilding(const AsciiString &thingName)
 // ------------------------------------------------------------------------------------------------
 /** Build an upgrade. */
 // ------------------------------------------------------------------------------------------------
-void AIPlayer::buildUpgrade(const AsciiString &upgrade)
+Bool AIPlayer::buildUpgrade(const AsciiString &upgrade)
 {
 	const UpgradeTemplate *curUpgrade = TheUpgradeCenter->findUpgrade(upgrade);
 	if (curUpgrade==nullptr) {
@@ -2014,14 +2011,14 @@ void AIPlayer::buildUpgrade(const AsciiString &upgrade)
 		msg.concat(upgrade);
 		msg.concat(" does not exist.  Ignoring request.");
 		TheScriptEngine->AppendDebugMessage( msg, false);
-		return;
+		return FALSE;
 	}
  	if (curUpgrade->getUpgradeType()==UPGRADE_TYPE_OBJECT) {
 		AsciiString msg = "Player build upgrade: Upgrade ";
 		msg.concat(upgrade);
 		msg.concat(" is an object, not a player upgrade.  Ignoring request.");
 		TheScriptEngine->AppendDebugMessage( msg, false);
-		return;
+		return FALSE;
 	}
 	// See if it is in progress.
 	if (m_player->hasUpgradeInProduction(curUpgrade)) {
@@ -2030,7 +2027,7 @@ void AIPlayer::buildUpgrade(const AsciiString &upgrade)
 		msg.concat(upgrade);
 		msg.concat(" queued.  Ignoring request.");
 		TheScriptEngine->AppendDebugMessage( msg, false);
-		return;
+		return FALSE;
 	}
 	// See if it is in progress.
 	if (m_player->hasUpgradeComplete(curUpgrade)) {
@@ -2039,7 +2036,7 @@ void AIPlayer::buildUpgrade(const AsciiString &upgrade)
 		msg.concat(upgrade);
 		msg.concat(" completed.  Ignoring request.");
 		TheScriptEngine->AppendDebugMessage( msg, false);
-		return;
+		return FALSE;
 	}
 
 
@@ -2050,7 +2047,7 @@ void AIPlayer::buildUpgrade(const AsciiString &upgrade)
 		msg.concat(upgrade);
 		msg.concat(" at this time.  Ignoring request.");
 		TheScriptEngine->AppendDebugMessage( msg, false);
-		return;
+		return FALSE;
 	}
 	// Find a production queue.
 	for( const BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext() )
@@ -2088,7 +2085,7 @@ void AIPlayer::buildUpgrade(const AsciiString &upgrade)
 				msg.concat(" at ");
 				msg.concat(factory->getTemplate()->getName());
 				TheScriptEngine->AppendDebugMessage( msg, false);
-				return;
+				return TRUE;
 			}
 		}
 	}
@@ -2098,6 +2095,7 @@ void AIPlayer::buildUpgrade(const AsciiString &upgrade)
 	msg.concat(upgrade);
 	msg.concat(" at this time.  Ignoring request.");
 	TheScriptEngine->AppendDebugMessage( msg, false);
+	return FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3421,7 +3419,7 @@ void AIPlayer::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -3587,9 +3585,6 @@ void AIPlayer::xfer( Xfer *xfer )
 		xfer->xferBool( &m_isMaverickAI );
 		xfer->xferInt( &m_scoutTimer );
 		xfer->xferUnsignedInt( &m_startIntelFrame );
-		xfer->xferCoord3D( &m_maverickLastEnemyPos );
-		xfer->xferUnsignedInt( &m_maverickLastEnemyFrame );
-		xfer->xferUnsignedInt( &m_maverickLastRushFrame );
 		xfer->xferInt( &m_expansionTimer );
 		xfer->xferObjectID( &m_capturerID );
 		xfer->xferObjectID( &m_hijackerID );
@@ -3610,6 +3605,13 @@ void AIPlayer::xfer( Xfer *xfer )
 			xfer->xferInt( &m_playerStartNdx[p] );
 		}
 		m_influence.xfer( xfer );
+	}
+
+	if( version >= 3 )
+	{
+		xfer->xferCoord3D( &m_maverickLastEnemyPos );
+		xfer->xferUnsignedInt( &m_maverickLastEnemyFrame );
+		xfer->xferUnsignedInt( &m_maverickLastRushFrame );
 	}
 
 }
@@ -4384,7 +4386,7 @@ void AIPlayer::doScouting()
 	{
 		if( obj->isEffectivelyDead() || obj->isKindOf( KINDOF_PROJECTILE ) )
 			continue;
-		if( m_player->getRelationship( obj->getTeam() ) == ENEMIES && maverickKnowsAbout( obj, me ) )
+		if( m_player->getRelationship( obj->getTeam() ) == ENEMIES && maverickKnowsAbout( obj, me ) && obj->getShroudedStatus( me ) <= OBJECTSHROUD_PARTIAL_CLEAR )
 		{
 			if( obj->isKindOf( KINDOF_STRUCTURE ) || obj->isKindOf( KINDOF_CAN_ATTACK ) )
 			{
@@ -4729,10 +4731,10 @@ void AIPlayer::doAdaptiveEconomy()
 					++ccCount;
 			}
 
-			Object *dozer = findDozer( &m_baseCenter );
 			const UnsignedInt cash = m_player->getMoney()->countMoney();
 			const Bool needRebuildCC = (ccCount == 0);
 			const Bool wantSecondCC = (ccCount == 1 && cash >= 6000 && myCombatGround >= 6);
+			Object *dozer = (needRebuildCC || wantSecondCC) ? findDozer( &m_baseCenter ) : nullptr;
 			if( needRebuildCC && cash < (UnsignedInt)ccTmpl->calcCostToBuild( m_player ) + 500 )
 				savingForCC = TRUE;
 
@@ -5101,7 +5103,7 @@ void AIPlayer::doAdaptiveEconomy()
 			if( supportTmpl == nullptr )
 				supportTmpl = fallbackInf;
 		}
-		else if( m_player->getMoney()->countMoney() >= 1400 && myCombatGround >= 2 && myHealers == 0 )
+		if( supportTmpl == nullptr && m_player->getMoney()->countMoney() >= 1400 && myCombatGround >= 2 && myHealers == 0 )
 		{
 			for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
 			{
@@ -5114,7 +5116,7 @@ void AIPlayer::doAdaptiveEconomy()
 				}
 			}
 		}
-		else if( m_player->getMoney()->countMoney() >= 1400 && enemyStealth > 0 && myDetectors == 0 )
+		if( supportTmpl == nullptr && m_player->getMoney()->countMoney() >= 1400 && enemyStealth > 0 && myDetectors == 0 )
 		{
 			for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
 			{
@@ -5127,7 +5129,7 @@ void AIPlayer::doAdaptiveEconomy()
 				}
 			}
 		}
-		else if( m_player->getMoney()->countMoney() >= 1400 && myCombatGround >= 4 && myLongRangeSiege < 2 )
+		if( supportTmpl == nullptr && m_player->getMoney()->countMoney() >= 1400 && myCombatGround >= 4 && myLongRangeSiege < 2 )
 		{
 			for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
 			{
@@ -5184,8 +5186,8 @@ void AIPlayer::doAdaptiveEconomy()
 				continue;
 			if( TheUpgradeCenter->canAffordUpgrade( m_player, upg ) )
 			{
-				buildUpgrade( upgName );
-				break;
+				if( buildUpgrade( upgName ) )
+					break;
 			}
 		}
 	}
@@ -5387,27 +5389,6 @@ static Bool maverickIsPureAASupport( const Object *unit )
 		!maverickTemplatePreferredAgainst( t, KINDOF_INFANTRY );
 }
 
-static Int maverickCountNearbyCombatAllies( const Player *player, const Object *self, Real radiusSqr )
-{
-	if( player == nullptr || self == nullptr )
-		return 0;
-	const Coord3D *pos = self->getPosition();
-	Int count = 0;
-	for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
-	{
-		if( ally == self || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != player )
-			continue;
-		if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
-			continue;
-		if( maverickIsPureAASupport( ally ) )
-			continue;
-		const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
-		if( d <= radiusSqr )
-			++count;
-	}
-	return count;
-}
-
 static Bool maverickInTeamArray( const Team *team, const Team *const *arr, Int count )
 {
 	for( Int i = 0; i < count; ++i )
@@ -5468,6 +5449,55 @@ void AIPlayer::doTactics()
 	const Real homeRadiusSqr = sqr( m_baseRadius * 1.25f );
 	const Int me = m_player->getPlayerIndex();
 	const Bool baseUnderAttack = m_influence.enemyAt( m_baseCenter.x, m_baseCenter.y ) > m_influence.friendAt( m_baseCenter.x, m_baseCenter.y ) * 0.5f;
+
+	// GeneralsX @performance fbraz3 03/12/2026 Cache combat allies & neighbor counts once per doTactics pass
+	struct MaverickCombatAllyInfo
+	{
+		Object *obj;
+		Real x;
+		Real y;
+		Bool canAttack;
+		Int neighbors350;
+		Int neighbors450;
+	};
+	std::vector<MaverickCombatAllyInfo> combatAllies;
+	for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+	{
+		if( ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+			continue;
+		if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
+			continue;
+		if( maverickIsPureAASupport( ally ) )
+			continue;
+		MaverickCombatAllyInfo info;
+		info.obj = ally;
+		info.x = ally->getPosition()->x;
+		info.y = ally->getPosition()->y;
+		info.canAttack = ally->isKindOf( KINDOF_CAN_ATTACK );
+		info.neighbors350 = 0;
+		info.neighbors450 = 0;
+		combatAllies.push_back( info );
+	}
+	const size_t numCombatAllies = combatAllies.size();
+	for( size_t i = 0; i < numCombatAllies; ++i )
+	{
+		for( size_t j = i + 1; j < numCombatAllies; ++j )
+		{
+			const Real dx = combatAllies[ i ].x - combatAllies[ j ].x;
+			const Real dy = combatAllies[ i ].y - combatAllies[ j ].y;
+			const Real dSqr = dx * dx + dy * dy;
+			if( dSqr <= sqr( 450.0f ) )
+			{
+				++combatAllies[ i ].neighbors450;
+				++combatAllies[ j ].neighbors450;
+				if( dSqr <= sqr( 350.0f ) )
+				{
+					++combatAllies[ i ].neighbors350;
+					++combatAllies[ j ].neighbors350;
+				}
+			}
+		}
+	}
 
 	const Team *assemblingTeams[64];
 	Int numAssembling = 0;
@@ -5675,17 +5705,15 @@ void AIPlayer::doTactics()
 					Real bestFrontSoloSqr = 0.0f;
 					Object *bestAnyCombat = nullptr;
 					Real bestAnyCombatSqr = 0.0f;
-					for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+					for( size_t ci = 0; ci < numCombatAllies; ++ci )
 					{
-						if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+						const MaverickCombatAllyInfo &ca = combatAllies[ ci ];
+						if( ca.obj == unit || !ca.canAttack )
 							continue;
-						if( !ally->isKindOf( KINDOF_CAN_ATTACK ) || ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
-							continue;
-						if( maverickIsPureAASupport( ally ) )
-							continue;
-						const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
-						const Real dHome = sqr( ally->getPosition()->x - m_baseCenter.x ) + sqr( ally->getPosition()->y - m_baseCenter.y );
-						const Bool inBlob = (maverickCountNearbyCombatAllies( m_player, ally, sqr( 350.0f ) ) >= 1);
+						Object *ally = ca.obj;
+						const Real d = sqr( ca.x - pos->x ) + sqr( ca.y - pos->y );
+						const Real dHome = sqr( ca.x - m_baseCenter.x ) + sqr( ca.y - m_baseCenter.y );
+						const Bool inBlob = (ca.neighbors350 >= 1);
 						if( dHome > homeRadiusSqr )
 						{
 							if( inBlob && (bestFrontBlob == nullptr || d < bestFrontBlobSqr) )
@@ -5739,17 +5767,16 @@ void AIPlayer::doTactics()
 				{
 					Object *bestFrontBlob = nullptr;
 					Real bestFrontBlobSqr = 0.0f;
-					for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+					for( size_t ci = 0; ci < numCombatAllies; ++ci )
 					{
-						if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+						const MaverickCombatAllyInfo &ca = combatAllies[ ci ];
+						if( ca.obj == unit || !ca.canAttack )
 							continue;
-						if( !ally->isKindOf( KINDOF_CAN_ATTACK ) || ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) ||
-							ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) || maverickIsPureAASupport( ally ) )
+						Object *ally = ca.obj;
+						const Real dHome = sqr( ca.x - m_baseCenter.x ) + sqr( ca.y - m_baseCenter.y );
+						if( dHome <= homeRadiusSqr || ca.neighbors350 < 1 )
 							continue;
-						const Real dHome = sqr( ally->getPosition()->x - m_baseCenter.x ) + sqr( ally->getPosition()->y - m_baseCenter.y );
-						if( dHome <= homeRadiusSqr || maverickCountNearbyCombatAllies( m_player, ally, sqr( 350.0f ) ) < 1 )
-							continue;
-						const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+						const Real d = sqr( ca.x - pos->x ) + sqr( ca.y - pos->y );
 						if( bestFrontBlob == nullptr || d < bestFrontBlobSqr )
 						{
 							bestFrontBlob = ally;
@@ -6028,20 +6055,26 @@ void AIPlayer::doTactics()
 				// GeneralsX @feature fbraz3 01/12/2026 Regroup lone stragglers and push cohesive blobs together across Fog of War
 				if( !isPureAASupport && enemyThreat == 0.0f && ai->isIdle() && unit->isKindOf( KINDOF_CAN_ATTACK ) )
 				{
-					const Int nearbyAllies = maverickCountNearbyCombatAllies( m_player, unit, sqr( 450.0f ) );
+					Int nearbyAllies = 0;
+					for( size_t ci = 0; ci < numCombatAllies; ++ci )
+					{
+						if( combatAllies[ ci ].obj == unit )
+						{
+							nearbyAllies = combatAllies[ ci ].neighbors450;
+							break;
+						}
+					}
 					if( nearbyAllies == 0 )
 					{
 						Object *blobAnchor = nullptr;
 						Real bestAnchorSqr = 0.0f;
-						for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+						for( size_t ci = 0; ci < numCombatAllies; ++ci )
 						{
-							if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
+							const MaverickCombatAllyInfo &ca = combatAllies[ ci ];
+							if( ca.obj == unit || ca.neighbors450 < 1 )
 								continue;
-							if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) || maverickIsPureAASupport( ally ) )
-								continue;
-							if( maverickCountNearbyCombatAllies( m_player, ally, sqr( 450.0f ) ) < 1 )
-								continue;
-							const Real d = sqr( ally->getPosition()->x - pos->x ) + sqr( ally->getPosition()->y - pos->y );
+							Object *ally = ca.obj;
+							const Real d = sqr( ca.x - pos->x ) + sqr( ca.y - pos->y );
 							if( blobAnchor == nullptr || d < bestAnchorSqr )
 							{
 								blobAnchor = ally;
@@ -6265,9 +6298,9 @@ void AIPlayer::doTactics()
 
 			const Bool earlyRush = (now < (UnsignedInt)(300 * LOGICFRAMES_PER_SECOND));
 			const Int minWave = earlyRush ? 3 : 5;
-			if( numAvail >= minWave )
+			const Int reserveCount = earlyRush ? ((numAvail >= 4) ? 1 : 0) : max<Int>( 2, (numAvail * 3) / 10 );
+			if( numAvail - reserveCount >= minWave )
 			{
-				const Int reserveCount = earlyRush ? ((numAvail >= 4) ? 1 : 0) : max<Int>( 2, (numAvail * 3) / 10 );
 				for( Int i = 1; i < numAvail; ++i )
 				{
 					Object *keyObj = availUnits[ i ];
@@ -6357,24 +6390,18 @@ void AIPlayer::doRetreats()
 	const Bool baseUnderAttack = m_influence.enemyAt( m_baseCenter.x, m_baseCenter.y ) > m_influence.friendAt( m_baseCenter.x, m_baseCenter.y ) * 0.5f;
 
 	// GeneralsX @feature fbraz3 01/12/2026 Garrison empty defensive bunkers/firebases near base
-	Object *emptyGarrison = nullptr;
-	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	for( Object *emptyGarrison = TheGameLogic->getFirstObject(); emptyGarrison; emptyGarrison = emptyGarrison->getNextObject() )
 	{
-		if( obj->isEffectivelyDead() || obj->getControllingPlayer() != m_player )
+		if( emptyGarrison->isEffectivelyDead() || emptyGarrison->getControllingPlayer() != m_player )
 			continue;
-		if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->testStatus( OBJECT_STATUS_SOLD ) )
+		if( !emptyGarrison->isKindOf( KINDOF_STRUCTURE ) || emptyGarrison->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || emptyGarrison->testStatus( OBJECT_STATUS_SOLD ) )
 			continue;
-		ContainModuleInterface *contain = obj->getContain();
+		ContainModuleInterface *contain = emptyGarrison->getContain();
 		if( contain == nullptr || contain->isTunnelContain() || contain->getContainMax() <= 0 || contain->getContainCount() > 0 )
 			continue;
-		if( sqr( obj->getPosition()->x - m_baseCenter.x ) + sqr( obj->getPosition()->y - m_baseCenter.y ) <= homeRadiusSqr )
-		{
-			emptyGarrison = obj;
-			break;
-		}
-	}
-	if( emptyGarrison != nullptr )
-	{
+		if( sqr( emptyGarrison->getPosition()->x - m_baseCenter.x ) + sqr( emptyGarrison->getPosition()->y - m_baseCenter.y ) > homeRadiusSqr )
+			continue;
+
 		Object *bestInf = nullptr;
 		Real bestInfSqr = sqr( 450.0f );
 		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
@@ -6386,7 +6413,7 @@ void AIPlayer::doRetreats()
 			if( obj->getID() == m_capturerID || obj->getID() == m_hijackerID || obj->getID() == m_scoutID[0] || obj->getID() == m_scoutID[1] )
 				continue;
 			AIUpdateInterface *infAI = obj->getAI();
-			if( infAI == nullptr || !infAI->isIdle() || !emptyGarrison->getContain()->isValidContainerFor( obj, TRUE ) )
+			if( infAI == nullptr || !infAI->isIdle() || !contain->isValidContainerFor( obj, TRUE ) )
 				continue;
 			const Real d = sqr( obj->getPosition()->x - emptyGarrison->getPosition()->x ) + sqr( obj->getPosition()->y - emptyGarrison->getPosition()->y );
 			if( d < bestInfSqr )
@@ -6396,7 +6423,10 @@ void AIPlayer::doRetreats()
 			}
 		}
 		if( bestInf != nullptr )
+		{
 			bestInf->getAI()->aiEnter( emptyGarrison, CMD_FROM_AI );
+			break;
+		}
 	}
 
 	// GeneralsX @feature fbraz3 01/12/2026 Mod-safe support-aware retreat routing (Tunnel, Speaker/AutoHeal, War Factory)
@@ -6443,12 +6473,21 @@ void AIPlayer::doRetreats()
 						const Relationship rel = m_player->getRelationship( hub->getTeam() );
 						if( hub->getControllingPlayer() != m_player && rel != ALLIES )
 							continue;
-						const Bool isHealAura = maverickHasPropagandaBehavior( hub ) || maverickCanAutoHealUnit( hub, unit );
+						const Bool isPropaganda = maverickHasPropagandaBehavior( hub );
+						const Bool isAutoHeal = maverickCanAutoHealUnit( hub, unit );
 						const Bool isFactoryHeal = (hub->getControllingPlayer() == m_player) && unit->isKindOf( KINDOF_VEHICLE ) &&
 							(hub->isKindOf( KINDOF_FS_WARFACTORY ) || hub->isKindOf( KINDOF_REPAIR_PAD ));
-						if( !isHealAura && !isFactoryHeal )
+						if( !isPropaganda && !isAutoHeal && !isFactoryHeal )
 							continue;
-						if( sqr( hub->getPosition()->x - pos->x ) + sqr( hub->getPosition()->y - pos->y ) <= sqr( 160.0f ) )
+						Real healRadius = 160.0f;
+						if( isAutoHeal && !isPropaganda && !isFactoryHeal )
+						{
+							static const NameKeyType key_AutoHealBehavior = NAMEKEY( "AutoHealBehavior" );
+							const AutoHealBehavior *ahb = (const AutoHealBehavior *)hub->findUpdateModule( key_AutoHealBehavior );
+							if( ahb && ahb->getHealModuleData() )
+								healRadius = ahb->getHealModuleData()->m_radius;
+						}
+						if( sqr( hub->getPosition()->x - pos->x ) + sqr( hub->getPosition()->y - pos->y ) <= sqr( healRadius ) )
 						{
 							nearSafeHealer = TRUE;
 							break;

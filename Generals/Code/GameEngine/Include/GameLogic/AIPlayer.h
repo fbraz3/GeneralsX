@@ -195,7 +195,7 @@ public:
 	Bool isMaverickAI() const { return m_isMaverickAI; }
 	void setMaverickAI(Bool isMaverick) { m_isMaverickAI = isMaverick; }
 	void buildBySupplies(Int minimumCash, const AsciiString &thingName ); ///< Builds a building by supplies.
-	void buildUpgrade(const AsciiString &upgrade ); ///< Builds an upgrade.
+	Bool buildUpgrade(const AsciiString &upgrade ); ///< Builds an upgrade.
 	/// A team is about to be destroyed.
 	void aiPreTeamDestroy( const Team *team );
 	/// Is the nearest supply source safe?
