@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include "Common/GameCommon.h"
 #include "Common/Snapshot.h"
 #include "Common/Money.h"
 #include "GameNetwork/NetworkDefs.h"
@@ -218,7 +219,10 @@ public:
 	virtual void closeOpenSlots();						///< close all slots that are currently unoccupied.
 
 	// CRC checking hack
-	void setCRCInterval( Int val ) { m_crcInterval = (val<100)?val:100; }
+	// GeneralsX @bugfix Captain97r 26/11/2026 Keep the default CRC period in game time and allow shorter intervals in simulation ticks.
+	static constexpr Int defaultCRCInterval = logicFramesFromBaseFrames(100);
+	static Int clampCRCInterval(Int ticks) { return ticks > 0 ? min(ticks, defaultCRCInterval) : defaultCRCInterval; }
+	void setCRCInterval(Int val) { m_crcInterval = clampCRCInterval(val); }
 	Int getCRCInterval() const { return m_crcInterval; }
 
 	Bool haveWeSurrendered() { return m_surrendered; }
