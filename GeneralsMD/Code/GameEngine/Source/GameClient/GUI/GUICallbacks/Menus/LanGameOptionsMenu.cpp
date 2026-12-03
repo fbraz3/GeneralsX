@@ -868,7 +868,7 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		slot->setPlayerTemplate( pref.getPreferredFaction() );
 		slot->setNATBehavior(FirewallHelperClass::FIREWALL_TYPE_SIMPLE);
 		AsciiString mapName = pref.getPreferredMap();
-		const MapMetaData *mapData = TheMapCache->findMap(mapName);
+		const MapMetaData *mapData = TheMapCache ? TheMapCache->findMap(mapName) : nullptr;
 		if (mapData != nullptr)
 		{
 			mapName = mapData->m_fileName;

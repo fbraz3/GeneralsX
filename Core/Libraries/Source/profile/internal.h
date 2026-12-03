@@ -43,10 +43,6 @@
 
 #include <Utility/atomic_adapter.h>
 
-#if !(defined(_MSC_VER) && _MSC_VER < 1300)
-#include <Utility/intrin_compat.h>
-#endif
-
 class ProfileFastCS
 {
   ProfileFastCS(const ProfileFastCS&) FUNCTION_DELETE;

@@ -25,7 +25,7 @@
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GeneralsOnline/ngmp_curl_utils.h"
 #include "Common/UnicodeString.h"
-#include "WWLib/utf8.h"
+#include "ICU/utf8.h"
 #include "gitinfo.h"
 
 #include "PlatformBrowser.h"

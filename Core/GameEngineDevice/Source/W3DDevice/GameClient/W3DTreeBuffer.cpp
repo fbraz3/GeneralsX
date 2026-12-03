@@ -1685,12 +1685,12 @@ silhouette shadow pass or the normal upright foliage pass. */
 // GeneralsX @bugfix fbraz3 13/11/2026 Batched silhouette shadow pass & upright foliage pass
 void W3DTreeBuffer::drawTreeBuffers(Bool shadowPass)
 {
-	DX8Wrapper::Set_Shader(shadowPass ? treeShadowShader : detailAlphaShader);
-	DX8Wrapper::Set_Texture(0, m_treeTexture);
-	DX8Wrapper::Set_Texture(1, nullptr);
+	Renderer::Set_Shader(shadowPass ? treeShadowShader : detailAlphaShader);
+	Renderer::Set_Texture(0, m_treeTexture);
+	Renderer::Set_Texture(1, nullptr);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, 0);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_TEXCOORDINDEX, 1);
-	DX8Wrapper::Apply_Render_State_Changes();
+	Renderer::Apply_Render_State_Changes();
 
 	if (shadowPass) {
 		// Override ALPHAREF and texture stage ops after Apply_Render_State_Changes() so ShaderClass::Apply() (0x60) does not clobber them.
@@ -1705,7 +1705,7 @@ void W3DTreeBuffer::drawTreeBuffers(Bool shadowPass)
 		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 	} else {
 		W3DShaderManager::setShroudTex(1);
-		DX8Wrapper::Apply_Render_State_Changes();
+		Renderer::Apply_Render_State_Changes();
 	}
 
 	for (Int bNdx = 0; bNdx < MAX_BUFFERS; bNdx++) {
@@ -1717,17 +1717,17 @@ void W3DTreeBuffer::drawTreeBuffers(Bool shadowPass)
 		if (vb == nullptr || ib == nullptr) {
 			break;
 		}
-		DX8Wrapper::Set_Index_Buffer(ib, 0);
-		DX8Wrapper::Set_Vertex_Buffer(vb);
+		Renderer::Set_Index_Buffer(ib, 0);
+		Renderer::Set_Vertex_Buffer(vb);
 		// Render the waving grass or terrain-draped shadow silhouette
-		DX8Wrapper::Apply_Render_State_Changes();
+		Renderer::Apply_Render_State_Changes();
 		if (m_dwTreeVertexShader) {
 			DX8Wrapper::_Get_D3D_Device8()->SetVertexShader(m_dwTreeVertexShader);
 			DX8Wrapper::_Get_D3D_Device8()->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
 			DX8Wrapper::_Get_D3D_Device8()->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
 			DX8Wrapper::_Get_D3D_Device8()->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
 		}
-		DX8Wrapper::Draw_Triangles(0, m_curNumTreeIndices[bNdx] / 3, 0, m_curNumTreeVertices[bNdx]);
+		Renderer::Draw_Triangles(0, m_curNumTreeIndices[bNdx] / 3, 0, m_curNumTreeVertices[bNdx]);
 	}
 
 	if (shadowPass) {
