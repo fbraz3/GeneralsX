@@ -867,16 +867,20 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		slot->setColor( pref.getPreferredColor() );
 		slot->setPlayerTemplate( pref.getPreferredFaction() );
 		slot->setNATBehavior(FirewallHelperClass::FIREWALL_TYPE_SIMPLE);
-		game->setMap( pref.getPreferredMap() );
+		AsciiString mapName = pref.getPreferredMap();
+		const MapMetaData *mapData = TheMapCache->findMap(mapName);
+		if (mapData != nullptr)
+		{
+			mapName = mapData->m_fileName;
+		}
+		game->setMap(mapName);
     game->setStartingCash( pref.getStartingCash() );
     game->setSuperweaponRestriction( pref.getSuperweaponRestricted() ? 1 : 0 );
-		// GeneralsX @bugfix felipebraz 06/11/2026 Use findMap to handle mixed/normalized path separators on macOS/Linux (Issue #372).
-		const MapMetaData *md = TheMapCache ? TheMapCache->findMap(pref.getPreferredMap()) : nullptr;
-		if (md != nullptr)
+		if (mapData != nullptr)
 		{
 			TheLAN->GetMyGame()->getSlot(0)->setMapAvailability(true);
-			TheLAN->GetMyGame()->setMapCRC( md->m_CRC );
-			TheLAN->GetMyGame()->setMapSize( md->m_filesize );
+			TheLAN->GetMyGame()->setMapCRC( mapData->m_CRC );
+			TheLAN->GetMyGame()->setMapSize( mapData->m_filesize );
 
 			TheLAN->GetMyGame()->adjustSlotsForMap(); // BGC- adjust the slots for the selected map.
 		}

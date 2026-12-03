@@ -21,12 +21,17 @@
       "name": "gamenetworkingsockets",
       "platform": "!(osx | emscripten)"
     },
+    { "name": "icu", "platform": "!windows" },
     "stb"
   ],
   "features": {
     "ffmpeg": {
       "description": "Use FFmpeg instead of Bink for video rendering",
       "dependencies": [ "ffmpeg" ]
+    },
+    "tests": {
+      "description": "Link ICU into the unit tests to compare it with IcuLoader",
+      "dependencies": [ "icu" ]
     }
   }
 }

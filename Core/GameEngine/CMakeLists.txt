@@ -165,7 +165,7 @@ set(GAMEENGINE_SRC
 #    Include/GameClient/DrawableInfo.h
     Include/GameClient/DrawGroupInfo.h
     Include/GameClient/EstablishConnectionsMenu.h
-#    Include/GameClient/Eva.h
+    Include/GameClient/Eva.h
     Include/GameClient/ExtendedMessageBox.h
 #    Include/GameClient/FontDesc.h
     Include/GameClient/FXList.h
@@ -720,7 +720,7 @@ set(GAMEENGINE_SRC
     Source/GameClient/Drawable/Update/BeaconClientUpdate.cpp
     Source/GameClient/Drawable/Update/SwayClientUpdate.cpp
     Source/GameClient/DrawGroupInfo.cpp
-#    Source/GameClient/Eva.cpp
+    Source/GameClient/Eva.cpp
     Source/GameClient/FXList.cpp
 #    Source/GameClient/GameClient.cpp
     Source/GameClient/GameClientDispatch.cpp
@@ -1217,6 +1217,7 @@ target_link_libraries(corei_gameengine_public INTERFACE
     core_minidumper
     #core_wwvegas
     corei_platform
+    deps_icu
     d3d8lib
     deps_dbghelp
     $<$<BOOL:${SAGE_USE_GAMESPY}>:gamespy::gamespy>
