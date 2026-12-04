@@ -4541,6 +4541,13 @@ static Bool maverickHasPropagandaBehavior( const Object *obj )
 {
 	if( obj == nullptr )
 		return FALSE;
+	if( obj->isDisabled() )
+	{
+		DisabledMaskType allButHeld = MAKE_DISABLED_MASK( DISABLED_HELD );
+		FLIP_DISABLEDMASK( allButHeld );
+		if( TEST_DISABLEDMASK_ANY( obj->getDisabledFlags(), allButHeld ) )
+			return FALSE;
+	}
 	static const NameKeyType key_PropagandaTowerBehavior = NAMEKEY( "PropagandaTowerBehavior" );
 	return obj->findUpdateModule( key_PropagandaTowerBehavior ) != nullptr;
 }
