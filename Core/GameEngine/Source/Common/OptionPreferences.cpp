@@ -1027,6 +1027,23 @@ Real OptionPreferences::getMaxCameraHeight() const
 	return val;
 }
 
+// GeneralsX @feature grege117 20/11/2026 Wheel zoom step count (Options.ini preference, clamped 1-20).
+Int OptionPreferences::getWheelZoomStepCount() const
+{
+	OptionPreferences::const_iterator it = find("WheelZoomStepCount");
+	if (it == end())
+	{
+		return TheGlobalData ? TheGlobalData->m_wheelZoomStepCount : 6;
+	}
+
+	Int val = atoi(it->second.str());
+	if (val < 1)
+		val = 1;
+	else if (val > 20)
+		val = 20;
+	return val;
+}
+
 Real OptionPreferences::getMinCameraHeight() const
 {
 	OptionPreferences::const_iterator it = find("MinCameraHeight");
