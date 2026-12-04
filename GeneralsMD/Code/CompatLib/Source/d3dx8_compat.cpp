@@ -3,6 +3,34 @@
 
 #include "d3dx8core.h"
 #include "d3dx8_boxfilter.h"
+#include "d3dx8_surface.h"
+
+namespace
+{
+d3dx8surface::Format mapD3DFormat(D3DFORMAT fmt)
+{
+	switch (fmt)
+	{
+		case D3DFMT_A8R8G8B8: return d3dx8surface::FMT_A8R8G8B8;
+		case D3DFMT_X8R8G8B8: return d3dx8surface::FMT_X8R8G8B8;
+		case D3DFMT_R8G8B8:   return d3dx8surface::FMT_R8G8B8;
+		case D3DFMT_R5G6B5:   return d3dx8surface::FMT_R5G6B5;
+		case D3DFMT_A1R5G5B5: return d3dx8surface::FMT_A1R5G5B5;
+		case D3DFMT_X1R5G5B5: return d3dx8surface::FMT_X1R5G5B5;
+		case D3DFMT_A4R4G4B4: return d3dx8surface::FMT_A4R4G4B4;
+		case D3DFMT_X4R4G4B4: return d3dx8surface::FMT_X4R4G4B4;
+		case D3DFMT_A8:       return d3dx8surface::FMT_A8;
+		case D3DFMT_L8:       return d3dx8surface::FMT_L8;
+		case D3DFMT_A8L8:     return d3dx8surface::FMT_A8L8;
+		case D3DFMT_DXT1:     return d3dx8surface::FMT_DXT1;
+		case D3DFMT_DXT2:     return d3dx8surface::FMT_DXT2;
+		case D3DFMT_DXT3:     return d3dx8surface::FMT_DXT3;
+		case D3DFMT_DXT4:     return d3dx8surface::FMT_DXT4;
+		case D3DFMT_DXT5:     return d3dx8surface::FMT_DXT5;
+		default:              return d3dx8surface::FMT_UNKNOWN;
+	}
+}
+} // namespace
 
 HRESULT WINAPID3DXGetErrorStringA(HRESULT hr, LPSTR pBuffer, UINT BufferLen)
 {
@@ -70,6 +98,11 @@ D3DXLoadSurfaceFromSurface(
 	DWORD Filter,
 	D3DCOLOR ColorKey)
 {
+	(void)pDestPalette;
+	(void)pSrcPalette;
+	(void)Filter;
+	(void)ColorKey;
+
 	if (pSrcSurface == NULL || pDestSurface == NULL)
 	{
 		return D3DERR_INVALIDCALL;
@@ -77,8 +110,6 @@ D3DXLoadSurfaceFromSurface(
 
 	D3DSURFACE_DESC descSrc;
 	D3DSURFACE_DESC descDest;
-
-	//DEBUG_ASSERTCRASH(pDestPalette == NULL);
 
 	HRESULT hr = pSrcSurface->GetDesc(&descSrc);
 	if (FAILED(hr))
@@ -91,67 +122,78 @@ D3DXLoadSurfaceFromSurface(
 		return hr;
 	}
 
-	if (descSrc.Format != descDest.Format)
+	// GeneralsX @bugfix Meeseeks 04/12/2026 Support sub-rects, DXT/16-bit format conversion, and sub-rect scaling in D3DXLoadSurfaceFromSurface (required by TextureAtlasClass particle atlasing).
+	RECT srcRegion = { 0, 0, static_cast<LONG>(descSrc.Width), static_cast<LONG>(descSrc.Height) };
+	if (pSrcRect != NULL)
 	{
-		// Currently we only support scaling between formats of the same type
+		srcRegion = *pSrcRect;
+	}
+	RECT destRegion = { 0, 0, static_cast<LONG>(descDest.Width), static_cast<LONG>(descDest.Height) };
+	if (pDestRect != NULL)
+	{
+		destRegion = *pDestRect;
+	}
+
+	if (srcRegion.left < 0 || srcRegion.top < 0 || srcRegion.right <= srcRegion.left || srcRegion.bottom <= srcRegion.top ||
+	    static_cast<UINT>(srcRegion.right) > descSrc.Width || static_cast<UINT>(srcRegion.bottom) > descSrc.Height)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	if (destRegion.left < 0 || destRegion.top < 0 || destRegion.right <= destRegion.left || destRegion.bottom <= destRegion.top ||
+	    static_cast<UINT>(destRegion.right) > descDest.Width || static_cast<UINT>(destRegion.bottom) > descDest.Height)
+	{
 		return D3DERR_INVALIDCALL;
 	}
 
-	// GeneralsX @bugfix fbraz3 26/11/2026 Check LockRect results and unlock source surface if dest lock fails.
-	D3DLOCKED_RECT srcRect;
-	hr = pSrcSurface->LockRect(&srcRect, NULL, 0);
+	const d3dx8surface::Format srcFmt = mapD3DFormat(descSrc.Format);
+	const d3dx8surface::Format dstFmt = mapD3DFormat(descDest.Format);
+	if (srcFmt == d3dx8surface::FMT_UNKNOWN || dstFmt == d3dx8surface::FMT_UNKNOWN)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	if (d3dx8surface::isCompressed(dstFmt) && srcFmt != dstFmt)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+
+	// Always lock the full source surface read-only so compressed (DXT) and WebGPU surfaces remain safely readable.
+	D3DLOCKED_RECT srcLocked;
+	hr = pSrcSurface->LockRect(&srcLocked, NULL, D3DLOCK_READONLY);
 	if (FAILED(hr))
 	{
 		return hr;
 	}
 
-	D3DLOCKED_RECT destRect;
-	hr = pDestSurface->LockRect(&destRect, NULL, 0);
+	const bool lockDestSubRect = (!d3dx8surface::isCompressed(dstFmt) && pDestRect != NULL);
+	D3DLOCKED_RECT destLocked;
+	hr = pDestSurface->LockRect(&destLocked, lockDestSubRect ? &destRegion : NULL, 0);
 	if (FAILED(hr))
 	{
 		pSrcSurface->UnlockRect();
 		return hr;
 	}
 
-	// Fast path: No scaling needs to be done if the dimensions are the same
-	if (descDest.Width == descSrc.Width && descDest.Height == descSrc.Height)
-	{
-		// Copy the data directly
-		memcpy(destRect.pBits, srcRect.pBits, srcRect.Pitch * descSrc.Height);
-		pDestSurface->UnlockRect();
-		pSrcSurface->UnlockRect();
-		return D3D_OK;
-	}
+	const d3dx8surface::Rect srcRect = {
+		static_cast<uint32_t>(srcRegion.left),
+		static_cast<uint32_t>(srcRegion.top),
+		static_cast<uint32_t>(srcRegion.right),
+		static_cast<uint32_t>(srcRegion.bottom),
+	};
+	const d3dx8surface::Rect dstRect = {
+		static_cast<uint32_t>(destRegion.left),
+		static_cast<uint32_t>(destRegion.top),
+		static_cast<uint32_t>(destRegion.right),
+		static_cast<uint32_t>(destRegion.bottom),
+	};
 
-	// GeneralsX @refactor Copilot 25/11/2026 Use pure C++ 2:1 box filter (d3dx8_boxfilter.h) uniformly across Win64/Linux/macOS/WebGPU, dropping GLI dependency.
-	d3dx8box::Layout layout = d3dx8box::LAYOUT_UNSUPPORTED;
-	switch (descSrc.Format)
-	{
-		case D3DFMT_A8R8G8B8:
-		case D3DFMT_X8R8G8B8:
-			layout = d3dx8box::LAYOUT_8888;
-			break;
-		case D3DFMT_A1R5G5B5:
-		case D3DFMT_X1R5G5B5:
-			layout = d3dx8box::LAYOUT_1555;
-			break;
-		case D3DFMT_R5G6B5:
-			layout = d3dx8box::LAYOUT_565;
-			break;
-		case D3DFMT_A4R4G4B4:
-		case D3DFMT_X4R4G4B4:
-			layout = d3dx8box::LAYOUT_4444;
-			break;
-		default:
-			break;
-	}
-
-	const bool reduced = d3dx8box::reduceLevel(layout, srcRect.pBits, srcRect.Pitch, descSrc.Width, descSrc.Height,
-		destRect.pBits, destRect.Pitch, descDest.Width, descDest.Height);
+	const bool ok = d3dx8surface::blitSurface(
+		srcFmt, srcLocked.pBits, static_cast<uint32_t>(srcLocked.Pitch), srcRect,
+		dstFmt, destLocked.pBits, static_cast<uint32_t>(destLocked.Pitch), dstRect,
+		lockDestSubRect);
 
 	pDestSurface->UnlockRect();
 	pSrcSurface->UnlockRect();
-	return reduced ? D3D_OK : D3DERR_INVALIDCALL;
+	return ok ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
 HRESULT WINAPI
