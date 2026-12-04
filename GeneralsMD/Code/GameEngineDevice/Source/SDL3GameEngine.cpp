@@ -31,6 +31,7 @@
 
 #include "SDL3GameEngine.h"
 #include "NullAudioDevice/NullAudioManager.h"
+#include "Common/AudioSettings.h"
 #include "Common/GameAudio.h"
 // GeneralsX @build Mr. Meeseeks 16/06/2026 Make audio headers mutually exclusive to avoid redefinition conflicts
 #ifdef SAGE_USE_MINIAUDIO
@@ -59,7 +60,6 @@
 #include "Common/GlobalData.h"
 #include "Common/MessageStream.h"
 #include "Common/AudioAffect.h"
-#include "Common/GameAudio.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/ArchiveFile.h"
 #include "Common/LocalFileSystem.h"
@@ -576,7 +576,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				m_IsActive = false;
-				if (TheAudio) {
+				if (TheAudio && !TheAudio->getAudioSettings()->m_playAudioInBackground) {
 					TheAudio->muteAudio(AudioManager::MuteAudioReason_WindowFocus);
 				}
 				if (m_IsTextInputActive) {

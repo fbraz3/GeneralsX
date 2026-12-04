@@ -27,6 +27,7 @@
 #include "WWMath/vector3.h"
 #include "WW3D2/lightenvironment.h"
 #include "WWDebug/wwdebug.h"
+#include "Lib/BaseType.h"
 
 static D3DTRANSFORMSTATETYPE To_D3D_Transform(RenderTransform transform)
 {
@@ -135,6 +136,61 @@ WW3DFormat Renderer::Get_Back_Buffer_Format()
     return DX8Wrapper::getBackBufferFormat();
 }
 
+// GeneralsX @bugfix fbraz 04/12/2026 Guard null DX8Caps in headless replay mode before DX8 device initialization.
+bool Renderer::Supports_Texture_Format(WW3DFormat format)
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_Texture_Format(format) : false;
+}
+
+bool Renderer::Supports_DXTC()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_DXTC() : false;
+}
+
+bool Renderer::Supports_Dot3()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_Dot3() : false;
+}
+
+bool Renderer::Supports_Point_Sprites()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_PointSprites() : false;
+}
+
+bool Renderer::Supports_NPatches()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_NPatches() : false;
+}
+
+bool Renderer::Supports_Bump_Envmap()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_Bump_Envmap() : false;
+}
+
+bool Renderer::Supports_Bump_Envmap_Luminance()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_Bump_Envmap_Luminance() : false;
+}
+
+bool Renderer::Supports_ZBias()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Support_ZBias() : false;
+}
+
+int Renderer::Get_Max_Textures_Per_Pass()
+{
+    const DX8Caps* caps = DX8Wrapper::Get_Current_Caps();
+    return caps ? caps->Get_Max_Textures_Per_Pass() : 1;
+}
+
 void Renderer::Set_Gamma(float gamma, float bright, float contrast, bool calibrate, bool uselimit)
 {
     DX8Wrapper::Set_Gamma(gamma, bright, contrast, calibrate, uselimit);
@@ -177,6 +233,87 @@ void Renderer::Set_Viewport(const RenderViewport & viewport)
 void Renderer::Invalidate_Cached_Render_States()
 {
     DX8Wrapper::Invalidate_Cached_Render_States();
+}
+
+void Renderer::Set_Render_Target_With_Z(TextureClass * texture, ZTextureClass * ztexture)
+{
+    DX8Wrapper::Set_Render_Target_With_Z(texture, ztexture);
+}
+
+void Renderer::Set_Default_Render_Target()
+{
+    DX8Wrapper::Set_Render_Target(static_cast<IDirect3DSurface8 *>(nullptr));
+}
+
+bool Renderer::Is_Render_To_Texture()
+{
+    return DX8Wrapper::Is_Render_To_Texture();
+}
+
+void Renderer::Set_Shader(const ShaderClass & shader)
+{
+    DX8Wrapper::Set_Shader(shader);
+}
+
+void Renderer::Set_Material(const VertexMaterialClass * material)
+{
+    DX8Wrapper::Set_Material(material);
+}
+
+void Renderer::Set_Texture(unsigned stage, TextureBaseClass * texture)
+{
+    DX8Wrapper::Set_Texture(stage, texture);
+}
+
+void Renderer::Apply_Render_State_Changes()
+{
+    DX8Wrapper::Apply_Render_State_Changes();
+}
+
+void Renderer::Set_Vertex_Buffer(const VertexBufferClass * vb, unsigned stream)
+{
+    DX8Wrapper::Set_Vertex_Buffer(vb, stream);
+}
+
+void Renderer::Set_Vertex_Buffer(const DynamicVBAccessClass & vba)
+{
+    DX8Wrapper::Set_Vertex_Buffer(vba);
+}
+
+void Renderer::Set_Index_Buffer(const IndexBufferClass * ib, unsigned int index_base_offset)
+{
+    DX8Wrapper::Set_Index_Buffer(ib, check_cast<unsigned short>(index_base_offset));
+}
+
+void Renderer::Set_Index_Buffer(const DynamicIBAccessClass & iba, unsigned int index_base_offset)
+{
+    DX8Wrapper::Set_Index_Buffer(iba, check_cast<unsigned short>(index_base_offset));
+}
+
+void Renderer::Set_Index_Buffer_Index_Offset(unsigned offset)
+{
+    DX8Wrapper::Set_Index_Buffer_Index_Offset(offset);
+}
+
+void Renderer::Draw_Triangles(unsigned int buffer_type, unsigned int start_index, unsigned int polygon_count,
+                              unsigned int min_vertex_index, unsigned int vertex_count)
+{
+    DX8Wrapper::Draw_Triangles(buffer_type, check_cast<unsigned short>(start_index), check_cast<unsigned short>(polygon_count),
+                               check_cast<unsigned short>(min_vertex_index), check_cast<unsigned short>(vertex_count));
+}
+
+void Renderer::Draw_Triangles(unsigned int start_index, unsigned int polygon_count,
+                              unsigned int min_vertex_index, unsigned int vertex_count)
+{
+    DX8Wrapper::Draw_Triangles(check_cast<unsigned short>(start_index), check_cast<unsigned short>(polygon_count),
+                               check_cast<unsigned short>(min_vertex_index), check_cast<unsigned short>(vertex_count));
+}
+
+void Renderer::Draw_Strip(unsigned int start_index, unsigned int polygon_count,
+                          unsigned int min_vertex_index, unsigned int vertex_count)
+{
+    DX8Wrapper::Draw_Strip(check_cast<unsigned short>(start_index), check_cast<unsigned short>(polygon_count),
+                           check_cast<unsigned short>(min_vertex_index), check_cast<unsigned short>(vertex_count));
 }
 
 void Renderer::Set_Transform(RenderTransform transform, const Matrix4x4 & m)
