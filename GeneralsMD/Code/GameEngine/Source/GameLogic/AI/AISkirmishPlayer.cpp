@@ -956,6 +956,10 @@ void AISkirmishPlayer::doTeamBuilding()
 			if (m_teamTimer > 3*LOGICFRAMES_PER_SECOND) {
 				m_teamTimer = 3*LOGICFRAMES_PER_SECOND;
 			}
+			// GeneralsX @feature fbraz3 01/12/2026 Spend surplus cash into combat blobs faster in Skirmish
+			if (isMaverickAI() && m_player->getMoney()->countMoney() >= 3000 && m_teamTimer > LOGICFRAMES_PER_SECOND) {
+				m_teamTimer = LOGICFRAMES_PER_SECOND;
+			}
 		}
 
 		// This timer is to keep from banging on the logic each frame.  If something interesting

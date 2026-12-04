@@ -196,7 +196,7 @@ public:
 	void setMaverickAI(Bool isMaverick) { m_isMaverickAI = isMaverick; }
 	void buildBySupplies(Int minimumCash, const AsciiString &thingName ); ///< Builds a building by supplies.
 	void buildSpecificBuildingNearestTeam( const AsciiString &thingName, const Team *team );
-	void buildUpgrade(const AsciiString &upgrade ); ///< Builds an upgrade.
+	Bool buildUpgrade(const AsciiString &upgrade ); ///< Builds an upgrade.
 	/// A team is about to be destroyed.
 	void aiPreTeamDestroy( const Team *team );
 	/// Is the nearest supply source safe?
@@ -298,6 +298,9 @@ protected:
 	Int				m_scoutTimer;
 	UnsignedInt m_scoutSeenFrame[MAX_PLAYER_COUNT];
 	UnsignedInt m_startIntelFrame;
+	Coord3D			m_maverickLastEnemyPos;
+	UnsignedInt m_maverickLastEnemyFrame;
+	UnsignedInt m_maverickLastRushFrame;
 	Bool			m_startChecked[MAX_PLAYER_COUNT];
 	Bool			m_startOccupied[MAX_PLAYER_COUNT];
 	Int				m_playerStartNdx[MAX_PLAYER_COUNT];
