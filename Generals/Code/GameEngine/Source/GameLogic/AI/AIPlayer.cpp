@@ -4382,18 +4382,24 @@ void AIPlayer::doScouting()
 	const Int me = m_player->getPlayerIndex();
 
 	// GeneralsX @feature fbraz3 01/12/2026 Remember last seen enemy position across Fog of War & trigger ready recon powers
-	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	const Bool hasFoggedSighting = (m_maverickLastEnemyFrame > 0) &&
+		(now - m_maverickLastEnemyFrame) <= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
+		ThePartitionManager->getShroudStatusForPlayer( me, &m_maverickLastEnemyPos ) != CELLSHROUD_CLEAR;
+	if( !hasFoggedSighting )
 	{
-		if( obj->isEffectivelyDead() || obj->isKindOf( KINDOF_PROJECTILE ) )
-			continue;
-		if( m_player->getRelationship( obj->getTeam() ) == ENEMIES && maverickKnowsAbout( obj, me ) && obj->getShroudedStatus( me ) <= OBJECTSHROUD_PARTIAL_CLEAR )
+		for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
 		{
-			if( obj->isKindOf( KINDOF_STRUCTURE ) || obj->isKindOf( KINDOF_CAN_ATTACK ) )
+			if( obj->isEffectivelyDead() || obj->isKindOf( KINDOF_PROJECTILE ) )
+				continue;
+			if( m_player->getRelationship( obj->getTeam() ) == ENEMIES && maverickKnowsAbout( obj, me ) && obj->getShroudedStatus( me ) <= OBJECTSHROUD_PARTIAL_CLEAR )
 			{
-				m_maverickLastEnemyPos = *obj->getPosition();
-				m_maverickLastEnemyFrame = now;
-				if( obj->isKindOf( KINDOF_CAN_ATTACK ) )
-					break;
+				if( obj->isKindOf( KINDOF_STRUCTURE ) || obj->isKindOf( KINDOF_CAN_ATTACK ) )
+				{
+					m_maverickLastEnemyPos = *obj->getPosition();
+					m_maverickLastEnemyFrame = now;
+					if( obj->isKindOf( KINDOF_CAN_ATTACK ) )
+						break;
+				}
 			}
 		}
 	}
@@ -4545,7 +4551,7 @@ static Bool maverickIsMobileHealer( const Object *obj )
 		return FALSE;
 	static const NameKeyType key_AutoHealBehavior = NAMEKEY( "AutoHealBehavior" );
 	const AutoHealBehavior *ahb = (const AutoHealBehavior *)obj->findUpdateModule( key_AutoHealBehavior );
-	if( ahb == nullptr )
+	if( ahb == nullptr || !ahb->isHealActive() )
 		return FALSE;
 	const AutoHealBehaviorModuleData *d = ahb->getHealModuleData();
 	return d != nullptr && d->m_radius > 0.0f;
@@ -4557,7 +4563,7 @@ static Bool maverickCanAutoHealUnit( const Object *healer, const Object *unit )
 		return FALSE;
 	static const NameKeyType key_AutoHealBehavior = NAMEKEY( "AutoHealBehavior" );
 	const AutoHealBehavior *ahb = (const AutoHealBehavior *)healer->findUpdateModule( key_AutoHealBehavior );
-	if( ahb == nullptr )
+	if( ahb == nullptr || !ahb->isHealActive() )
 		return FALSE;
 	const AutoHealBehaviorModuleData *d = ahb->getHealModuleData();
 	if( d == nullptr || d->m_radius <= 0.0f )
@@ -5433,6 +5439,58 @@ static Coord3D maverickComputeOffsetToward( const Coord3D &from, const Coord3D &
 	return res;
 }
 
+struct MaverickCombatAllyInfo
+{
+	Object *obj;
+	Real x;
+	Real y;
+	Bool canAttack;
+	Int neighbors350;
+	Int neighbors450;
+};
+
+static void maverickBuildCombatAllies( const Player *player, std::vector<MaverickCombatAllyInfo> &out )
+{
+	out.clear();
+	for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
+	{
+		if( ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != player )
+			continue;
+		if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
+			continue;
+		if( maverickIsPureAASupport( ally ) )
+			continue;
+		MaverickCombatAllyInfo info;
+		info.obj = ally;
+		info.x = ally->getPosition()->x;
+		info.y = ally->getPosition()->y;
+		info.canAttack = ally->isKindOf( KINDOF_CAN_ATTACK );
+		info.neighbors350 = 0;
+		info.neighbors450 = 0;
+		out.push_back( info );
+	}
+	const size_t n = out.size();
+	for( size_t i = 0; i < n; ++i )
+	{
+		for( size_t j = i + 1; j < n; ++j )
+		{
+			const Real dx = out[ i ].x - out[ j ].x;
+			const Real dy = out[ i ].y - out[ j ].y;
+			const Real dSqr = dx * dx + dy * dy;
+			if( dSqr <= sqr( 450.0f ) )
+			{
+				++out[ i ].neighbors450;
+				++out[ j ].neighbors450;
+				if( dSqr <= sqr( 350.0f ) )
+				{
+					++out[ i ].neighbors350;
+					++out[ j ].neighbors350;
+				}
+			}
+		}
+	}
+}
+
 void AIPlayer::doTactics()
 {
 	if( m_player == nullptr || !m_player->isPlayableSide() || !m_baseCenterSet )
@@ -5450,54 +5508,9 @@ void AIPlayer::doTactics()
 	const Int me = m_player->getPlayerIndex();
 	const Bool baseUnderAttack = m_influence.enemyAt( m_baseCenter.x, m_baseCenter.y ) > m_influence.friendAt( m_baseCenter.x, m_baseCenter.y ) * 0.5f;
 
-	// GeneralsX @performance fbraz3 03/12/2026 Cache combat allies & neighbor counts once per doTactics pass
-	struct MaverickCombatAllyInfo
-	{
-		Object *obj;
-		Real x;
-		Real y;
-		Bool canAttack;
-		Int neighbors350;
-		Int neighbors450;
-	};
+	// GeneralsX @performance fbraz3 03/12/2026 Lazily cache combat allies & neighbor counts once per doTactics pass when needed
 	std::vector<MaverickCombatAllyInfo> combatAllies;
-	for( Object *ally = TheGameLogic->getFirstObject(); ally; ally = ally->getNextObject() )
-	{
-		if( ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != m_player )
-			continue;
-		if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
-			continue;
-		if( maverickIsPureAASupport( ally ) )
-			continue;
-		MaverickCombatAllyInfo info;
-		info.obj = ally;
-		info.x = ally->getPosition()->x;
-		info.y = ally->getPosition()->y;
-		info.canAttack = ally->isKindOf( KINDOF_CAN_ATTACK );
-		info.neighbors350 = 0;
-		info.neighbors450 = 0;
-		combatAllies.push_back( info );
-	}
-	const size_t numCombatAllies = combatAllies.size();
-	for( size_t i = 0; i < numCombatAllies; ++i )
-	{
-		for( size_t j = i + 1; j < numCombatAllies; ++j )
-		{
-			const Real dx = combatAllies[ i ].x - combatAllies[ j ].x;
-			const Real dy = combatAllies[ i ].y - combatAllies[ j ].y;
-			const Real dSqr = dx * dx + dy * dy;
-			if( dSqr <= sqr( 450.0f ) )
-			{
-				++combatAllies[ i ].neighbors450;
-				++combatAllies[ j ].neighbors450;
-				if( dSqr <= sqr( 350.0f ) )
-				{
-					++combatAllies[ i ].neighbors350;
-					++combatAllies[ j ].neighbors350;
-				}
-			}
-		}
-	}
+	Bool combatAlliesBuilt = FALSE;
 
 	const Team *assemblingTeams[64];
 	Int numAssembling = 0;
@@ -5705,6 +5718,12 @@ void AIPlayer::doTactics()
 					Real bestFrontSoloSqr = 0.0f;
 					Object *bestAnyCombat = nullptr;
 					Real bestAnyCombatSqr = 0.0f;
+					if( !combatAlliesBuilt )
+					{
+						maverickBuildCombatAllies( m_player, combatAllies );
+						combatAlliesBuilt = TRUE;
+					}
+					const size_t numCombatAllies = combatAllies.size();
 					for( size_t ci = 0; ci < numCombatAllies; ++ci )
 					{
 						const MaverickCombatAllyInfo &ca = combatAllies[ ci ];
@@ -5767,6 +5786,12 @@ void AIPlayer::doTactics()
 				{
 					Object *bestFrontBlob = nullptr;
 					Real bestFrontBlobSqr = 0.0f;
+					if( !combatAlliesBuilt )
+					{
+						maverickBuildCombatAllies( m_player, combatAllies );
+						combatAlliesBuilt = TRUE;
+					}
+					const size_t numCombatAllies = combatAllies.size();
 					for( size_t ci = 0; ci < numCombatAllies; ++ci )
 					{
 						const MaverickCombatAllyInfo &ca = combatAllies[ ci ];
@@ -6055,6 +6080,12 @@ void AIPlayer::doTactics()
 				// GeneralsX @feature fbraz3 01/12/2026 Regroup lone stragglers and push cohesive blobs together across Fog of War
 				if( !isPureAASupport && enemyThreat == 0.0f && ai->isIdle() && unit->isKindOf( KINDOF_CAN_ATTACK ) )
 				{
+					if( !combatAlliesBuilt )
+					{
+						maverickBuildCombatAllies( m_player, combatAllies );
+						combatAlliesBuilt = TRUE;
+					}
+					const size_t numCombatAllies = combatAllies.size();
 					Int nearbyAllies = 0;
 					for( size_t ci = 0; ci < numCombatAllies; ++ci )
 					{
@@ -6413,7 +6444,7 @@ void AIPlayer::doRetreats()
 			if( obj->getID() == m_capturerID || obj->getID() == m_hijackerID || obj->getID() == m_scoutID[0] || obj->getID() == m_scoutID[1] )
 				continue;
 			AIUpdateInterface *infAI = obj->getAI();
-			if( infAI == nullptr || !infAI->isIdle() || !contain->isValidContainerFor( obj, TRUE ) )
+			if( infAI == nullptr || !infAI->isIdle() || (infAI->getMoodMatrixValue() & MM_Mood_Sleep) != 0 || !contain->isValidContainerFor( obj, TRUE ) )
 				continue;
 			const Real d = sqr( obj->getPosition()->x - emptyGarrison->getPosition()->x ) + sqr( obj->getPosition()->y - emptyGarrison->getPosition()->y );
 			if( d < bestInfSqr )
@@ -6473,21 +6504,29 @@ void AIPlayer::doRetreats()
 						const Relationship rel = m_player->getRelationship( hub->getTeam() );
 						if( hub->getControllingPlayer() != m_player && rel != ALLIES )
 							continue;
-						const Bool isPropaganda = maverickHasPropagandaBehavior( hub );
-						const Bool isAutoHeal = maverickCanAutoHealUnit( hub, unit );
-						const Bool isFactoryHeal = (hub->getControllingPlayer() == m_player) && unit->isKindOf( KINDOF_VEHICLE ) &&
-							(hub->isKindOf( KINDOF_FS_WARFACTORY ) || hub->isKindOf( KINDOF_REPAIR_PAD ));
-						if( !isPropaganda && !isAutoHeal && !isFactoryHeal )
-							continue;
-						Real healRadius = 160.0f;
-						if( isAutoHeal && !isPropaganda && !isFactoryHeal )
+						const Real distSqr = sqr( hub->getPosition()->x - pos->x ) + sqr( hub->getPosition()->y - pos->y );
+						Bool inHealRange = FALSE;
+						if( maverickCanAutoHealUnit( hub, unit ) )
 						{
 							static const NameKeyType key_AutoHealBehavior = NAMEKEY( "AutoHealBehavior" );
 							const AutoHealBehavior *ahb = (const AutoHealBehavior *)hub->findUpdateModule( key_AutoHealBehavior );
-							if( ahb && ahb->getHealModuleData() )
-								healRadius = ahb->getHealModuleData()->m_radius;
+							if( ahb && ahb->getHealModuleData() && distSqr <= sqr( ahb->getHealModuleData()->m_radius ) )
+								inHealRange = TRUE;
 						}
-						if( sqr( hub->getPosition()->x - pos->x ) + sqr( hub->getPosition()->y - pos->y ) <= sqr( healRadius ) )
+						if( !inHealRange && maverickHasPropagandaBehavior( hub ) )
+						{
+							static const NameKeyType key_PropagandaTowerBehavior = NAMEKEY( "PropagandaTowerBehavior" );
+							const PropagandaTowerBehavior *ptb = (const PropagandaTowerBehavior *)hub->findUpdateModule( key_PropagandaTowerBehavior );
+							if( ptb && ptb->getPropagandaModuleData() && distSqr <= sqr( ptb->getPropagandaModuleData()->m_scanRadius ) )
+								inHealRange = TRUE;
+						}
+						if( !inHealRange && (hub->getControllingPlayer() == m_player) && unit->isKindOf( KINDOF_VEHICLE ) &&
+							(hub->isKindOf( KINDOF_FS_WARFACTORY ) || hub->isKindOf( KINDOF_REPAIR_PAD )) &&
+							distSqr <= sqr( 160.0f ) )
+						{
+							inHealRange = TRUE;
+						}
+						if( inHealRange )
 						{
 							nearSafeHealer = TRUE;
 							break;
