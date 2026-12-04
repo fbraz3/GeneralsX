@@ -94,6 +94,8 @@ public:
 	virtual DisabledMaskType getDisabledTypesToProcess() const override { return DISABLEDMASK_ALL; }
 
 	// our own public module methods
+	// GeneralsX @feature fbraz3 03/12/2026 Expose propaganda module data to AI callers
+	const PropagandaTowerBehaviorModuleData* getPropagandaModuleData() const { return getPropagandaTowerBehaviorModuleData(); }
 
 protected:
 

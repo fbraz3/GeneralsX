@@ -119,6 +119,10 @@ public:
 	AutoHealBehavior( Thing *thing, const ModuleData* moduleData );
 	// virtual destructor prototype provided by memory pool declaration
 
+	// GeneralsX @feature fbraz3 01/12/2026 Expose heal module data to AI callers
+	const AutoHealBehaviorModuleData* getHealModuleData() const { return getAutoHealBehaviorModuleData(); }
+	Bool isHealActive() const { return isUpgradeActive(); }
+
 	// module methods
 	static Int getInterfaceMask() { return UpdateModule::getInterfaceMask() | MODULEINTERFACE_UPGRADE | MODULEINTERFACE_DAMAGE; }
 
