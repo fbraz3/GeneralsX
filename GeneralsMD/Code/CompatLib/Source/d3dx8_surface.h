@@ -23,7 +23,6 @@
 
 #include "d3dx8_boxfilter.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -129,6 +128,16 @@ inline d3dx8box::Layout toBoxLayout(Format fmt)
 namespace detail
 {
 
+inline uint32_t minU32(uint32_t a, uint32_t b)
+{
+	return a < b ? a : b;
+}
+
+inline uint32_t maxU32(uint32_t a, uint32_t b)
+{
+	return a > b ? a : b;
+}
+
 inline uint32_t expand4(uint32_t v)
 {
 	return (v << 4) | v;
@@ -190,7 +199,7 @@ inline uint32_t lerpChannel(uint32_t a, uint32_t b, uint32_t c, uint32_t d,
 	const uint32_t top = va * iwx + vb * wx;
 	const uint32_t bot = vc * iwx + vd * wx;
 	const uint32_t val = (top * iwy + bot * wy + 32768u) >> 16;
-	return std::min<uint32_t>(val, 255u);
+	return minU32(val, 255u);
 }
 
 } // namespace detail
@@ -301,9 +310,9 @@ inline void decodeDxtBlockToArgb(const uint8_t *block, Format fmt, uint32_t out[
 		if (premultiplied && a > 0 && a < 255)
 		{
 			const uint32_t halfA = a >> 1;
-			r = std::min<uint32_t>(255u, (r * 255u + halfA) / a);
-			g = std::min<uint32_t>(255u, (g * 255u + halfA) / a);
-			b = std::min<uint32_t>(255u, (b * 255u + halfA) / a);
+			r = detail::minU32(255u, (r * 255u + halfA) / a);
+			g = detail::minU32(255u, (g * 255u + halfA) / a);
+			b = detail::minU32(255u, (b * 255u + halfA) / a);
 		}
 		out[i] = detail::packArgb(a, r, g, b);
 	}
@@ -337,10 +346,10 @@ inline bool decodeRegionToArgb(Format srcFmt, const void *srcBits, uint32_t srcP
 
 				const uint32_t pxBase = bx * 4u;
 				const uint32_t pyBase = by * 4u;
-				const uint32_t lxStart = std::max(srcRect.left, pxBase) - pxBase;
-				const uint32_t lxEnd = std::min(srcRect.right, pxBase + 4u) - pxBase;
-				const uint32_t lyStart = std::max(srcRect.top, pyBase) - pyBase;
-				const uint32_t lyEnd = std::min(srcRect.bottom, pyBase + 4u) - pyBase;
+				const uint32_t lxStart = detail::maxU32(srcRect.left, pxBase) - pxBase;
+				const uint32_t lxEnd = detail::minU32(srcRect.right, pxBase + 4u) - pxBase;
+				const uint32_t lyStart = detail::maxU32(srcRect.top, pyBase) - pyBase;
+				const uint32_t lyEnd = detail::minU32(srcRect.bottom, pyBase + 4u) - pyBase;
 
 				for (uint32_t ly = lyStart; ly < lyEnd; ++ly)
 				{
@@ -650,8 +659,8 @@ inline void scaleBilinearArgb(const uint8_t *src, uint32_t srcW, uint32_t srcH,
 		{
 			syFixed = 0;
 		}
-		const uint32_t sy0 = std::min(static_cast<uint32_t>(syFixed >> 8), srcH - 1u);
-		const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
+		const uint32_t sy0 = detail::minU32(static_cast<uint32_t>(syFixed >> 8), srcH - 1u);
+		const uint32_t sy1 = detail::minU32(sy0 + 1u, srcH - 1u);
 		const uint32_t wy = (sy0 == sy1) ? 0u : static_cast<uint32_t>(syFixed & 0xFF);
 
 		const uint8_t *row0 = src + static_cast<size_t>(sy0) * srcPitch;
@@ -669,8 +678,8 @@ inline void scaleBilinearArgb(const uint8_t *src, uint32_t srcW, uint32_t srcH,
 			{
 				sxFixed = 0;
 			}
-			const uint32_t sx0 = std::min(static_cast<uint32_t>(sxFixed >> 8), srcW - 1u);
-			const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
+			const uint32_t sx0 = detail::minU32(static_cast<uint32_t>(sxFixed >> 8), srcW - 1u);
+			const uint32_t sx1 = detail::minU32(sx0 + 1u, srcW - 1u);
 			const uint32_t wx = (sx0 == sx1) ? 0u : static_cast<uint32_t>(sxFixed & 0xFF);
 
 			const uint32_t p00 = detail::readU32LE(row0 + static_cast<size_t>(sx0) * 4u);
