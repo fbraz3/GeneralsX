@@ -1500,7 +1500,7 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 		{
 			if ( exists )
 				*exists = TRUE;
-			static UnicodeString s_spTitle(L"CAMERA & VISION OPTIONS (SAGEPATCH)");
+			static UnicodeString s_spTitle(L"CAMERA & VISION OPTIONS");
 			return s_spTitle;
 		}
 
@@ -1584,6 +1584,87 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 				*exists = TRUE;
 			static UnicodeString s_ultrawideUI(L"Centered 16:9 Menus and HUD on Ultrawide (Requires Restart)");
 			return s_ultrawideUI;
+		}
+
+		// GeneralsX @feature Mr. Meeseeks 12/06/2026 Tabbed GeneralsX menu & Audio Driver selector labels
+		if ( stricmp(label, "GUI:GeneralsXTabCamera") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabCamera(L"CAMERA");
+			return s_tabCamera;
+		}
+
+		if ( stricmp(label, "GUI:GeneralsXTabGraphics") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabGraphics(L"GRAPHICS");
+			return s_tabGraphics;
+		}
+
+		if ( stricmp(label, "GUI:GeneralsXTabAudio") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabAudio(L"AUDIO");
+			return s_tabAudio;
+		}
+
+		if ( stricmp(label, "GUI:GeneralsXTabControls") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabControls(L"CONTROLS");
+			return s_tabControls;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverOptions") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverOptions(L"AUDIO BACKEND OPTIONS");
+			return s_audioDriverOptions;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverLabel") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverLabel(L"AUDIO DRIVER");
+			return s_audioDriverLabel;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverActive") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverActive(L"Active Driver");
+			return s_audioDriverActive;
+		}
+
+		if ( stricmp(label, "GUI:AudioDriverRestartNote") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_audioDriverNote(L"Changing the audio driver requires restarting the game.");
+			return s_audioDriverNote;
+		}
+
+		if ( stricmp(label, "GUI:ControlsOptions") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_controlsOptions(L"CONTROLS & INPUT OPTIONS");
+			return s_controlsOptions;
+		}
+
+		if ( stricmp(label, "GUI:ControlsNoPlatformOptions") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_controlsEmpty(L"No platform-specific control options are available on this OS.");
+			return s_controlsEmpty;
 		}
 
 		// string not found

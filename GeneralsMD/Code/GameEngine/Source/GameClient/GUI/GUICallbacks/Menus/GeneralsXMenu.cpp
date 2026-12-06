@@ -18,10 +18,12 @@
 
 // FILE: GeneralsXMenu.cpp /////////////////////////////////////////////////////////////////////////
 // GeneralsX @feature fbraz3 14/10/2026 GeneralsX configuration options menu
+// GeneralsX @refactor Mr. Meeseeks 12/06/2026 Organize options into tabs with vertical scroll and Audio Driver selector
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"
 
+#include "AudioDriver/AudioDriver.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/OptionPreferences.h"
@@ -30,6 +32,7 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Gadget.h"
+#include "GameClient/GadgetComboBox.h"
 #include "GameClient/GadgetSlider.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GadgetStaticText.h"
@@ -40,8 +43,48 @@
 #include "GameClient/View.h"
 #include "GameClient/WindowLayout.h"
 
+#include <vector>
+
+namespace
+{
+
+enum TabIndex
+{
+	TAB_CAMERA = 0,
+	TAB_GRAPHICS,
+	TAB_AUDIO,
+	TAB_CONTROLS,
+	TAB_COUNT
+};
+
+struct TabChildEntry
+{
+	GameWindow *window = nullptr;
+	Int baseX = 0;
+	Int baseY = 0;
+	Int height = 0;
+	Bool logicalVisible = TRUE;
+};
+
+constexpr Int TAB_VIEWPORT_PADDING_TOP = 6;
+constexpr Int TAB_VIEWPORT_PADDING_BOTTOM = 12;
+constexpr Int TAB_SCROLL_STEP = 28;
+
+} // namespace
+
 static NameKeyType parentGeneralsXMenuID = NAMEKEY_INVALID;
 static GameWindow *parentGeneralsXMenu = nullptr;
+
+static NameKeyType tabButtonIDs[TAB_COUNT] = { NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID };
+static GameWindow *tabButtons[TAB_COUNT] = { nullptr, nullptr, nullptr, nullptr };
+static GameWindow *tabPanels[TAB_COUNT] = { nullptr, nullptr, nullptr, nullptr };
+static std::vector<TabChildEntry> tabChildren[TAB_COUNT];
+static Int tabScrollOffsets[TAB_COUNT] = { 0, 0, 0, 0 };
+static TabIndex currentTab = TAB_CAMERA;
+static Int currentMaxScroll = 0;
+
+static NameKeyType sliderTabScrollID = NAMEKEY_INVALID;
+static GameWindow *sliderTabScroll = nullptr;
 
 static NameKeyType sliderDrawDistanceID = NAMEKEY_INVALID;
 static NameKeyType sliderMaxCameraHeightID = NAMEKEY_INVALID;
@@ -54,6 +97,7 @@ static NameKeyType checkCommandDragScrollID = NAMEKEY_INVALID;
 static NameKeyType checkUltrawideHorPlusID = NAMEKEY_INVALID;
 static NameKeyType sliderUltrawideMaxFOVID = NAMEKEY_INVALID;
 static NameKeyType checkUltrawideUIID = NAMEKEY_INVALID;
+static NameKeyType comboAudioDriverID = NAMEKEY_INVALID;
 
 static NameKeyType buttonDefaultsID = NAMEKEY_INVALID;
 static NameKeyType buttonAcceptID = NAMEKEY_INVALID;
@@ -68,6 +112,9 @@ static GameWindow *checkCommandDragScroll = nullptr;
 static GameWindow *checkUltrawideHorPlus = nullptr;
 static GameWindow *sliderUltrawideMaxFOV = nullptr;
 static GameWindow *checkUltrawideUI = nullptr;
+static GameWindow *comboAudioDriver = nullptr;
+static GameWindow *labelAudioDriverActive = nullptr;
+static GameWindow *labelControlsEmpty = nullptr;
 
 static GameWindow *buttonDefaults = nullptr;
 static GameWindow *buttonAccept = nullptr;
@@ -122,6 +169,179 @@ static void updateUltrawideMaxFOVLabel()
 	UnicodeString text;
 	text.format(L"%ls: %d", TheGameText->fetch("GUI:UltrawideMaxFOV").str(), GadgetSliderGetPosition(sliderUltrawideMaxFOV));
 	GadgetStaticTextSetText(label, text);
+}
+
+//-------------------------------------------------------------------------------------------------
+static void updateAudioDriverActiveLabel()
+{
+	if (!labelAudioDriverActive)
+		return;
+
+	UnicodeString activePrefix = TheGameText->fetch("GUI:AudioDriverActive");
+	UnicodeString activeName;
+	activeName.translate(AsciiString(GeneralsX::Audio::getAudioDriverDisplayName(GeneralsX::Audio::getActiveAudioDriverName())));
+
+	UnicodeString text;
+	text.format(L"%ls: %ls", activePrefix.str(), activeName.str());
+	GadgetStaticTextSetText(labelAudioDriverActive, text);
+}
+
+//-------------------------------------------------------------------------------------------------
+static void captureTabChildren()
+{
+	for (Int t = 0; t < TAB_COUNT; ++t)
+	{
+		tabChildren[t].clear();
+		if (!tabPanels[t])
+			continue;
+
+		for (GameWindow *child = tabPanels[t]->winGetChild(); child != nullptr; child = child->winGetNext())
+		{
+			TabChildEntry entry;
+			entry.window = child;
+			child->winGetPosition(&entry.baseX, &entry.baseY);
+			Int w = 0;
+			child->winGetSize(&w, &entry.height);
+			entry.logicalVisible = !child->winIsHidden();
+			tabChildren[t].push_back(entry);
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+static void applyTabScroll(TabIndex tab, Int scrollOffset)
+{
+	if (tab < 0 || tab >= TAB_COUNT || !tabPanels[tab])
+		return;
+
+	Int panelW = 0;
+	Int panelH = 0;
+	tabPanels[tab]->winGetSize(&panelW, &panelH);
+
+	for (size_t i = 0; i < tabChildren[tab].size(); ++i)
+	{
+		const TabChildEntry &entry = tabChildren[tab][i];
+		if (!entry.window)
+			continue;
+
+		if (!entry.logicalVisible)
+		{
+			entry.window->winHide(TRUE);
+			continue;
+		}
+
+		const Int newY = entry.baseY - scrollOffset;
+		entry.window->winSetPosition(entry.baseX, newY);
+
+		const Bool clipped = (newY < TAB_VIEWPORT_PADDING_TOP) || (newY + entry.height > panelH - TAB_VIEWPORT_PADDING_TOP);
+		entry.window->winHide(clipped);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+static void refreshActiveTabScroll()
+{
+	if (currentTab < 0 || currentTab >= TAB_COUNT || !tabPanels[currentTab])
+		return;
+
+	Int panelW = 0;
+	Int panelH = 0;
+	tabPanels[currentTab]->winGetSize(&panelW, &panelH);
+
+	Int maxBottom = 0;
+	for (size_t i = 0; i < tabChildren[currentTab].size(); ++i)
+	{
+		const TabChildEntry &entry = tabChildren[currentTab][i];
+		if (!entry.logicalVisible)
+			continue;
+
+		const Int bottom = entry.baseY + entry.height;
+		if (bottom > maxBottom)
+			maxBottom = bottom;
+	}
+
+	const Int viewportBottom = panelH - TAB_VIEWPORT_PADDING_BOTTOM;
+	currentMaxScroll = (maxBottom > viewportBottom) ? (maxBottom - viewportBottom) : 0;
+
+	if (tabScrollOffsets[currentTab] < 0)
+		tabScrollOffsets[currentTab] = 0;
+	else if (tabScrollOffsets[currentTab] > currentMaxScroll)
+		tabScrollOffsets[currentTab] = currentMaxScroll;
+
+	if (sliderTabScroll)
+	{
+		if (currentMaxScroll <= 0)
+		{
+			sliderTabScroll->winHide(TRUE);
+		}
+		else
+		{
+			sliderTabScroll->winHide(FALSE);
+			GadgetSliderSetMinMax(sliderTabScroll, 0, currentMaxScroll);
+			GadgetSliderSetPosition(sliderTabScroll, currentMaxScroll - tabScrollOffsets[currentTab]);
+		}
+	}
+
+	applyTabScroll(currentTab, tabScrollOffsets[currentTab]);
+}
+
+//-------------------------------------------------------------------------------------------------
+static void selectTab(TabIndex tab)
+{
+	if (tab < 0 || tab >= TAB_COUNT)
+		return;
+
+	currentTab = tab;
+
+	const Color activeTextColor = GameMakeColor(255, 220, 64, 255);
+	const Color inactiveTextColor = GameMakeColor(255, 255, 255, 255);
+	const Color borderColor = GameMakeColor(0, 0, 0, 255);
+
+	for (Int i = 0; i < TAB_COUNT; ++i)
+	{
+		const Bool isActive = (i == tab);
+		if (tabPanels[i])
+			tabPanels[i]->winHide(!isActive);
+
+		if (tabButtons[i])
+		{
+			GadgetCheckLikeButtonSetVisualCheck(tabButtons[i], isActive);
+			tabButtons[i]->winSetEnabledTextColors(isActive ? activeTextColor : inactiveTextColor, borderColor);
+		}
+	}
+
+	refreshActiveTabScroll();
+}
+
+//-------------------------------------------------------------------------------------------------
+static void populateAudioDriverCombo()
+{
+	if (!comboAudioDriver)
+		return;
+
+	GadgetComboBoxReset(comboAudioDriver);
+
+	const std::vector<const char *> drivers = GeneralsX::Audio::getAvailableAudioDrivers();
+	const AsciiString savedDriver = pref ? pref->getAudioDriver() : AsciiString("auto");
+	const Color itemColor = GameMakeColor(255, 255, 255, 255);
+
+	Int selectedIndex = 0;
+	for (size_t i = 0; i < drivers.size(); ++i)
+	{
+		const char *driverId = drivers[i];
+		UnicodeString displayLabel;
+		displayLabel.translate(AsciiString(GeneralsX::Audio::getAudioDriverDisplayName(driverId)));
+
+		const Int entryIdx = GadgetComboBoxAddEntry(comboAudioDriver, displayLabel, itemColor);
+		if (entryIdx >= 0)
+		{
+			GadgetComboBoxSetItemData(comboAudioDriver, entryIdx, const_cast<char *>(driverId));
+			if (stricmp(savedDriver.str(), driverId) == 0)
+				selectedIndex = entryIdx;
+		}
+	}
+
+	GadgetComboBoxSetSelectedPos(comboAudioDriver, selectedIndex);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -215,6 +435,18 @@ static void saveOptions()
 	if (checkUltrawideUI)
 		pref->setUltrawideUIEnabled(GadgetCheckBoxIsChecked(checkUltrawideUI));
 
+	if (comboAudioDriver)
+	{
+		Int selectedIndex = -1;
+		GadgetComboBoxGetSelectedPos(comboAudioDriver, &selectedIndex);
+		if (selectedIndex >= 0)
+		{
+			const char *driverId = static_cast<const char *>(GadgetComboBoxGetItemData(comboAudioDriver, selectedIndex));
+			if (driverId && driverId[0] != '\0')
+				pref->setAudioDriver(AsciiString(driverId));
+		}
+	}
+
 	pref->write();
 }
 
@@ -250,6 +482,9 @@ static void setDefaults()
 
 	if (checkUltrawideUI)
 		GadgetCheckBoxSetChecked(checkUltrawideUI, FALSE);
+
+	if (comboAudioDriver)
+		GadgetComboBoxSetSelectedPos(comboAudioDriver, 0);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -257,6 +492,24 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 {
 	parentGeneralsXMenuID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:GeneralsXMenuParent");
 	parentGeneralsXMenu = TheWindowManager->winGetWindowFromId(nullptr, parentGeneralsXMenuID);
+
+	tabButtonIDs[TAB_CAMERA] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabCamera");
+	tabButtonIDs[TAB_GRAPHICS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabGraphics");
+	tabButtonIDs[TAB_AUDIO] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabAudio");
+	tabButtonIDs[TAB_CONTROLS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabControls");
+
+	tabButtons[TAB_CAMERA] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_CAMERA]);
+	tabButtons[TAB_GRAPHICS] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_GRAPHICS]);
+	tabButtons[TAB_AUDIO] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_AUDIO]);
+	tabButtons[TAB_CONTROLS] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_CONTROLS]);
+
+	tabPanels[TAB_CAMERA] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabCamera"));
+	tabPanels[TAB_GRAPHICS] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabGraphics"));
+	tabPanels[TAB_AUDIO] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabAudio"));
+	tabPanels[TAB_CONTROLS] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabControls"));
+
+	sliderTabScrollID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderTabScroll");
+	sliderTabScroll = TheWindowManager->winGetWindowFromId(nullptr, sliderTabScrollID);
 
 	sliderDrawDistanceID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderDrawDistance");
 	sliderMaxCameraHeightID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderMaxCameraHeight");
@@ -267,6 +520,7 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkUltrawideHorPlusID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckUltrawideHorPlus");
 	sliderUltrawideMaxFOVID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderUltrawideMaxFOV");
 	checkUltrawideUIID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckUltrawideUI");
+	comboAudioDriverID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ComboAudioDriver");
 
 	buttonDefaultsID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonDefaults");
 	buttonAcceptID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonAccept");
@@ -281,6 +535,9 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkUltrawideHorPlus = TheWindowManager->winGetWindowFromId(nullptr, checkUltrawideHorPlusID);
 	sliderUltrawideMaxFOV = TheWindowManager->winGetWindowFromId(nullptr, sliderUltrawideMaxFOVID);
 	checkUltrawideUI = TheWindowManager->winGetWindowFromId(nullptr, checkUltrawideUIID);
+	comboAudioDriver = TheWindowManager->winGetWindowFromId(nullptr, comboAudioDriverID);
+	labelAudioDriverActive = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelAudioDriverActive"));
+	labelControlsEmpty = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelControlsEmpty"));
 
 	buttonDefaults = TheWindowManager->winGetWindowFromId(nullptr, buttonDefaultsID);
 	buttonAccept = TheWindowManager->winGetWindowFromId(nullptr, buttonAcceptID);
@@ -288,6 +545,13 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 
 	if (!pref)
 		pref = NEW OptionPreferences;
+
+	for (Int i = 0; i < TAB_COUNT; ++i)
+	{
+		tabScrollOffsets[i] = 0;
+		if (tabButtons[i])
+			GadgetButtonEnableCheckLike(tabButtons[i], TRUE, i == TAB_CAMERA);
+	}
 
 	// Populate controls from current engine / preferences values
 	if (sliderDrawDistance)
@@ -329,14 +593,17 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	if (checkEnablePostProcessing)
 		GadgetCheckBoxSetChecked(checkEnablePostProcessing, TheGlobalData->m_enablePostProcessing);
 
-	if (checkCommandDragScroll)
-	{
 #ifdef __APPLE__
+	if (checkCommandDragScroll)
 		GadgetCheckBoxSetChecked(checkCommandDragScroll, TheGlobalData->m_useCommandDragScroll);
+	if (labelControlsEmpty)
+		labelControlsEmpty->winHide(TRUE);
 #else
+	if (checkCommandDragScroll)
 		checkCommandDragScroll->winHide(TRUE);
+	if (labelControlsEmpty)
+		labelControlsEmpty->winHide(FALSE);
 #endif
-	}
 
 	if (checkUltrawideHorPlus)
 		GadgetCheckBoxSetChecked(checkUltrawideHorPlus, TheGlobalData->m_ultrawideHorPlus);
@@ -356,24 +623,43 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	if (checkUltrawideUI)
 		GadgetCheckBoxSetChecked(checkUltrawideUI, pref->getUltrawideUIEnabled());
 
+	populateAudioDriverCombo();
+
 	// Localized texts
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelTitle", "GUI:GeneralsXTitle");
+	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabCamera", "GUI:GeneralsXTabCamera");
+	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabGraphics", "GUI:GeneralsXTabGraphics");
+	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabAudio", "GUI:GeneralsXTabAudio");
+	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabControls", "GUI:GeneralsXTabControls");
+
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelCameraTitle", "GUI:SagePatchOptions");
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelDrawDistance", "GUI:DrawDistance");
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelMaxCameraHeight", "GUI:MaxCameraHeight");
 	updateUltrawideMaxFOVLabel();
-	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsTitle", "GUI:EnhancedGraphics");
 
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsTitle", "GUI:EnhancedGraphics");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckAdvancedShadows", "GUI:AdvancedShadows");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckAdvancedLighting", "GUI:AdvancedLighting");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckEnablePostProcessing", "GUI:EnablePostProcessing");
+
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelAudioTitle", "GUI:AudioDriverOptions");
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelAudioDriver", "GUI:AudioDriverLabel");
+	updateAudioDriverActiveLabel();
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelAudioDriverNote", "GUI:AudioDriverRestartNote");
+
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelControlsTitle", "GUI:ControlsOptions");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckCommandDragScroll", "GUI:CommandDragScroll");
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelControlsEmpty", "GUI:ControlsNoPlatformOptions");
+
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckUltrawideHorPlus", "GUI:UltrawideHorPlus");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckUltrawideUI", "GUI:UltrawideUI");
 
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonDefaults", "GUI:Defaults");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonAccept", "GUI:Accept");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonClose", "GUI:Cancel");
+
+	captureTabChildren();
+	selectTab(TAB_CAMERA);
 
 	layout->hide(FALSE);
 
@@ -392,6 +678,17 @@ void GeneralsXMenuShutdown(WindowLayout *layout, void *userData)
 	layout->hide(TRUE);
 	TheShell->shutdownComplete(layout);
 
+	for (Int i = 0; i < TAB_COUNT; ++i)
+	{
+		tabChildren[i].clear();
+		tabButtons[i] = nullptr;
+		tabPanels[i] = nullptr;
+		tabScrollOffsets[i] = 0;
+	}
+	currentTab = TAB_CAMERA;
+	currentMaxScroll = 0;
+	sliderTabScroll = nullptr;
+
 	sliderDrawDistance = nullptr;
 	sliderMaxCameraHeight = nullptr;
 	checkAdvancedShadows = nullptr;
@@ -401,6 +698,9 @@ void GeneralsXMenuShutdown(WindowLayout *layout, void *userData)
 	checkUltrawideHorPlus = nullptr;
 	sliderUltrawideMaxFOV = nullptr;
 	checkUltrawideUI = nullptr;
+	comboAudioDriver = nullptr;
+	labelAudioDriverActive = nullptr;
+	labelControlsEmpty = nullptr;
 
 	buttonDefaults = nullptr;
 	buttonAccept = nullptr;
@@ -420,6 +720,11 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 {
 	switch (msg) {
 		case GWM_CREATE:
+			tabButtonIDs[TAB_CAMERA] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabCamera");
+			tabButtonIDs[TAB_GRAPHICS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabGraphics");
+			tabButtonIDs[TAB_AUDIO] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabAudio");
+			tabButtonIDs[TAB_CONTROLS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabControls");
+			sliderTabScrollID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderTabScroll");
 			buttonDefaultsID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonDefaults");
 			buttonAcceptID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonAccept");
 			buttonCloseID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonClose");
@@ -441,6 +746,17 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 				updateUltrawideMaxFOVLabel();
 				return MSG_HANDLED;
 			}
+			if (control && control == sliderTabScroll && currentMaxScroll > 0)
+			{
+				Int newOffset = currentMaxScroll - (Int)mData2;
+				if (newOffset < 0)
+					newOffset = 0;
+				else if (newOffset > currentMaxScroll)
+					newOffset = currentMaxScroll;
+				tabScrollOffsets[currentTab] = newOffset;
+				applyTabScroll(currentTab, newOffset);
+				return MSG_HANDLED;
+			}
 			break;
 		}
 
@@ -448,6 +764,15 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 		{
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
+
+			for (Int i = 0; i < TAB_COUNT; ++i)
+			{
+				if (controlID == tabButtonIDs[i])
+				{
+					selectTab(static_cast<TabIndex>(i));
+					return MSG_HANDLED;
+				}
+			}
 
 			if (controlID == buttonCloseID)
 			{
@@ -487,6 +812,36 @@ WindowMsgHandledType GeneralsXMenuInput(GameWindow *window, UnsignedInt msg,
 
 			if (key == KEY_ESC && BitIsSet(state, KEY_STATE_UP)) {
 				TheShell->pop();
+				return MSG_HANDLED;
+			}
+			break;
+		}
+
+		case GWM_WHEEL_UP:
+		{
+			if (currentMaxScroll > 0 && tabScrollOffsets[currentTab] > 0)
+			{
+				tabScrollOffsets[currentTab] -= TAB_SCROLL_STEP;
+				if (tabScrollOffsets[currentTab] < 0)
+					tabScrollOffsets[currentTab] = 0;
+				if (sliderTabScroll)
+					GadgetSliderSetPosition(sliderTabScroll, currentMaxScroll - tabScrollOffsets[currentTab]);
+				applyTabScroll(currentTab, tabScrollOffsets[currentTab]);
+				return MSG_HANDLED;
+			}
+			break;
+		}
+
+		case GWM_WHEEL_DOWN:
+		{
+			if (currentMaxScroll > 0 && tabScrollOffsets[currentTab] < currentMaxScroll)
+			{
+				tabScrollOffsets[currentTab] += TAB_SCROLL_STEP;
+				if (tabScrollOffsets[currentTab] > currentMaxScroll)
+					tabScrollOffsets[currentTab] = currentMaxScroll;
+				if (sliderTabScroll)
+					GadgetSliderSetPosition(sliderTabScroll, currentMaxScroll - tabScrollOffsets[currentTab]);
+				applyTabScroll(currentTab, tabScrollOffsets[currentTab]);
 				return MSG_HANDLED;
 			}
 			break;
