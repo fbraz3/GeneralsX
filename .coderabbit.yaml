@@ -80,8 +80,8 @@ reviews:
 
     - path: "Core/GameEngineDevice/{Source,Include}/MiniAudio/**"
       instructions: >-
-        MiniAudio Subsystem: MiniAudio is the primary and stable cross-platform audio backend.
-        OpenAL is deprecated and no longer maintained. Ensure audio improvements, volume handling,
+        MiniAudio Subsystem: MiniAudio is the sole cross-platform audio backend.
+        Ensure audio improvements, volume handling,
         and streaming/spatial playback adhere to MiniAudio conventions.
 
     - path: "{**/GeneralsOnline/**,**/NextGenMP/**,cmake/ngmp.cmake}"
@@ -173,7 +173,7 @@ reviews:
           against NaN/Inf before integer casts. Do NOT flag standard CRT math in rendering, UI, or client-only code (GameClient, W3DDevice, WW3D2).
       - name: "MiniAudio Backend Focus"
         mode: "warning"
-        instructions: "Verify that new audio features and bugfixes target MiniAudio as the primary cross-platform audio backend. OpenAL is deprecated and no longer maintained."
+        instructions: "Verify that new audio features and bugfixes target MiniAudio as the sole cross-platform audio backend (OpenAL has been removed)."
       - name: "Conventional Commit Standards"
         mode: "error"
         instructions: >-
