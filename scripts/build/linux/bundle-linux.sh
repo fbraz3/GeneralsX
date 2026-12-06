@@ -257,18 +257,6 @@ if [[ -z "${VK_DRIVER_FILES:-}" && -z "${VK_ICD_FILENAMES:-}" ]]; then
     fi
 fi
 
-# Legacy OpenAL workaround (only applied if executable links to libopenal.so)
-if ldd "${SCRIPT_DIR}/GeneralsX" 2>/dev/null | grep -q 'libopenal\.so'; then
-    if [[ -z "${ALSOFT_DISABLE_CPU_EXTS:-}" ]]; then
-        export ALSOFT_DISABLE_CPU_EXTS="all"
-        echo "INFO: OpenAL: ALSOFT_DISABLE_CPU_EXTS=all (movaps alignment crash workaround)"
-    fi
-    if [[ -z "${ALSOFT_DRIVERS:-}" ]]; then
-        export ALSOFT_DRIVERS="pulse,alsa,oss,jack,null,wave"
-        echo "INFO: OpenAL: ALSOFT_DRIVERS=$ALSOFT_DRIVERS (pipewire excluded)"
-    fi
-fi
-
 exec "${SCRIPT_DIR}/GeneralsX" "$@"
 WRAPPER
 chmod +x "${BUNDLE_DIR}/run.sh"

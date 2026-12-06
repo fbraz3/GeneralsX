@@ -195,8 +195,8 @@ if(WIN32)
 #        Source/Win32Device/Common/Win32OSDisplay.cpp
 #        Source/Win32Device/GameClient/Win32DIKeyboard.cpp
     )
-    # Never compile Miles alongside MiniAudio/OpenAL (duplicate PlayingAudio / MAXPROVIDERS symbols).
-    if(NOT SAGE_USE_MINIAUDIO AND NOT SAGE_USE_OPENAL)
+    # Never compile Miles alongside MiniAudio (duplicate PlayingAudio / MAXPROVIDERS symbols).
+    if(NOT SAGE_USE_MINIAUDIO)
         list(APPEND GAMEENGINEDEVICE_SRC
             Include/MilesAudioDevice/MilesAudioManager.h
             Source/MilesAudioDevice/MilesAudioManager.cpp
@@ -240,57 +240,21 @@ target_link_libraries(corei_gameenginedevice_public INTERFACE
     corei_gameengine_public
 )
 
-if(NOT SAGE_USE_OPENAL)
-    target_sources(corei_gameenginedevice_private INTERFACE
-        Include/NullAudioDevice/NullAudioManager.h
-    )
-endif()
+target_sources(corei_gameenginedevice_private INTERFACE
+    Include/NullAudioDevice/NullAudioManager.h
+)
 
 if(WIN32)
     target_link_libraries(corei_gameenginedevice_public INTERFACE
         deps_bink
         d3d8lib
     )
-    if(NOT SAGE_USE_MINIAUDIO AND NOT SAGE_USE_OPENAL)
+    if(NOT SAGE_USE_MINIAUDIO)
         target_link_libraries(corei_gameenginedevice_public INTERFACE deps_miles)
     endif()
 endif()
 
-# GeneralsX @build BenderAI 13/02/2026 OpenAL audio library for Linux
-# GeneralsX @bugfix fbraz 10/03/2026 Use FetchContent target when available, fallback to find_package
-# GeneralsX @refactor fbraz3 31/03/2026 OpenALAudioDevice moved from GeneralsMD to Core (shared by Generals and Zero Hour)
-if(SAGE_USE_OPENAL)
-    if(TARGET OpenAL::OpenAL)
-        # FetchContent-provided openal-soft: interface includes propagated via target
-        target_link_libraries(corei_gameenginedevice_public INTERFACE OpenAL::OpenAL)
-    else()
-        # System install of OpenAL (Linux with libopenal-dev, etc.)
-        find_package(OpenAL REQUIRED)
-        target_include_directories(corei_gameenginedevice_public INTERFACE ${OPENAL_INCLUDE_DIR})
-        target_link_libraries(corei_gameenginedevice_public INTERFACE ${OPENAL_LIBRARY})
-    endif()
-
-    target_sources(corei_gameenginedevice_private INTERFACE
-        Include/OpenALAudioDevice/OpenALAudioManager.h
-        Include/OpenALAudioDevice/OpenALAudioStream.h
-        Source/OpenALAudioDevice/OpenALAudioManager.cpp
-        Source/OpenALAudioDevice/OpenALAudioStream.cpp
-        Source/OpenALAudioDevice/OpenALAudioCache.cpp
-    )
-    # OpenALAudioCache.h is a private header co-located with its source
-    target_include_directories(corei_gameenginedevice_private INTERFACE
-        ${CMAKE_CURRENT_SOURCE_DIR}/Source/OpenALAudioDevice
-    )
-    # FFmpegFile.cpp is required by OpenALAudioCache for audio decoding;
-    # add it here when RTS_BUILD_OPTION_FFMPEG has not already provided it.
-    if(NOT RTS_BUILD_OPTION_FFMPEG)
-        target_sources(corei_gameenginedevice_private INTERFACE
-            Source/VideoDevice/FFmpeg/FFmpegFile.cpp
-        )
-    endif()
-endif()
-
-# GeneralsX @feature fbraz 11/06/2026 MiniAudio audio library (alternative to OpenAL)
+# GeneralsX @feature fbraz 11/06/2026 MiniAudio audio library
 # miniaudio is a single-header C library that replaces OpenAL + FFmpeg for audio decoding/playback.
 # Reference: https://miniaud.io/
 # Reference: https://github.com/feliwir/CnC_Generals_Zero_Hour (MiniAudio backend by Stephan Vedder)

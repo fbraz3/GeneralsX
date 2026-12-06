@@ -256,12 +256,6 @@ jobs:
           find "build/${PRESET}/_deps/sdl3-build" -name "*.so*" -exec cp -v {} "${RUNTIME_DIR}/" \; 2>/dev/null || true
           find "build/${PRESET}/_deps/sdl3_image-build" -name "*.so*" -exec cp -v {} "${RUNTIME_DIR}/" \; 2>/dev/null || true
 
-          # Copy OpenAL library only if legacy OpenAL was built
-          if [ -d "build/${PRESET}/_deps/openal_soft-build" ]; then
-            echo "  Copying OpenAL library (legacy)..."
-            find "build/${PRESET}/_deps/openal_soft-build" -name "*.so*" -exec cp -v {} "${RUNTIME_DIR}/" \; 2>/dev/null || true
-          fi
-
           # GeneralsX @build GitHubCopilot 17/05/2026 Bundle FFmpeg runtime libs transitively so replay CI does not depend on host SONAME layout.
           echo "  Copying FFmpeg runtime libraries..."
           shopt -s nullglob
@@ -301,13 +295,6 @@ jobs:
           if ! compgen -G "${RUNTIME_DIR}/libSDL3.so*" > /dev/null; then
             echo "ERROR: Missing required runtime library: libSDL3.so*"
             exit 1
-          fi
-          # Only check for libopenal.so if OpenAL was built (e.g. legacy OpenAL preset)
-          if compgen -G "build/${PRESET}/_deps/openal_soft-build/*.so*" > /dev/null; then
-            if ! compgen -G "${RUNTIME_DIR}/libopenal.so*" > /dev/null; then
-              echo "ERROR: Missing required runtime library: libopenal.so*"
-              exit 1
-            fi
           fi
           if ! compgen -G "${RUNTIME_DIR}/libavcodec.so*" > /dev/null; then
             echo "ERROR: Missing required runtime library: libavcodec.so*"

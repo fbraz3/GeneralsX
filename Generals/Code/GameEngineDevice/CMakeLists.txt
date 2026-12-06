@@ -185,12 +185,6 @@ else()
         Source/SDL3Device/GameClient/SDL3Keyboard.cpp
         Include/SDL3Device/GameClient/SDL3Keyboard.h
     )
-
-    if(NOT WIN32)
-        # GeneralsX @refactor fbraz3 31/03/2026 OpenALAudioDevice sources now in Core/GameEngineDevice
-        # OpenALAudioManager.cpp, OpenALAudioStream.cpp, OpenALAudioCache.cpp and FFmpegFile.cpp
-        # are provided by corei_gameenginedevice_private when SAGE_USE_OPENAL is enabled.
-    endif()
 endif()
 
 add_library(g_gameenginedevice STATIC)
@@ -228,17 +222,7 @@ if(SAGE_USE_SDL3)
     target_link_libraries(g_gameenginedevice PUBLIC sdl3lib)
 endif()
 
-# GeneralsX @feature BenderAI 10/03/2026 - OpenAL audio backend (ported from GeneralsMD/Zero Hour)
-# GeneralsX @refactor fbraz3 31/03/2026 Headers/sources now in Core/GameEngineDevice; include dirs via corei_gameenginedevice_private/public
-if(SAGE_USE_OPENAL)
-    include(${CMAKE_SOURCE_DIR}/cmake/openal.cmake)
-    if(NOT TARGET OpenAL::OpenAL)
-        find_package(OpenAL REQUIRED)
-    endif()
-    target_link_libraries(g_gameenginedevice PUBLIC OpenAL::OpenAL)
-endif()
-
-# GeneralsX @feature fbraz 11/06/2026 MiniAudio audio backend (alternative to OpenAL)
+# GeneralsX @feature fbraz 11/06/2026 MiniAudio audio backend
 if(SAGE_USE_MINIAUDIO)
     if(NOT TARGET miniaudio_lib)
         message(FATAL_ERROR "SAGE_USE_MINIAUDIO is ON but miniaudio_lib target not found. Include cmake/miniaudio.cmake first.")

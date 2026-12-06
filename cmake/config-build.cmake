@@ -15,8 +15,7 @@ option(RTS_EXPERIMENTAL_60HZ_SIMULATION "Run game logic at 60 Hz in all game mod
 
 # Linux/macOS audio and windowing options
 option(SAGE_USE_SDL3 "Use SDL3 for windowing/input (Linux/macOS)" OFF)
-option(SAGE_USE_OPENAL "Use OpenAL for audio backend (Linux/macOS) [LEGACY/DEPRECATED]" OFF)
-option(SAGE_USE_MINIAUDIO "Use MiniAudio for audio backend (Linux/macOS)" OFF)
+option(SAGE_USE_MINIAUDIO "Use MiniAudio for audio backend (Linux/macOS/Windows)" OFF)
 option(SAGE_USE_GAMESPY "Enable legacy GameSpy networking" ON)
 option(SAGE_USE_WEBGPU "Use WebGPU through Emscripten" OFF)
 
@@ -58,7 +57,6 @@ add_feature_info(FFmpegSupport RTS_BUILD_OPTION_FFMPEG "Building with FFmpeg sup
 add_feature_info(DeepCRC RTS_BUILD_OPTION_DEEP_CRC "Enable deep CRC snapshots on sync mismatch")
 add_feature_info(Experimental60HzSimulation RTS_EXPERIMENTAL_60HZ_SIMULATION "Run game logic at 60 Hz in all game modes")
 add_feature_info(SDL3Windowing SAGE_USE_SDL3 "Using SDL3 for windowing (Linux/macOS)")
-add_feature_info(OpenALAudio SAGE_USE_OPENAL "Using OpenAL for audio (Legacy/Deprecated)")
 add_feature_info(MiniAudioAudio SAGE_USE_MINIAUDIO "Using MiniAudio for audio (Linux/macOS - Primary)")
 add_feature_info(GameSpySupport SAGE_USE_GAMESPY "Using legacy GameSpy networking")
 add_feature_info(WebGPURenderer SAGE_USE_WEBGPU "Using WebGPU renderer through Emscripten")
@@ -139,12 +137,7 @@ if(SAGE_USE_SDL3)
     message(STATUS "SDL3 windowing backend enabled")
 endif()
 
-if(SAGE_USE_OPENAL)
-    target_compile_definitions(core_config INTERFACE SAGE_USE_OPENAL)
-    message(STATUS "OpenAL audio backend enabled")
-endif()
-
-# GeneralsX @feature fbraz 11/06/2026 MiniAudio audio backend (alternative to OpenAL)
+# GeneralsX @feature fbraz 11/06/2026 MiniAudio audio backend
 if(SAGE_USE_MINIAUDIO)
     target_compile_definitions(core_config INTERFACE SAGE_USE_MINIAUDIO)
     message(STATUS "MiniAudio audio backend enabled")

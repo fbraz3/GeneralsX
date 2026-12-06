@@ -33,11 +33,8 @@
 #include "NullAudioDevice/NullAudioManager.h"
 #include "Common/AudioSettings.h"
 #include "Common/GameAudio.h"
-// GeneralsX @build Mr. Meeseeks 16/06/2026 Make audio headers mutually exclusive to avoid redefinition conflicts
 #ifdef SAGE_USE_MINIAUDIO
 #include "MiniAudioDevice/MiniAudioManager.h"
-#elif defined(SAGE_USE_OPENAL)
-#include "OpenALAudioManager.h"
 #endif
 #include "SDL3Device/GameClient/SDL3Mouse.h"
 #include "SDL3Device/GameClient/SDL3Keyboard.h"
@@ -870,11 +867,8 @@ AudioManager *SDL3GameEngine::createAudioManager(Bool dummy)
 #ifdef SAGE_USE_MINIAUDIO
 	fprintf(stderr, "INFO: Creating MiniAudio audio backend\n");
 	return new MiniAudioManager();
-#elif defined(SAGE_USE_OPENAL)
-	fprintf(stderr, "INFO: Creating OpenAL audio backend\n");
-	return new OpenALAudioManager();
 #else
-	fprintf(stderr, "INFO: Audio backend not available (SAGE_USE_OPENAL/SAGE_USE_MINIAUDIO not defined)\n");
+	fprintf(stderr, "INFO: Audio backend not available (SAGE_USE_MINIAUDIO not defined)\n");
 	return new NullAudioManager();
 #endif
 }

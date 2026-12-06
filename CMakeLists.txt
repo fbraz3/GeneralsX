@@ -110,11 +110,6 @@ endif()
 include(cmake/lzhl.cmake)
 include(cmake/stb.cmake)
 
-# GeneralsX @bugfix fbraz 10/03/2026 Include openal.cmake here (before Core subdirectory)
-# so OpenAL::OpenAL target is available when Core/GameEngineDevice/CMakeLists.txt processes.
-# openal.cmake is self-guarded with if(SAGE_USE_OPENAL), so this is always safe to include.
-include(cmake/openal.cmake)
-
 # GeneralsX @feature fbraz 11/06/2026 Include miniaudio.cmake here (before Core subdirectory)
 # so miniaudio_lib target is available when Core/GameEngineDevice/CMakeLists.txt processes.
 # miniaudio.cmake is self-guarded with if(SAGE_USE_MINIAUDIO), so this is always safe to include.
