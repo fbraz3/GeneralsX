@@ -221,6 +221,7 @@ CampaignManager::CampaignManager()
 	m_currentRankPoints = 0;
 	m_difficulty = DIFFICULTY_NORMAL;
 	m_xferChallengeGeneralsPlayerTemplateNum = 0;
+	m_xferChallengeGeneralsMaverickMode = FALSE;
 }
 
 //-----------------------------------------------------------------------------
@@ -421,7 +422,7 @@ void CampaignManager::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 5;
+	const XferVersion currentVersion = 6;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -486,6 +487,18 @@ void CampaignManager::xfer( Xfer *xfer )
 		m_xferChallengeGeneralsPlayerTemplateNum = playerTemplateNum;
 	}
 
+	// GeneralsX @feature fbraz3 12/05/2026 Persist Challenge Maverick mode across save/load (default FALSE for older saves)
+	if( version >= 6 )
+	{
+		Bool isMaverickMode = TheChallengeGenerals ? TheChallengeGenerals->isMaverickMode() : FALSE;
+		xfer->xferBool(&isMaverickMode);
+		m_xferChallengeGeneralsMaverickMode = isMaverickMode;
+	}
+	else
+	{
+		m_xferChallengeGeneralsMaverickMode = FALSE;
+	}
+
 }
 
 void CampaignManager::loadPostProcess()
@@ -497,6 +510,7 @@ void CampaignManager::loadPostProcess()
 	}
 
 	TheChallengeGenerals->setCurrentPlayerTemplateNum(m_xferChallengeGeneralsPlayerTemplateNum);
+	TheChallengeGenerals->setMaverickMode(m_xferChallengeGeneralsMaverickMode);
 }
 
 //-----------------------------------------------------------------------------

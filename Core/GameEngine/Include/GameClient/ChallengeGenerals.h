@@ -128,6 +128,8 @@ private:
 	/*const*/ GeneralPersona m_position[ NUM_GENERALS ];
 	Int m_PlayerTemplateNum;		// the template number as ThePlayerTemplateStore has it
 	GameDifficulty m_currentDifficulty; // the last selected game difficulty for the challenge generals
+	// GeneralsX @feature fbraz3 12/05/2026 Track whether Maverick AI difficulty is active in General's Challenge
+	Bool m_isMaverickMode;
 
 	static void parseGeneralPersona( INI* ini, void *instance, void *store, const void *userData );
 
@@ -147,6 +149,10 @@ public:
 
 	void setCurrentDifficulty( GameDifficulty diff ) { m_currentDifficulty = diff; }
 	GameDifficulty getCurrentDifficulty() { return m_currentDifficulty; }
+
+	// GeneralsX @feature fbraz3 12/05/2026 Maverick AI difficulty flag for General's Challenge
+	void setMaverickMode( Bool isMaverick ) { m_isMaverickMode = isMaverick; }
+	Bool isMaverickMode() const { return m_isMaverickMode; }
 protected:
 	static const FieldParse s_fieldParseTable[];
 

@@ -2327,6 +2327,26 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 				localPlayer->setPlayerRelationship(thatPlayer, rel);
 			}
 		}
+
+		// GeneralsX @feature fbraz3 12/05/2026 Enable Maverick AI and permanent map reveal (maphack) for enemy Generals in Challenge Maverick mode
+		if (!loadingSaveGame && localPlayer && TheChallengeGenerals && TheChallengeGenerals->isMaverickMode())
+		{
+			for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+			{
+				Player *thatPlayer = ThePlayerList->getNthPlayer(i);
+				if (!thatPlayer || thatPlayer == localPlayer)
+					continue;
+				if (thatPlayer->getPlayerType() == PLAYER_COMPUTER &&
+					localPlayer->getRelationship(thatPlayer->getDefaultTeam()) == ENEMIES)
+				{
+					thatPlayer->setMaverickAIPlayer(TRUE);
+					if (ThePartitionManager)
+					{
+						ThePartitionManager->revealMapForPlayerPermanently(thatPlayer->getPlayerIndex());
+					}
+				}
+			}
+		}
 	}
 
 
