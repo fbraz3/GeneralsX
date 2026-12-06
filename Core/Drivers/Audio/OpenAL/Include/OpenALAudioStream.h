@@ -22,31 +22,40 @@
 #pragma once
 
 #include "always.h"
+#include "AudioDriver/IAudioStream.h"
 #include <AL/al.h>
 #include <stdint.h>
 #include <functional>
 
 #define AL_STREAM_BUFFER_COUNT 32
 
-class OpenALAudioStream final
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace OpenAL
+{
+
+class OpenALAudioStream final : public GeneralsX::Audio::IAudioStream
 {
 public:
     OpenALAudioStream();
-    ~OpenALAudioStream();
+    ~OpenALAudioStream() override;
 
     void setRequireDataCallback(std::function<void()> callback) { m_requireDataCallback = callback; }
     ALuint getSource() const { return m_source; }
 
-    bool bufferData(uint8_t *data, size_t data_size, ALenum format, int samplerate);
-    bool isPlaying();
-    void update();
-    void reset();
+    bool bufferData(const uint8_t *data, size_t dataSize, GeneralsX::Audio::AudioSampleFormat format, int sampleRate, int channels) override;
+    bool bufferData(const uint8_t *data, size_t data_size, ALenum format, int samplerate);
+    bool isPlaying() override;
+    void update() override;
+    void reset() override;
 
-    void play() { alSourcePlay(m_source); }
-    void pause() { alSourcePause(m_source); }
-    void stop() { alSourceStop(m_source); }
+    void play() override { alSourcePlay(m_source); }
+    void pause() override { alSourcePause(m_source); }
+    void stop() override { alSourceStop(m_source); }
 
-    void setVolume(float vol) { alSourcef(m_source, AL_GAIN, vol); }
+    void setVolume(float vol) override { alSourcef(m_source, AL_GAIN, vol); }
 
 protected:
     std::function<void()> m_requireDataCallback = nullptr;
@@ -55,3 +64,7 @@ protected:
     unsigned int m_current_buffer_idx = 0;
     unsigned int m_newBuffersQueued = 0;
 };
+
+} // namespace OpenAL
+} // namespace Audio
+} // namespace GeneralsX

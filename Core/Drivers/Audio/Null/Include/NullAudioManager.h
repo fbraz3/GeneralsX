@@ -13,6 +13,13 @@
 #include "Common/AsciiString.h"
 #include "Common/GameAudio.h"
 
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace Null
+{
+
 // GeneralsX @feature Codex 04/08/2026 Provide an explicit audio-disabled device contract for browser builds.
 class NullAudioManager final : public AudioManager
 {
@@ -74,3 +81,7 @@ public:
 protected:
 	void setDeviceListenerPosition() override {}
 };
+
+} // namespace Null
+} // namespace Audio
+} // namespace GeneralsX

@@ -19,34 +19,49 @@
 #pragma once
 
 #include "always.h"
+#include "AudioDriver/IAudioStream.h"
 #include <miniaudio.h>
 #include <stdint.h>
 #include <vector>
 #include <mutex>
 
-class MiniAudioStream final
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace Miniaudio
+{
+
+class MiniAudioStream final : public GeneralsX::Audio::IAudioStream
 {
 public:
-    ma_data_source_base base; // MUST BE FIRST
+    // GeneralsX @refactor Mr. Meeseeks 12/06/2026 Keep ma_data_source_base at offset 0 of a POD wrapper
+    // because MiniAudioStream now has a vtable from IAudioStream.
+    struct DataSourceWrapper
+    {
+        ma_data_source_base base; // MUST BE FIRST
+        MiniAudioStream *owner;
+    };
 
     MiniAudioStream();
-    ~MiniAudioStream();
+    ~MiniAudioStream() override;
 
     // Called by MiniAudioManager to provide engine reference at construction
     void setEngine(ma_engine *engine) { m_engine = engine; }
 
-    // Push decoded PCM data (called by FFmpegVideoStream::onFrame)
-    bool bufferData(uint8_t *data, size_t data_size, ma_format format, int samplerate, int channels);
+    // Push decoded PCM data via backend-agnostic interface or native ma_format
+    bool bufferData(const uint8_t *data, size_t dataSize, GeneralsX::Audio::AudioSampleFormat format, int sampleRate, int channels) override;
+    bool bufferData(const uint8_t *data, size_t data_size, ma_format format, int samplerate, int channels);
 
-    bool isPlaying();
+    bool isPlaying() override;
     // Must be called every frame from FFmpegVideoStream::update()
-    void update();
-    void reset();
+    void update() override;
+    void reset() override;
 
-    void play();
-    void pause();
-    void stop();
-    void setVolume(float vol);
+    void play() override;
+    void pause() override;
+    void stop() override;
+    void setVolume(float vol) override;
 
     // Custom data source callbacks
     ma_result readPCM(void* pFramesOut, ma_uint64 frameCount, ma_uint64* pFramesRead);
@@ -56,6 +71,7 @@ public:
 protected:
     void createSound();
 
+    DataSourceWrapper m_dataSource;
     std::vector<uint8_t> m_buffer;
     std::mutex m_mutex;
     ma_engine *m_engine;
@@ -68,4 +84,8 @@ protected:
     bool m_soundCreated;
     size_t m_readCursor;
 };
+
+} // namespace Miniaudio
+} // namespace Audio
+} // namespace GeneralsX
 

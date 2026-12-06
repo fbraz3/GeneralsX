@@ -1,6 +1,13 @@
-#include "OpenALAudioDevice/OpenALAudioStream.h"
-#include "OpenALAudioDevice/OpenALAudioManager.h"
+#include "OpenALAudioStream.h"
+#include "OpenALAudioManager.h"
 #include <AL/alext.h>
+
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace OpenAL
+{
 
 OpenALAudioStream::OpenALAudioStream()
 { 
@@ -35,7 +42,23 @@ OpenALAudioStream::~OpenALAudioStream()
     alDeleteBuffers(AL_STREAM_BUFFER_COUNT, m_buffers);
 }
 
-bool OpenALAudioStream::bufferData(uint8_t *data, size_t data_size, ALenum format, int samplerate)
+bool OpenALAudioStream::bufferData(const uint8_t *data, size_t dataSize, GeneralsX::Audio::AudioSampleFormat format, int sampleRate, int channels)
+{
+    uint8_t bitsPerSample = 0;
+    switch (format) {
+        case GeneralsX::Audio::AudioSampleFormat::U8:  bitsPerSample = 8;  break;
+        case GeneralsX::Audio::AudioSampleFormat::S16: bitsPerSample = 16; break;
+        case GeneralsX::Audio::AudioSampleFormat::F32: bitsPerSample = 32; break;
+        default: break;
+    }
+    if (bitsPerSample == 0 || channels <= 0) {
+        return false;
+    }
+    ALenum alFormat = OpenALAudioManager::getALFormat(static_cast<uint8_t>(channels), bitsPerSample);
+    return bufferData(data, dataSize, alFormat, sampleRate);
+}
+
+bool OpenALAudioStream::bufferData(const uint8_t *data, size_t data_size, ALenum format, int samplerate)
 {
     DEBUG_LOG(("Buffering %zu bytes of data (samplerate: %i, format: %i)\n", data_size, samplerate, format));
     ALint num_queued;
@@ -175,3 +198,7 @@ bool OpenALAudioStream::isPlaying()
     alGetSourcei(m_source, AL_SOURCE_STATE, &state);
     return state == AL_PLAYING;
 }
+
+} // namespace OpenAL
+} // namespace Audio
+} // namespace GeneralsX
