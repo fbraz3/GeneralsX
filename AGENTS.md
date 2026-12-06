@@ -29,7 +29,7 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 1. **Single codebase** – Linux, macOS, and WebAssembly/WebGPU build from same source
 2. **SDL3 everywhere** – No native platform calls in game code
 3. **DXVK everywhere (desktop)** – DX8 → Vulkan translation on Linux/macOS (WebGPU via `WebGPUDevice` on Emscripten `webgpu` builds)
-4. **MiniAudio backend** – Cross-platform audio stack. MiniAudio is the primary and stable audio backend for all platforms (Linux, macOS). OpenAL is legacy/deprecated and no longer maintained.
+4. **MiniAudio backend** – Cross-platform audio stack. MiniAudio is the sole cross-platform audio backend for all platforms (Linux, macOS, Windows x64, WebAssembly). OpenAL has been discontinued and removed.
 5. **64-bit native** – x86_64 only (32-bit via VC6 upstream)
 6. **Retail compatibility** – Original replays and mods must work
 7. **Determinism** – Rendering/audio changes must not affect gameplay logic

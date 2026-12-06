@@ -73,7 +73,7 @@ Never use blanket conflict strategies (`--ours` / `--theirs`) across large areas
   - Reconcile any `GeneralsX`-specific fixes (e.g. ARM64/Apple Silicon quirks) cleanly with upstream's updates.
 
 ### Platform Stack & Isolation
-- Preserve **SDL3** (windowing/input), **DXVK** (graphics), **MiniAudio** (primary audio; OpenAL is deprecated), and **FFmpeg** (video).
+- Preserve **SDL3** (windowing/input), **DXVK** (graphics), **MiniAudio** (audio), and **FFmpeg** (video).
 - Enforce strict platform isolation: no Win32, Cocoa, or X11 calls in game logic (`GameEngine/`).
 - Treat INI parser changes as high risk on macOS (check Apple deployment target compatibility for numeric parsing).
 - **POSIX Path & Map Cache Preservation**: Do not let upstream Windows-only `\\` path assumptions overwrite `GeneralsX` POSIX path handling (e.g., in `MapUtil.cpp`). When upstream introduces a portable helper (like `MapCache::getCachePath()`), adopt it while preserving `GeneralsX` POSIX `findMap()` key normalization, separator-aware `map.str` paths, custom map folder scanning, and custom-map listbox growth.

@@ -9,7 +9,7 @@ applyTo: '**/*.{cpp,h,hpp,c}'
 - **Isolation**: Platform-specific code stays in platform layers (`Core/GameEngineDevice/`, `Core/Libraries/Source/Platform/`)
 - **Fallback paths**: Keep legacy Windows paths (DX8, Miles) intact behind `#ifdef` guards for VC6 baseline.
 - **Determinism**: Never break gameplay determinism. Rendering/audio changes must not affect logic.
-- **Audio Architecture**: MiniAudio is the primary cross-platform audio backend across all platforms (Linux and macOS). OpenAL is legacy/deprecated and no longer maintained. All audio improvements and fixes should be implemented in MiniAudio.
+- **Audio Architecture**: MiniAudio is the sole cross-platform audio backend across all platforms (Linux, macOS, Windows x64, WebAssembly). All audio improvements and fixes should be implemented in MiniAudio.
 - **Generals Backporting**: All general bugfixes and improvements must be backported to the Generals base game.
 
 ## Code Style & Conventions

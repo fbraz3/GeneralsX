@@ -59,7 +59,7 @@ Thoroughly inspect the PR diff against core `GeneralsX` rules (see `AGENTS.md` a
 - **Generals Base Parity**:
   - Verify if platform, engine, or shared bugfixes in Zero Hour (`GeneralsMD/`) have been backported to Generals base game (`Generals/`).
 - **MiniAudio Backend Focus**:
-  - MiniAudio is the primary and supported cross-platform audio backend. OpenAL is deprecated/legacy and no longer maintained. Audio changes should focus on MiniAudio.
+  - MiniAudio is the sole supported cross-platform audio backend. Audio changes should focus on MiniAudio.
 - **Code Annotations**:
   - Verify that changes are annotated with `// GeneralsX @keyword author DD/MM/YYYY Description`.
 

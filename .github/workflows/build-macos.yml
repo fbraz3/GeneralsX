@@ -160,7 +160,6 @@ jobs:
           brew install sdl3
 
           # NOTE: Audio uses the MiniAudio backend (single-header, compiled directly with the project).
-          # OpenAL is deprecated/legacy and not used for macOS builds.
 
           # Verify all tools are available
           cmake --version | head -1
