@@ -46,13 +46,15 @@ Core/Drivers/Audio/
 
 ## Driver Selection Precedence
 
-`AudioDriverFactory.cpp` resolves the driver in this order:
-1. Explicit `preferredDriver` argument (if non-empty and not `"auto"`).
+`AudioDriverFactory.cpp` resolves the driver using the first non-empty source in this order:
+1. Explicit `preferredDriver` argument.
 2. `GENERALSX_AUDIO_DRIVER` environment variable.
 3. `OptionPreferences::getAudioDriver()` (`AudioDriver` key in `Options.ini`, skipped during `preInitAudioDriver()`).
 4. Compile-time default: `MiniAudio` -> `OpenAL` -> `Miles` (Win32) -> `Null`.
 
-Passing `dummy == TRUE` (headless) or `!TheGlobalData->m_audioOn` selects `NullAudioManager` (or `MilesAudioManagerDummy` on legacy Win32 Miles builds).
+Setting the winning source to `"auto"` (or requesting an uncompiled/unknown driver) selects the compile-time default without falling through to lower-precedence sources.
+
+On legacy Win32 Miles builds (`!SAGE_USE_MINIAUDIO && !SAGE_USE_OPENAL`), `DriverKind::Miles` is handled before the `!TheGlobalData->m_audioOn` check (`dummy == TRUE` returns `MilesAudioManagerDummy`, and `dummy == FALSE` returns `MilesAudioManager`). For all other drivers, passing `dummy == TRUE` (headless) or `!TheGlobalData->m_audioOn` selects `NullAudioManager`.
 
 ## Mandatory Isolation & Safety Rules
 
@@ -69,5 +71,5 @@ Passing `dummy == TRUE` (headless) or `!TheGlobalData->m_audioOn` selects `NullA
 2. Wrap all driver classes and helper types in `namespace GeneralsX::Audio::<NewDriver>`.
 3. Implement `AudioManager` (including `getVideoAudioStream()`) and, if supporting video audio, `GeneralsX::Audio::IAudioStream`.
 4. Add `corei_audio_driver_<newdriver>_{public,private}` `INTERFACE` targets in `<NewDriver>/CMakeLists.txt` and wire them in `Core/Drivers/Audio/CMakeLists.txt`.
-5. Register the driver in `Core/Drivers/Audio/Source/AudioDriverFactory.cpp` (`DriverKind`, `isDriverCompiled`, `resolveDriver`, `createAudioManager`, `getAvailableAudioDrivers`, `getAudioDriverDisplayName`).
+5. Register the driver in `Core/Drivers/Audio/Source/AudioDriverFactory.cpp` (`DriverKind`, `isDriverCompiled`, `driverKindToName`, `resolveDriver`, `createAudioManager`, `getAvailableAudioDrivers`, `getAudioDriverDisplayName`).
 6. Verify both `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) build cleanly, including with multiple drivers enabled simultaneously.

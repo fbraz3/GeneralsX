@@ -218,6 +218,7 @@ void preInitAudioDriver(const char *preferredDriver)
 #endif
 #ifdef SAGE_USE_OPENAL
 	case DriverKind::OpenAL:
+		OpenAL::preInitOpenALDriver();
 		fprintf(stderr, "INFO: Creating OpenAL audio backend\n");
 		return NEW OpenAL::OpenALAudioManager;
 #endif

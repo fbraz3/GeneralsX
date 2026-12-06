@@ -31,6 +31,12 @@ add_library(corei_googletest INTERFACE)
 target_sources(corei_googletest INTERFACE ${COREI_GOOGLETEST_SRC})
 if(SAGE_USE_MINIAUDIO AND RTS_BUILD_OPTION_FFMPEG AND NOT EMSCRIPTEN)
     target_sources(corei_googletest INTERFACE GameEngineDevice/MiniAudioMusicStreamTest.cpp)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Audio/Miniaudio/Include
+    )
+    target_link_libraries(corei_googletest INTERFACE
+        miniaudio_lib
+    )
 endif()
 
 target_link_libraries(corei_googletest INTERFACE

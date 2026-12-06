@@ -322,7 +322,10 @@ static void populateAudioDriverCombo()
 	GadgetComboBoxReset(comboAudioDriver);
 
 	const std::vector<const char *> drivers = GeneralsX::Audio::getAvailableAudioDrivers();
-	const AsciiString savedDriver = pref ? pref->getAudioDriver() : AsciiString("auto");
+	const AsciiString rawSavedDriver = pref ? pref->getAudioDriver() : AsciiString("auto");
+	const AsciiString savedDriver = (stricmp(rawSavedDriver.str(), "none") == 0)
+		? AsciiString("null")
+		: rawSavedDriver;
 	const Color itemColor = GameMakeColor(255, 255, 255, 255);
 
 	Int selectedIndex = 0;
