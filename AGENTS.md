@@ -18,7 +18,7 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 |---------|---------------------|------------------------------|
 | Graphics| DXVK (WebGPU on WASM) | DirectX 8 (d3d8.dll)       |
 | Windowing| SDL3               | Win32 API                    |
-| Audio   | MiniAudio           | Miles Sound System           |
+| Audio   | MiniAudio (modular `Core/Drivers/Audio/`) | Miles Sound System |
 | Video   | FFmpeg              | Bink Video (intro/videos)    |
 | Platform| SDL3 + libc / Emscripten | Win32 POSIX calls       |
 
@@ -29,7 +29,7 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 1. **Single codebase** – Linux, macOS, and WebAssembly/WebGPU build from same source
 2. **SDL3 everywhere** – No native platform calls in game code
 3. **DXVK everywhere (desktop)** – DX8 → Vulkan translation on Linux/macOS (WebGPU via `WebGPUDevice` on Emscripten `webgpu` builds)
-4. **MiniAudio backend** – Cross-platform audio stack. MiniAudio is the primary and stable audio backend for all platforms (Linux, macOS). OpenAL is legacy/deprecated and no longer maintained.
+4. **MiniAudio backend (modular `Core/Drivers/Audio/`)** – Cross-platform audio stack isolated behind `AudioManager`, `GeneralsX::Audio::IAudioStream`, and `AudioDriver` factory interfaces under `Core/Drivers/Audio/` (`Miniaudio`, `OpenAL`, `Null`). MiniAudio is the primary and stable audio backend for all platforms; OpenAL is legacy/deprecated. Game code must never include backend headers directly — see [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md).
 5. **64-bit native** – x86_64 only (32-bit via VC6 upstream)
 6. **Retail compatibility** – Original replays and mods must work
 7. **Determinism** – Rendering/audio changes must not affect gameplay logic
@@ -296,5 +296,6 @@ The `**` at applyTo means all files, you MUST load it everytime.
 | [.github/instructions/docs.instructions.md](.github/instructions/docs.instructions.md) | `**/*.md` | Documentation structure and workflow |
 | [.github/instructions/scripts.instructions.md](.github/instructions/scripts.instructions.md) | `scripts/**` | Script organization and naming |
 | [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
+| [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
 
 Update this table when instruction files are added, removed, or renamed.
