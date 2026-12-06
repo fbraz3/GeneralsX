@@ -363,6 +363,8 @@ static void doGameStart()
 	isShuttingDown = TRUE;
 }
 
+static void setDifficultyMenuMaverickVisible( Bool show );
+
 static void shutdownComplete( WindowLayout *layout )
 {
 	isShuttingDown = FALSE;
@@ -371,6 +373,8 @@ static void shutdownComplete( WindowLayout *layout )
 		TheWindowManager->winDestroy(fallbackCreditLabel);
 		fallbackCreditLabel = nullptr;
 	}
+	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying buttonMaverick so reused layouts do not accumulate offsets
+	setDifficultyMenuMaverickVisible(FALSE);
 	if (buttonMaverick)
 	{
 		TheWindowManager->winDestroy(buttonMaverick);
@@ -983,6 +987,8 @@ void MainMenuShutdown( WindowLayout *layout, void *userData )
 		TheWindowManager->winDestroy(fallbackCreditLabel);
 		fallbackCreditLabel = nullptr;
 	}
+	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying buttonMaverick so reused layouts do not accumulate offsets
+	setDifficultyMenuMaverickVisible(FALSE);
 	if (buttonMaverick)
 	{
 		TheWindowManager->winDestroy(buttonMaverick);
