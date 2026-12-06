@@ -1123,6 +1123,13 @@ Bool Player::isMaverickAIPlayer() const
 	return m_ai ? m_ai->isMaverickAI() : false;
 }
 
+// GeneralsX @feature fbraz3 12/05/2026 Enable or disable Maverick AI on this player's AI controller
+void Player::setMaverickAIPlayer(Bool isMaverick)
+{
+	if (m_ai)
+		m_ai->setMaverickAI(isMaverick);
+}
+
 
 //----------------------------------------------------------------------------------------------------------
 /**

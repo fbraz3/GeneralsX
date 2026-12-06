@@ -160,6 +160,8 @@ static NameKeyType buttonCreditsID = NAMEKEY_INVALID;
 static NameKeyType buttonEasyID = NAMEKEY_INVALID;
 static NameKeyType buttonMediumID = NAMEKEY_INVALID;
 static NameKeyType buttonHardID = NAMEKEY_INVALID;
+// GeneralsX @feature fbraz3 12/05/2026 Injected Maverick difficulty button for General's Challenge
+static NameKeyType buttonMaverickID = NAMEKEY_INVALID;
 static NameKeyType buttonDiffBackID = NAMEKEY_INVALID;
 
 
@@ -209,6 +211,10 @@ static GameWindow *buttonCredits = nullptr;
 static GameWindow *buttonEasy = nullptr;
 static GameWindow *buttonMedium = nullptr;
 static GameWindow *buttonHard = nullptr;
+// GeneralsX @feature fbraz3 12/05/2026 Injected Maverick difficulty button for General's Challenge
+static GameWindow *buttonMaverick = nullptr;
+static Bool s_maverickDiffExpanded = FALSE;
+static Int s_maverickDiffDeltaY = 0;
 static GameWindow *buttonDiffBack = nullptr;
 static GameWindow *dropDownWindows[DROPDOWN_COUNT];
 
@@ -357,6 +363,8 @@ static void doGameStart()
 	isShuttingDown = TRUE;
 }
 
+static void setDifficultyMenuMaverickVisible( Bool show );
+
 static void shutdownComplete( WindowLayout *layout )
 {
 	isShuttingDown = FALSE;
@@ -365,6 +373,15 @@ static void shutdownComplete( WindowLayout *layout )
 		TheWindowManager->winDestroy(fallbackCreditLabel);
 		fallbackCreditLabel = nullptr;
 	}
+	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying buttonMaverick so reused layouts do not accumulate offsets
+	setDifficultyMenuMaverickVisible(FALSE);
+	if (buttonMaverick)
+	{
+		TheWindowManager->winDestroy(buttonMaverick);
+		buttonMaverick = nullptr;
+	}
+	s_maverickDiffExpanded = FALSE;
+	s_maverickDiffDeltaY = 0;
 
 	// hide the layout
 	layout->hide( TRUE );
@@ -576,6 +593,125 @@ static GameWindow *createGeneralsXMainMenuButton( GameWindow *buttonCredits, Gam
 	return btnGX;
 }
 
+// GeneralsX @feature fbraz3 12/05/2026 Inject Maverick difficulty button into MainMenu difficulty panel for General's Challenge
+static GameWindow *createMaverickDifficultyButton( GameWindow *btnMedium, GameWindow *btnHard, GameWindow *btnBack, NameKeyType maverickID )
+{
+	if (!btnMedium || !btnHard || !btnBack || !TheWindowManager)
+		return nullptr;
+
+	GameWindow *diffParent = btnHard->winGetParent();
+	if (!diffParent)
+		return nullptr;
+
+	ICoord2D medPos, hardPos, hardSize, backPos;
+	btnMedium->winGetPosition( &medPos.x, &medPos.y );
+	btnHard->winGetPosition( &hardPos.x, &hardPos.y );
+	btnHard->winGetSize( &hardSize.x, &hardSize.y );
+	btnBack->winGetPosition( &backPos.x, &backPos.y );
+
+	Int deltaY = hardPos.y - medPos.y;
+	if (deltaY <= 0)
+		deltaY = backPos.y - hardPos.y;
+	if (deltaY <= 0)
+		deltaY = hardSize.y + 4;
+	s_maverickDiffDeltaY = deltaY;
+
+	WinInstanceData instData;
+	instData.init();
+	if (WinInstanceData *hardInst = btnHard->winGetInstanceData())
+	{
+		instData = *hardInst;
+		instData.m_text = nullptr;
+		instData.m_tooltip = nullptr;
+		instData.m_videoBuffer = nullptr;
+	}
+	instData.m_id = maverickID;
+	instData.m_decoratedNameString = "MainMenu.wnd:ButtonMaverick";
+	instData.m_textLabelString.clear();
+	instData.m_tooltipString.clear();
+
+	GameWindow *btnMaverick = TheWindowManager->gogoGadgetPushButton(
+		diffParent,
+		btnHard->winGetStatus(),
+		hardPos.x, hardPos.y + deltaY,
+		hardSize.x, hardSize.y,
+		&instData,
+		nullptr,
+		FALSE );
+
+	if (btnMaverick)
+	{
+		if (btnHard->winGetFont())
+			btnMaverick->winSetFont( btnHard->winGetFont() );
+		GadgetButtonSetText( btnMaverick, UnicodeString(L"Maverick") );
+		btnMaverick->winHide( TRUE );
+
+		if (TheTransitionHandler)
+		{
+			TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuTraining", "MainMenu.wnd:ButtonMaverick", BUTTON_TRANSITION_FLASH, 4);
+			TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuTrainingBack", "MainMenu.wnd:ButtonMaverick", TRANSITION_FLASH, 0);
+			TheTransitionHandler->addWindowToGroup("MainMenuDifficultyMenuBack", "MainMenu.wnd:ButtonMaverick", TRANSITION_FLASH, 0);
+		}
+	}
+
+	return btnMaverick;
+}
+
+static void setDifficultyMenuMaverickVisible( Bool show )
+{
+	if (!buttonMaverick || !buttonHard || !buttonDiffBack || s_maverickDiffDeltaY <= 0)
+		return;
+
+	GameWindow *diffParent = buttonHard->winGetParent();
+	GameWindow *mapBorder = diffParent ? diffParent->winGetParent() : nullptr;
+
+	if (show && !s_maverickDiffExpanded)
+	{
+		if (mapBorder)
+		{
+			ICoord2D mapSize;
+			mapBorder->winGetSize( &mapSize.x, &mapSize.y );
+			mapBorder->winSetSize( mapSize.x, mapSize.y + s_maverickDiffDeltaY );
+		}
+		if (diffParent)
+		{
+			ICoord2D parentSize;
+			diffParent->winGetSize( &parentSize.x, &parentSize.y );
+			diffParent->winSetSize( parentSize.x, parentSize.y + s_maverickDiffDeltaY );
+		}
+
+		ICoord2D hardPos, backPos;
+		buttonHard->winGetPosition( &hardPos.x, &hardPos.y );
+		buttonDiffBack->winGetPosition( &backPos.x, &backPos.y );
+		buttonDiffBack->winSetPosition( backPos.x, backPos.y + s_maverickDiffDeltaY );
+		buttonMaverick->winSetPosition( hardPos.x, hardPos.y + s_maverickDiffDeltaY );
+		s_maverickDiffExpanded = TRUE;
+	}
+	else if (!show && s_maverickDiffExpanded)
+	{
+		if (mapBorder)
+		{
+			ICoord2D mapSize;
+			mapBorder->winGetSize( &mapSize.x, &mapSize.y );
+			mapBorder->winSetSize( mapSize.x, mapSize.y - s_maverickDiffDeltaY );
+		}
+		if (diffParent)
+		{
+			ICoord2D parentSize;
+			diffParent->winGetSize( &parentSize.x, &parentSize.y );
+			diffParent->winSetSize( parentSize.x, parentSize.y - s_maverickDiffDeltaY );
+		}
+
+		ICoord2D backPos;
+		buttonDiffBack->winGetPosition( &backPos.x, &backPos.y );
+		buttonDiffBack->winSetPosition( backPos.x, backPos.y - s_maverickDiffDeltaY );
+		s_maverickDiffExpanded = FALSE;
+	}
+
+	if (!show)
+		buttonMaverick->winHide( TRUE );
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Initialize the main menu */
 //-------------------------------------------------------------------------------------------------
@@ -634,6 +770,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonEasyID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonEasy" );
 	buttonMediumID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMedium" );
 	buttonHardID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonHard" );
+	buttonMaverickID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonMaverick" );
 	buttonDiffBackID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonDiffBack" );
 
 	// get pointers to the window buttons
@@ -685,6 +822,13 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonMedium = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMediumID );
 	buttonHard = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonHardID );
 	buttonDiffBack = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonDiffBackID );
+	s_maverickDiffExpanded = FALSE;
+	s_maverickDiffDeltaY = 0;
+	buttonMaverick = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMaverickID );
+	if (!buttonMaverick)
+	{
+		buttonMaverick = createMaverickDifficultyButton( buttonMedium, buttonHard, buttonDiffBack, buttonMaverickID );
+	}
 
 	getUpdate = TheWindowManager->winGetWindowFromId( parentMainMenu, getUpdateID );
 //	buttonTRAINING = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonTRAININGID );
@@ -843,6 +987,15 @@ void MainMenuShutdown( WindowLayout *layout, void *userData )
 		TheWindowManager->winDestroy(fallbackCreditLabel);
 		fallbackCreditLabel = nullptr;
 	}
+	// GeneralsX @bugfix fbraz3 12/05/2026 Collapse difficulty panel geometry before destroying buttonMaverick so reused layouts do not accumulate offsets
+	setDifficultyMenuMaverickVisible(FALSE);
+	if (buttonMaverick)
+	{
+		TheWindowManager->winDestroy(buttonMaverick);
+		buttonMaverick = nullptr;
+	}
+	s_maverickDiffExpanded = FALSE;
+	s_maverickDiffDeltaY = 0;
 
 #ifdef SAGE_UPDATE_CHECK
 	// GeneralsX @bugfix BenderAI 21/04/2026 Destroy the update notification button on
@@ -1630,7 +1783,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 			// don't allow mouse click slop that occurs during transitions to unset this flag
 			if (TheTransitionHandler->isFinished() &&
-				controlID != buttonEasyID && controlID != buttonMediumID && controlID != buttonHardID)
+				controlID != buttonEasyID && controlID != buttonMediumID && controlID != buttonHardID && controlID != buttonMaverickID)
 			{
 				// this toggle must only be reset if one of these buttons have not been pressed
 				// ...the difficulty selection behavior must have a chance to act upon this toggle
@@ -1926,6 +2079,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					break;
 
 				// set up for the difficulty select into challenge menu
+				setDifficultyMenuMaverickVisible(TRUE);
 				TheTransitionHandler->setGroup("MainMenuFactionTraining");
 				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
 				if(win)
@@ -1962,6 +2116,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
+				setDifficultyMenuMaverickVisible(FALSE);
 				TheCampaignManager->setCampaign( "USA" );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_USA_1_DEMO" );
@@ -1990,6 +2145,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
+				setDifficultyMenuMaverickVisible(FALSE);
 				TheCampaignManager->setCampaign( "GLA" );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_USA_2_DEMO" );
@@ -2018,6 +2174,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
+				setDifficultyMenuMaverickVisible(FALSE);
 				TheCampaignManager->setCampaign( "China" );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_GLA_3_DEMO" );
@@ -2047,6 +2204,8 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				if(dontAllowTransitions)
 					break;
 
+				if (TheChallengeGenerals)
+					TheChallengeGenerals->setMaverickMode(FALSE);
 				prepareCampaignGame(DIFFICULTY_EASY);
 			}
 			else if(controlID == buttonMediumID)
@@ -2054,6 +2213,8 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				if(dontAllowTransitions)
 					break;
 
+				if (TheChallengeGenerals)
+					TheChallengeGenerals->setMaverickMode(FALSE);
 				prepareCampaignGame(DIFFICULTY_NORMAL);
 			}
 			else if(controlID == buttonHardID)
@@ -2061,6 +2222,17 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				if(dontAllowTransitions)
 					break;
 
+				if (TheChallengeGenerals)
+					TheChallengeGenerals->setMaverickMode(FALSE);
+				prepareCampaignGame(DIFFICULTY_HARD);
+			}
+			else if(controlID == buttonMaverickID)
+			{
+				if(dontAllowTransitions)
+					break;
+
+				if (TheChallengeGenerals)
+					TheChallengeGenerals->setMaverickMode(TRUE);
 				prepareCampaignGame(DIFFICULTY_HARD);
 			}
 			else if(controlID == buttonDiffBackID)

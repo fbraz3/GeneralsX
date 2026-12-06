@@ -163,6 +163,8 @@ private:
 	Int m_currentRankPoints;
 	GameDifficulty m_difficulty;
 	Int m_xferChallengeGeneralsPlayerTemplateNum;			///< Need a place to stick this naughty singleton's important bit.
+	// GeneralsX @feature fbraz3 12/05/2026 Persist Maverick mode across General's Challenge save/load
+	Bool m_xferChallengeGeneralsMaverickMode;
 
 };
 //-----------------------------------------------------------------------------

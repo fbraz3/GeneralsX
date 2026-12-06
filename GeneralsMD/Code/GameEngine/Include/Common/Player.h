@@ -455,6 +455,9 @@ public:
 	/// Is this player a cooperative Maverick Army AI player?
 	Bool isMaverickAIPlayer() const;
 
+	// GeneralsX @feature fbraz3 12/05/2026 Enable or disable Maverick AI on this player's AI controller
+	void setMaverickAIPlayer(Bool isMaverick);
+
 	/// Have the ai check for bridges.
 	virtual Bool checkBridges(Object *unit, Waypoint *way);
 
