@@ -9,11 +9,11 @@ This workflow runs Linux, macOS, and Windows builds for Zero Hour and Generals b
 | `release_mode` | choice | `Draft` | Release mode: `Draft`, `New Release`, or `Dry Run` |
 
 > [!NOTE]
-> The release version is **not** prompted manually. It is automatically computed by `scripts/tooling/release/calculate_next_version.sh` using `base-version.txt` and existing git tags (e.g. `1.0` -> `1.0.0`, `1.0.1`, etc.).
+> The release version is **not** prompted manually. It is automatically computed by `scripts/tooling/release/calculate_next_version.sh` using `VERSION` and existing git tags (e.g. `1.0` -> `1.0.0`, `1.0.1`, etc.).
 
 ## Behavior
 
-1. Resolves the next release version from `base-version.txt` and existing repository tags via `scripts/tooling/release/calculate_next_version.sh`.
+1. Resolves the next release version from `VERSION` and existing repository tags via `scripts/tooling/release/calculate_next_version.sh`.
 2. Creates and pushes the git tag before starting builds (skipped on `Dry Run`).
 3. Runs Linux Flatpak builds for Zero Hour and Generals base (`linux64-deploy`).
 4. Runs macOS app bundle builds for Zero Hour and Generals base (`macos-vulkan`).
@@ -45,7 +45,7 @@ Follow the [Installation Guide](https://github.com/fbraz3/GeneralsX/wiki/How-to-
 
 ## Recommended Usage
 
-1. Ensure `base-version.txt` contains the desired `MAJOR.MINOR` target (e.g., `1.0`).
+1. Ensure `VERSION` contains the desired `MAJOR.MINOR` target (e.g., `1.0`).
 2. Trigger the `Release Pipeline` workflow with default mode (`Draft`).
 3. Once the workflow completes, use the `prepare-release-draft` custom prompt to polish the draft's highlights and release announcement.
 4. Review and publish the draft in GitHub Releases.

@@ -37,8 +37,8 @@ mkdir -p "$REPO1"
 git -C "$REPO1" init -q -b main
 git -C "$REPO1" config user.name "Test"
 git -C "$REPO1" config user.email "test@test.local"
-echo "1.0" > "${REPO1}/base-version.txt"
-git -C "$REPO1" add base-version.txt
+echo "1.0" > "${REPO1}/VERSION"
+git -C "$REPO1" add VERSION
 git -C "$REPO1" commit -q -m "initial"
 OUTPUT1="$(cd "$REPO1" && "$CALCULATE_SCRIPT")"
 assert_equals "No prior tags with 1.0" "1.0.0" "$OUTPUT1"
@@ -55,7 +55,7 @@ OUTPUT3="$(cd "$REPO1" && "$CALCULATE_SCRIPT")"
 assert_equals "Numeric sorting with 1.0.10" "1.0.11" "$OUTPUT3"
 
 # Test 4: Base version changed to 1.5 -> 1.5.0
-echo "1.5" > "${REPO1}/base-version.txt"
+echo "1.5" > "${REPO1}/VERSION"
 OUTPUT4="$(cd "$REPO1" && "$CALCULATE_SCRIPT")"
 assert_equals "Base version 1.5 with no 1.5 tags" "1.5.0" "$OUTPUT4"
 
@@ -69,20 +69,20 @@ git -C "$REPO1" tag "GeneralsX-1.5.3"
 OUTPUT6="$(cd "$REPO1" && "$CALCULATE_SCRIPT")"
 assert_equals "Legacy prefix GeneralsX-1.5.3 exists" "1.5.4" "$OUTPUT6"
 
-# Test 7: Whitespace trimming in base-version.txt
-echo -e "  2.0 \n " > "${REPO1}/base-version.txt"
+# Test 7: Whitespace trimming in VERSION
+echo -e "  2.0 \n " > "${REPO1}/VERSION"
 OUTPUT7="$(cd "$REPO1" && "$CALCULATE_SCRIPT")"
 assert_equals "Whitespace handling for 2.0" "2.0.0" "$OUTPUT7"
 
 # Test 8: GITHUB_OUTPUT writing
 GH_OUT_FILE="${TEST_DIR}/github_output.txt"
 touch "$GH_OUT_FILE"
-(cd "$REPO1" && GITHUB_OUTPUT="$GH_OUT_FILE" "$CALCULATE_SCRIPT" "${REPO1}/base-version.txt" >/dev/null)
+(cd "$REPO1" && GITHUB_OUTPUT="$GH_OUT_FILE" "$CALCULATE_SCRIPT" "${REPO1}/VERSION" >/dev/null)
 WRITTEN_CONTENT="$(cat "$GH_OUT_FILE")"
 assert_equals "GITHUB_OUTPUT contains key-value" "version=2.0.0" "$WRITTEN_CONTENT"
 
 # Test 9: Invalid version format error handling
-echo "invalid_version" > "${REPO1}/base-version.txt"
+echo "invalid_version" > "${REPO1}/VERSION"
 if (cd "$REPO1" && "$CALCULATE_SCRIPT" >/dev/null 2>&1); then
   echo "  [FAIL] Invalid format should fail" >&2
   fail_count=$((fail_count + 1))
@@ -91,8 +91,8 @@ else
   pass_count=$((pass_count + 1))
 fi
 
-# Test 10: 3-part version in base-version.txt should fail (only MAJOR.MINOR allowed)
-echo "1.0.0" > "${REPO1}/base-version.txt"
+# Test 10: 3-part version in VERSION should fail (only MAJOR.MINOR allowed)
+echo "1.0.0" > "${REPO1}/VERSION"
 if (cd "$REPO1" && "$CALCULATE_SCRIPT" >/dev/null 2>&1); then
   echo "  [FAIL] 3-part base version '1.0.0' should fail" >&2
   fail_count=$((fail_count + 1))
