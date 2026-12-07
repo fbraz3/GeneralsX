@@ -39,8 +39,8 @@
 /*---------------------------------------------------------------------------*/
 
 #include "Lib/BaseType.h"
-#include "OpenALAudioDevice/OpenALAudioManager.h"
-#include "OpenALAudioDevice/OpenALAudioStream.h"
+#include "OpenALAudioManager.h"
+#include "OpenALAudioStream.h"
 #include "OpenALAudioCache.h"
 
 #include "Common/AudioAffect.h"
@@ -69,10 +69,36 @@
 #include "Common/file.h"
 
 #include <AL/alext.h>
+#include <cstdlib>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
+}
+
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace OpenAL
+{
+
+void preInitOpenALDriver()
+{
+	// GeneralsX @bugfix 09/03/2026 Exclude PipeWire & disable CPU extensions on Linux to prevent openal-soft alcOpenDevice() crash.
+	// GeneralsX @bugfix Copilot 24/03/2026 PipeWire/OpenAL workaround is Linux-only; keep macOS CoreAudio backend selection untouched.
+#if defined(__linux__)
+	if (!getenv("ALSOFT_DISABLE_CPU_EXTS")) {
+		setenv("ALSOFT_DISABLE_CPU_EXTS", "all", 1);
+		fprintf(stderr, "INFO: OpenAL: ALSOFT_DISABLE_CPU_EXTS=all (movaps alignment crash workaround)\n");
+	}
+	if (!getenv("ALSOFT_DRIVERS")) {
+		setenv("ALSOFT_DRIVERS", "pulse,alsa,oss,jack,null,wave", 1);
+		fprintf(stderr, "INFO: OpenAL: ALSOFT_DRIVERS=pulse,alsa,oss,jack,null,wave (pipewire excluded)\n");
+	}
+#else
+	fprintf(stderr, "INFO: OpenAL: keeping default driver selection on non-Linux platform\n");
+#endif
 }
 
 #ifdef _INTERNAL
@@ -3080,6 +3106,12 @@ void OpenALAudioManager::releaseHandleForBink(void)
 }
 
 //-------------------------------------------------------------------------------------------------
+GeneralsX::Audio::IAudioStream *OpenALAudioManager::getVideoAudioStream()
+{
+	return static_cast<OpenALAudioStream *>(getHandleForBink());
+}
+
+//-------------------------------------------------------------------------------------------------
 void OpenALAudioManager::friend_forcePlayAudioEventRTS(const AudioEventRTS* eventToPlay)
 {
 	// GeneralsX @bugfix meerzulee 19/07/2026 FP env guard for audio entry point (see #215)
@@ -3205,3 +3237,7 @@ UnsignedInt OpenALAudioManager::getNumAvailable3DSamples() const
 	UnsignedInt playing = (UnsignedInt)m_playing3DSounds.size();
 	return (m_num3DSamples > playing) ? (m_num3DSamples - playing) : 0;
 }
+
+} // namespace OpenAL
+} // namespace Audio
+} // namespace GeneralsX

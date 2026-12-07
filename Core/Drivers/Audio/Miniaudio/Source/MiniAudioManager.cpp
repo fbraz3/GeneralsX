@@ -36,8 +36,8 @@
 
 #include "Lib/BaseType.h"
 #define MINIAUDIO_IMPLEMENTATION
-#include "MiniAudioDevice/MiniAudioManager.h"
-#include "MiniAudioDevice/MiniAudioStream.h"
+#include "MiniAudioManager.h"
+#include "MiniAudioStream.h"
 
 #ifdef _WIN32
 // GeneralsX @build Captain97r 02/12/2026 Include the multimedia timer declaration for queued audio requests.
@@ -72,7 +72,7 @@
 #ifdef RTS_HAS_FFMPEG
 #include "VideoDevice/FFmpeg/FFmpegFile.h"
 #ifndef __EMSCRIPTEN__
-#include "MiniAudioDevice/MiniAudioMusicStream.h"
+#include "MiniAudioMusicStream.h"
 #endif
 
 extern "C" {
@@ -83,6 +83,13 @@ extern "C" {
 #if defined(__EMSCRIPTEN__)
 extern "C" int GeneralsXFileResident(const char *name);
 #endif
+
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace Miniaudio
+{
 
 // A sound whose bytes are still crossing the network must be skipped, not decoded: the archive
 // read would hand the decoder zero-filled buffers and that silent decode gets cached forever.
@@ -1147,6 +1154,12 @@ void MiniAudioManager::releaseHandleForBink(void)
 }
 
 //-------------------------------------------------------------------------------------------------
+GeneralsX::Audio::IAudioStream *MiniAudioManager::getVideoAudioStream()
+{
+	return static_cast<MiniAudioStream *>(getHandleForBink());
+}
+
+//-------------------------------------------------------------------------------------------------
 UnsignedInt MiniAudioManager::getNum2DSamples(void) const { return 0; }
 UnsignedInt MiniAudioManager::getNum3DSamples(void) const { return 0; }
 UnsignedInt MiniAudioManager::getNumStreams(void) const { return 0; }
@@ -1803,3 +1816,7 @@ UnsignedInt MiniAudioManager::getNumAvailable3DSamples() const
 	}
 	return (max3D > playing) ? (max3D - playing) : 0;
 }
+
+} // namespace Miniaudio
+} // namespace Audio
+} // namespace GeneralsX

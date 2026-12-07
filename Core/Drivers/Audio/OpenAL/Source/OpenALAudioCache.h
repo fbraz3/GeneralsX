@@ -25,11 +25,18 @@
 // #error "SAGE_USE_FFMPEG must be defined to use the OpenALAudioCache."
 // #endif
 
-#include "OpenALAudioDevice/OpenALAudioManager.h"
+#include "OpenALAudioManager.h"
 #include "VideoDevice/FFmpeg/FFmpegFile.h"
 
 #include <mutex>
 #include <unordered_map>
+
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace OpenAL
+{
 
 struct PlayingAudio
 {
@@ -128,3 +135,7 @@ protected:
 	UnsignedInt m_currentlyUsedSize;
 	UnsignedInt m_maxSize;
 };
+
+} // namespace OpenAL
+} // namespace Audio
+} // namespace GeneralsX

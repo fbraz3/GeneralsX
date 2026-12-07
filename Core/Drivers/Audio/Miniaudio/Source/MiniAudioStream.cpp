@@ -20,25 +20,32 @@
 // MiniAudioStream - Streaming audio for video playback via miniaudio
 // Author: GeneralsX Contributors, June 2026
 
-#include "MiniAudioDevice/MiniAudioStream.h"
+#include "MiniAudioStream.h"
 #include "Lib/BaseType.h"
 // GeneralsX @bugfix meerzulee 19/07/2026 ScopedFPUGuard for FP env guards on audio entry points (see #215)
 #include "GameLogic/FPUControl.h"
 #include <cstring>
 
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace Miniaudio
+{
+
 static ma_result MiniAudioStream_read(ma_data_source* pDataSource, void* pFramesOut, ma_uint64 frameCount, ma_uint64* pFramesRead)
 {
-    return ((MiniAudioStream*)pDataSource)->readPCM(pFramesOut, frameCount, pFramesRead);
+    return reinterpret_cast<MiniAudioStream::DataSourceWrapper*>(pDataSource)->owner->readPCM(pFramesOut, frameCount, pFramesRead);
 }
 
 static ma_result MiniAudioStream_seek(ma_data_source* pDataSource, ma_uint64 frameIndex)
 {
-    return ((MiniAudioStream*)pDataSource)->seekPCM(frameIndex);
+    return reinterpret_cast<MiniAudioStream::DataSourceWrapper*>(pDataSource)->owner->seekPCM(frameIndex);
 }
 
 static ma_result MiniAudioStream_get_data_format(ma_data_source* pDataSource, ma_format* pFormat, ma_uint32* pChannels, ma_uint32* pSampleRate, ma_channel* pChannelMap, size_t channelMapCap)
 {
-    return ((MiniAudioStream*)pDataSource)->getDataFormat(pFormat, pChannels, pSampleRate, pChannelMap, channelMapCap);
+    return reinterpret_cast<MiniAudioStream::DataSourceWrapper*>(pDataSource)->owner->getDataFormat(pFormat, pChannels, pSampleRate, pChannelMap, channelMapCap);
 }
 
 static ma_data_source_vtable g_MiniAudioStream_vtable = {
@@ -60,18 +67,34 @@ MiniAudioStream::MiniAudioStream() :
     m_soundCreated(false),
     m_readCursor(0)
 {
+    m_dataSource.owner = this;
     ma_data_source_config baseConfig = ma_data_source_config_init();
     baseConfig.vtable = &g_MiniAudioStream_vtable;
-    ma_data_source_init(&baseConfig, &base);
+    ma_data_source_init(&baseConfig, &m_dataSource.base);
 }
 
 MiniAudioStream::~MiniAudioStream()
 {
     reset();
-    ma_data_source_uninit(&base);
+    ma_data_source_uninit(&m_dataSource.base);
 }
 
-bool MiniAudioStream::bufferData(uint8_t *data, size_t data_size, ma_format format, int samplerate, int channels)
+bool MiniAudioStream::bufferData(const uint8_t *data, size_t dataSize, GeneralsX::Audio::AudioSampleFormat format, int sampleRate, int channels)
+{
+    ma_format maFmt = ma_format_unknown;
+    switch (format) {
+        case GeneralsX::Audio::AudioSampleFormat::U8:  maFmt = ma_format_u8;  break;
+        case GeneralsX::Audio::AudioSampleFormat::S16: maFmt = ma_format_s16; break;
+        case GeneralsX::Audio::AudioSampleFormat::F32: maFmt = ma_format_f32; break;
+        default: break;
+    }
+    if (maFmt == ma_format_unknown) {
+        return false;
+    }
+    return bufferData(data, dataSize, maFmt, sampleRate, channels);
+}
+
+bool MiniAudioStream::bufferData(const uint8_t *data, size_t data_size, ma_format format, int samplerate, int channels)
 {
     // GeneralsX @bugfix meerzulee 19/07/2026 FP env guard for audio entry point (see #215)
     ScopedFPUGuard fpuGuard;
@@ -156,7 +179,7 @@ void MiniAudioStream::createSound()
     }
 
     m_sound = (ma_sound *)malloc(sizeof(ma_sound));
-    ma_result result = ma_sound_init_from_data_source(m_engine, &base,
+    ma_result result = ma_sound_init_from_data_source(m_engine, &m_dataSource.base,
         MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_PITCH,
         NULL, m_sound);
 
@@ -268,4 +291,8 @@ ma_result MiniAudioStream::getDataFormat(ma_format* pFormat, ma_uint32* pChannel
     }
     return MA_SUCCESS;
 }
+
+} // namespace Miniaudio
+} // namespace Audio
+} // namespace GeneralsX
 

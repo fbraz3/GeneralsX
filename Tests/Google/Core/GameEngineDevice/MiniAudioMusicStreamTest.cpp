@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "../GameEngine/Common/FileSystemTestFixture.h"
-#include "MiniAudioDevice/MiniAudioMusicStream.h"
+#include "MiniAudioMusicStream.h"
 
 #include <chrono>
 #include <thread>
 
 using MiniAudioMusicStreamTest = FileSystemTestFixture;
+using GeneralsX::Audio::Miniaudio::MiniAudioMusicStream;
 
 // Both fixtures have the eight unsigned PCM samples 129 through 136 on their first track.
 static void expectFourPasses(File *file)

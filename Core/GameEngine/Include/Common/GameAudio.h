@@ -66,6 +66,14 @@ struct AudioRequest;
 struct AudioSettings;
 struct MiscAudio;
 
+namespace GeneralsX
+{
+namespace Audio
+{
+class IAudioStream;
+}
+}
+
 typedef std::hash_map<AsciiString, AudioEventInfo*, rts::hash<AsciiString>, rts::equal_to<AsciiString>/**/> AudioEventInfoHash;
 typedef AudioEventInfoHash::iterator AudioEventInfoHashIt;
 typedef UnsignedInt AudioHandle;
@@ -246,6 +254,8 @@ class AudioManager : public SubsystemInterface
 
  		virtual void *getHandleForBink() = 0;
  		virtual void releaseHandleForBink() = 0;
+		// GeneralsX @refactor Mr. Meeseeks 12/06/2026 Expose typed IAudioStream for video players without concrete backend casts
+		virtual GeneralsX::Audio::IAudioStream *getVideoAudioStream() { return nullptr; }
 
 		// this function will play an audio event rts by loading it into memory. It should not be used
 		// by anything except for the load screens.

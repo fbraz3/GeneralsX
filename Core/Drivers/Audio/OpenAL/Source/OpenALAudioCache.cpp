@@ -12,6 +12,13 @@ extern "C" {
 #include <cstring>
 #include <limits>
 
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace OpenAL
+{
+
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -308,3 +315,7 @@ Bool OpenALAudioFileCache::freeEnoughSpaceForSample(const OpenAudioFile& sampleT
 
 	return TRUE;
 }
+
+} // namespace OpenAL
+} // namespace Audio
+} // namespace GeneralsX

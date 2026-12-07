@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "Lib/BaseType.h"
-#include "MiniAudioDevice/MiniAudioMusicStream.h"
+#include "MiniAudioMusicStream.h"
 #include "Common/file.h"
 
 #include <chrono>
@@ -8,6 +8,13 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
+
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace Miniaudio
+{
 
 static ma_format musicSampleFormat(AVSampleFormat format)
 {
@@ -123,3 +130,7 @@ void MiniAudioMusicStream::writeFrame(AVFrame *frame)
 		offset += count;
 	}
 }
+
+} // namespace Miniaudio
+} // namespace Audio
+} // namespace GeneralsX

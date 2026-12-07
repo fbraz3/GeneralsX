@@ -1337,4 +1337,19 @@ void OptionPreferences::setAirUnitGroundIndicator(Bool val)
 	(*this)["AirUnitGroundIndicator"] = val ? "yes" : "no";
 }
 
+// GeneralsX @feature Mr. Meeseeks 12/06/2026 Audio driver selection preference
+AsciiString OptionPreferences::getAudioDriver() const
+{
+	OptionPreferences::const_iterator it = find("AudioDriver");
+	if (it == end() || it->second.isEmpty())
+		return AsciiString("auto");
+
+	return it->second;
+}
+
+void OptionPreferences::setAudioDriver(const AsciiString &driver)
+{
+	(*this)["AudioDriver"] = driver.isEmpty() ? AsciiString("auto") : driver;
+}
+
 
