@@ -1280,8 +1280,8 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
 
 						sys->attachToObject(target);
 						sys->setPosition( &offs );
-						// GeneralsX @feature Codex 26/11/2026 Pass the effect duration to the 30 Hz particle system.
-						sys->setSystemLifetime(baseFramesFromLogicDuration(data->m_effectDuration) * durationInterleaveFactor);
+						// GeneralsX @bugfix Codex 23/11/2026 Match the disable effect to the particle clock.
+						sys->setSystemLifetime(data->m_effectDuration.atRate(BaseFps) * durationInterleaveFactor);
 
 					}
 				}

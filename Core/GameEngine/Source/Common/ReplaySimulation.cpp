@@ -99,7 +99,7 @@ int ReplaySimulation::simulateReplaysInThisProcess(const std::vector<AsciiString
 		DWORD startTimeMillis = GetTickCount();
 		if (TheRecorder->simulateReplay(filename))
 		{
-			UnsignedInt totalTimeSec = TheRecorder->getPlaybackFrameCount() / LOGICFRAMES_PER_SECOND;
+			UnsignedInt totalTimeSec = TheRecorder->getPlaybackFrameCount() / TheRecorder->getPlaybackSimulationRate();
 			while (TheRecorder->isPlaybackInProgress())
 			{
 				TheGameClient->updateHeadless();
@@ -298,12 +298,13 @@ std::vector<AsciiString> ReplaySimulation::resolveFilenameWildcards(const std::v
 
 			FilenameList files;
 			TheLocalFileSystem->getFileListInDirectory(dir2.str(), dir1.str(), wildcard, files, FALSE);
-			for (FilenameList::iterator it = files.begin(); it != files.end(); ++it)
+			// GeneralsX @feature Captain97r 05/12/2026 Resolve bare replay patterns in both recording directories.
+			if (dir2.isEmpty() && !dir1.isEmpty())
 			{
-				AsciiString file;
-				file.set(it->str() + dir1.getLength());
-				filenamesResolved.push_back(file);
+				const AsciiString other = TheRecorder->getReplayDir(DefaultSimulationRate == BaseFps ? 60 : BaseFps);
+				TheLocalFileSystem->getFileListInDirectory(dir2.str(), other.str(), wildcard, files, FALSE);
 			}
+			filenamesResolved.insert(filenamesResolved.end(), files.begin(), files.end());
 		}
 		else
 			filenamesResolved.push_back(*filename);

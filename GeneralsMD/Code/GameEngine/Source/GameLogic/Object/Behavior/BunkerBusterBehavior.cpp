@@ -55,7 +55,7 @@ BunkerBusterBehaviorModuleData::BunkerBusterBehaviorModuleData()
 	m_upgradeRequired = nullptr;
 	m_detonationFX = nullptr;
   m_crashThroughBunkerFX = nullptr;
-  m_crashThroughBunkerFXFrequency = 4;
+  m_crashThroughBunkerFXFrequency.setFixedValue(4);
 
   m_seismicEffectRadius = 140.0f;
   m_seismicEffectMagnitude = 6.0f;

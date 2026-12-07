@@ -73,7 +73,7 @@ OpenContainModuleData::OpenContainModuleData()
 	m_numberOfExitPaths = 1;
 	m_damagePercentageToUnits = 0;
 	m_isBurnedDeathToUnits = TRUE;
-	m_doorOpenTime = 1;
+	m_doorOpenTime.setFixedValue(1);
 	m_allowInsideKindOf.clear(); m_allowInsideKindOf.flip();		// everything is allowed
 	m_forbidInsideKindOf.clear();	// nothing is forbidden
 	m_weaponBonusPassedToPassengers = FALSE;

@@ -89,7 +89,7 @@ HelicopterSlowDeathBehaviorModuleData::HelicopterSlowDeathBehaviorModuleData()
 	m_fxFinalBlowUp = nullptr;
 	m_oclFinalBlowUp = nullptr;
 	m_delayFromGroundToFinalDeath = 0;
-	m_maxBraking = 99999.0f;
+	m_maxBraking.setFixedValue(99999.0f);
 
 }
 

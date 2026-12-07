@@ -127,9 +127,9 @@ enum { MAX_SPIN_COUNT = 20 };
 #define NONE_STRING "<none>"
 
 // GeneralsX @feature Codex 22/11/2026 Keep WorldBuilder durations and the win/lose window in authored time.
-static const Int FRAMES_TO_SHOW_WIN_LOSE_MESSAGE = logicFramesFromBaseFrames(120);
+static Int framesToShowWinLoseMessage() { return logicFramesFromBaseFrames(120); }
 
-static const Int FRAMES_TO_FADE_IN_AT_START = logicFramesFromBaseFrames(33);
+static Int framesToFadeInAtStart() { return logicFramesFromBaseFrames(33); }
 
 
 //------------------------------------------------------------------------------ Performance Timers
@@ -5275,9 +5275,7 @@ void ScriptEngine::reset()
 		TheScriptConditions->reset();
 	}
 	m_numCounters = 1;
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	m_countdownHalfTick = FALSE;
-#endif
 	m_numAttackInfo = 1;
 	m_numFlags = 1;
 	m_endGameTimer = -1;
@@ -5434,10 +5432,10 @@ void ScriptEngine::reset()
 //-------------------------------------------------------------------------------------------------
 void ScriptEngine::newMap()
 {
+	// The previous world was reset before this map selected its simulation rate.
+	m_breezeInfo.m_breezePeriod = LOGICFRAMES_PER_SECOND * 5;
 	m_numCounters = 1;
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	m_countdownHalfTick = FALSE;
-#endif
 	Int i;
 	for (i=0; i<MAX_COUNTERS; i++) {
 		m_counters[i].value = 0;
@@ -5496,7 +5494,7 @@ void ScriptEngine::newMap()
 	m_maxFade = 0.0f;
 	m_fadeFramesIncrease = 0;
 	m_fadeFramesHold = 0;
-	m_fadeFramesDecrease = FRAMES_TO_FADE_IN_AT_START;
+	m_fadeFramesDecrease = framesToFadeInAtStart();
 	m_curFadeValue = 0.0f;
 
 }
@@ -5562,11 +5560,12 @@ void ScriptEngine::update()
 	}
 
 	// GeneralsX @feature Codex 22/11/2026 WorldBuilder scripts run on the authored clock, including while world time is frozen.
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	m_countdownHalfTick = !m_countdownHalfTick;
-	if (!m_countdownHalfTick)
-		return;
-#endif
+	if (getSimulationRate() == 60)
+	{
+		m_countdownHalfTick = !m_countdownHalfTick;
+		if (!m_countdownHalfTick)
+			return;
+	}
 	if (TheScriptActions) {
 		TheScriptActions->update();
 	}
@@ -5613,10 +5612,11 @@ void ScriptEngine::update()
 
 	// update all sequential stuff.
 	evaluateAndProgressAllSequentialScripts();
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	// GeneralsX @feature Codex 22/11/2026 Consume bridge events after the scripts have observed both native ticks.
-	TheTerrainLogic->clearBridgeScriptEvents();
-#endif
+	if (getSimulationRate() == 60)
+	{
+		// GeneralsX @feature Codex 22/11/2026 Consume bridge events after the scripts have observed both native ticks.
+		TheTerrainLogic->clearBridgeScriptEvents();
+	}
 
 	// Script debugger stuff
 	st_CurrentFrame++;
@@ -5725,7 +5725,7 @@ void ScriptEngine::startQuickEndGameTimer()
 //-------------------------------------------------------------------------------------------------
 void ScriptEngine::startEndGameTimer()
 {
-	m_endGameTimer = FRAMES_TO_SHOW_WIN_LOSE_MESSAGE;
+	m_endGameTimer = framesToShowWinLoseMessage();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5733,7 +5733,7 @@ void ScriptEngine::startEndGameTimer()
 //-------------------------------------------------------------------------------------------------
 void ScriptEngine::startCloseWindowTimer()
 {
-	m_closeWindowTimer = FRAMES_TO_SHOW_WIN_LOSE_MESSAGE;
+	m_closeWindowTimer = framesToShowWinLoseMessage();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -8891,12 +8891,10 @@ void ScriptEngine::xfer( Xfer *xfer )
 	Int i;
 
 	// version
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	const XferVersion currentVersion = 7;
-#elif RETAIL_COMPATIBLE_XFER_SAVE
-	const XferVersion currentVersion = 5;
+#if RETAIL_COMPATIBLE_XFER_SAVE
+	const XferVersion currentVersion = getSimulationRate() == 60 ? 7 : 5;
 #else
-	const XferVersion currentVersion = 6;
+	const XferVersion currentVersion = getSimulationRate() == 60 ? 7 : 6;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -9368,12 +9366,10 @@ void ScriptEngine::xfer( Xfer *xfer )
 		}
 	}
 
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	if (version >= 7)
 		xfer->xferBool(&m_countdownHalfTick);
 	else
 		m_countdownHalfTick = FALSE;
-#endif
 
 	if( xfer->getXferMode() == XFER_LOAD ) {
 		// We are doing a load.  If there is no fade active, do a black fade in to start.
@@ -9384,7 +9380,7 @@ void ScriptEngine::xfer( Xfer *xfer )
 			m_maxFade = 0.0f;
 			m_fadeFramesIncrease = 0;
 			m_fadeFramesHold = 0;
-			m_fadeFramesDecrease = FRAMES_TO_FADE_IN_AT_START;
+			m_fadeFramesDecrease = framesToFadeInAtStart();
 			m_curFadeValue = 0.0f;
 		}
 	}

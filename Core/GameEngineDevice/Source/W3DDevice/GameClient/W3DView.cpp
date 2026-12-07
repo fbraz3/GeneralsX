@@ -1408,10 +1408,11 @@ Bool W3DView::updateCameraMovements()
 	{
 		// GeneralsX @bugfix Codex 26/11/2026 Apply every elapsed camera step, including the last eased pose before a hold.
 		Int steps = 1;
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-		steps = takeScriptedCameraFrames(TheFramePacer->getActualLogicTimeScaleOverFpsRatio(FramePacer::IgnoreFrozenTime),
-			m_scriptedCameraFrameRemainder);
-#endif
+		if (getSimulationRate() == 60)
+		{
+			steps = takeScriptedCameraFrames(TheFramePacer->getActualLogicTimeScaleOverFpsRatio(FramePacer::IgnoreFrozenTime),
+				m_scriptedCameraFrameRemainder);
+		}
 		for (Int i = 0; i < steps; ++i)
 		{
 			if (hasScriptedState(Scripted_Zoom))
@@ -1456,10 +1457,11 @@ void W3DView::updateView()
 // linear interpolation during the render update.
 void W3DView::stepView()
 {
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	if (!isCameraShakeFrame(TheGameClient->getFrame()))
-		return;
-#endif
+	if (getSimulationRate() == 60)
+	{
+		if (!isCameraShakeFrame(TheGameClient->getFrame()))
+			return;
+	}
 	//
 	// Process camera shake
 	//
@@ -3650,10 +3652,11 @@ Bool W3DView::hasScriptedState(ScriptedState state) const
 // ------------------------------------------------------------------------------------------------
 void W3DView::addScriptedState(ScriptedState state)
 {
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	if (!hasScriptedState(Scripted_Zoom | Scripted_Pitch | Scripted_Rotate))
-		m_scriptedCameraFrameRemainder = 0.0;
-#endif
+	if (getSimulationRate() == 60)
+	{
+		if (!hasScriptedState(Scripted_Zoom | Scripted_Pitch | Scripted_Rotate))
+			m_scriptedCameraFrameRemainder = 0.0;
+	}
 	m_scriptedState |= state;
 	setUserControlled(false);
 }

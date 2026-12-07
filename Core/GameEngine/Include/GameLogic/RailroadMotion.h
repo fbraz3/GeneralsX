@@ -6,7 +6,7 @@
 // GeneralsX @bugfix Captain97r 26/11/2026 Update train controls in authored frames and travel in native frames.
 namespace RailroadMotion
 {
-	constexpr bool isControlFrame(UnsignedInt frame)
+	inline bool isControlFrame(UnsignedInt frame)
 	{
 		return frame % logicFramesFromBaseFrames(1) == 0;
 	}
