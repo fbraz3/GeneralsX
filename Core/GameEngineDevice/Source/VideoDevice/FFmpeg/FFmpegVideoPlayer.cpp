@@ -46,14 +46,8 @@ extern "C" {
 	#include <libswscale/swscale.h>
 }
 
-// GeneralsX @build Mr. Meeseeks 17/06/2026 Prioritize MiniAudio backend over OpenAL to prevent redefinition conflicts
-#ifdef SAGE_USE_MINIAUDIO
-#include "MiniAudioDevice/MiniAudioManager.h"
-#include "MiniAudioDevice/MiniAudioStream.h"
-#elif defined(SAGE_USE_OPENAL)
-#include "OpenALAudioDevice/OpenALAudioManager.h"
-#include "OpenALAudioDevice/OpenALAudioStream.h"
-#endif
+// GeneralsX @refactor Mr. Meeseeks 12/06/2026 Use backend-agnostic IAudioStream interface instead of driver-specific #ifdefs
+#include "AudioDriver/IAudioStream.h"
 
 #include <chrono>
 
@@ -315,30 +309,19 @@ FFmpegVideoStream::FFmpegVideoStream(FFmpegFile* file)
 	m_ffmpegFile->setFrameCallback(onFrame);
 	m_ffmpegFile->setUserData(this);
 
-	// GeneralsX @build Mr. Meeseeks 17/06/2026 Prioritize MiniAudio backend over OpenAL to prevent redefinition conflicts
-#ifdef SAGE_USE_MINIAUDIO
-	MiniAudioStream* audioStream = (MiniAudioStream*)TheAudio->getHandleForBink();
-	audioStream->reset();
-#elif defined(SAGE_USE_OPENAL)
-	// Release the audio handle if it's already in use
-	OpenALAudioStream* audioStream = (OpenALAudioStream*)TheAudio->getHandleForBink();
-	audioStream->reset();
-#endif
+	GeneralsX::Audio::IAudioStream *audioStream = TheAudio ? TheAudio->getVideoAudioStream() : nullptr;
+	if (audioStream) {
+		audioStream->reset();
+	}
 
 	// Decode until we have our first video frame
 	while (m_good && m_gotFrame == false)
 		m_good = m_ffmpegFile->decodePacket();
 
-#ifdef SAGE_USE_MINIAUDIO
-	audioStream->setVolume(1.0f);
-	audioStream->play();
-#elif defined(SAGE_USE_OPENAL)
-	// Start audio playback
-	// GeneralsX @bugfix fbraz3 23/04/2026 Ensure video stream starts with audible gain even after prior source reuse.
-	// Issue: https://github.com/fbraz3/GeneralsX/issues/38
-	audioStream->setVolume(1.0f);
-	audioStream->play();
-#endif
+	if (audioStream) {
+		audioStream->setVolume(1.0f);
+		audioStream->play();
+	}
 
 	m_startTime = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
@@ -349,24 +332,15 @@ FFmpegVideoStream::FFmpegVideoStream(FFmpegFile* file)
 
 FFmpegVideoStream::~FFmpegVideoStream()
 {
-	// GeneralsX @bugfix fbraz3 20/04/2026 Stop and clear queued OpenAL buffers so video audio
+	// GeneralsX @bugfix fbraz3 20/04/2026 Stop and clear queued audio buffers so video audio
 	// does not bleed into gameplay after the loading screen closes the stream.
 	// Issue: https://github.com/fbraz3/GeneralsX/issues/38
-#ifdef SAGE_USE_MINIAUDIO
-	if (TheAudio)
-	{
-		MiniAudioStream* audioStream = (MiniAudioStream*)TheAudio->getHandleForBink();
-		if (audioStream)
+	if (TheAudio) {
+		GeneralsX::Audio::IAudioStream *audioStream = TheAudio->getVideoAudioStream();
+		if (audioStream) {
 			audioStream->reset();
+		}
 	}
-#elif defined(SAGE_USE_OPENAL)
-	if (TheAudio)
-	{
-		OpenALAudioStream* audioStream = (OpenALAudioStream*)TheAudio->getHandleForBink();
-		if (audioStream)
-			audioStream->reset();
-	}
-#endif
 	av_freep(&m_audioBuffer);
 	av_frame_free(&m_frame);
 	sws_freeContext(m_swsContext);
@@ -381,13 +355,11 @@ void FFmpegVideoStream::onFrame(AVFrame *frame, int stream_idx, int stream_type,
 		videoStream->m_frame = av_frame_clone(frame);
 		videoStream->m_gotFrame = true;
 	}
-#if defined(SAGE_USE_OPENAL) || defined(SAGE_USE_MINIAUDIO)
 	else if (stream_type == AVMEDIA_TYPE_AUDIO) {
-#ifdef SAGE_USE_MINIAUDIO
-		MiniAudioStream* audioStream = (MiniAudioStream*)TheAudio->getHandleForBink();
-#elif defined(SAGE_USE_OPENAL)
-		OpenALAudioStream* audioStream = (OpenALAudioStream*)TheAudio->getHandleForBink();
-#endif
+		GeneralsX::Audio::IAudioStream *audioStream = TheAudio ? TheAudio->getVideoAudioStream() : nullptr;
+		if (!audioStream) {
+			return;
+		}
 		AVSampleFormat sampleFmt = static_cast<AVSampleFormat>(frame->format);
 		const int bytesPerSample = av_get_bytes_per_sample(sampleFmt);
 		const int frameSize = av_samples_get_buffer_size(nullptr, frame->ch_layout.nb_channels, frame->nb_samples, sampleFmt, 1);
@@ -458,20 +430,16 @@ void FFmpegVideoStream::onFrame(AVFrame *frame, int stream_idx, int stream_type,
 			frameData = videoStream->m_audioBuffer;
 		}
 
-#ifdef SAGE_USE_MINIAUDIO
-		ma_format format = ma_format_unknown;
-		if (outputBitsPerSample == 8) format = ma_format_u8;
-		else if (outputBitsPerSample == 16) format = ma_format_s16;
-		else if (outputBitsPerSample == 32) format = ma_format_f32;
-		audioStream->bufferData(frameData, outputFrameSize, format, frame->sample_rate, frame->ch_layout.nb_channels);
-		audioStream->update();
-#elif defined(SAGE_USE_OPENAL)
-		ALenum format = OpenALAudioManager::getALFormat(frame->ch_layout.nb_channels, outputBitsPerSample);
-		audioStream->bufferData(frameData, outputFrameSize, format, frame->sample_rate);
-		audioStream->update();
-#endif
+		GeneralsX::Audio::AudioSampleFormat sampleFormat = GeneralsX::Audio::AudioSampleFormat::Unknown;
+		if (outputBitsPerSample == 8) sampleFormat = GeneralsX::Audio::AudioSampleFormat::U8;
+		else if (outputBitsPerSample == 16) sampleFormat = GeneralsX::Audio::AudioSampleFormat::S16;
+		else if (outputBitsPerSample == 32) sampleFormat = GeneralsX::Audio::AudioSampleFormat::F32;
+
+		if (sampleFormat != GeneralsX::Audio::AudioSampleFormat::Unknown) {
+			audioStream->bufferData(frameData, outputFrameSize, sampleFormat, frame->sample_rate, frame->ch_layout.nb_channels);
+			audioStream->update();
+		}
 	}
-#endif
 }
 
 
@@ -481,22 +449,13 @@ void FFmpegVideoStream::onFrame(AVFrame *frame, int stream_idx, int stream_type,
 
 void FFmpegVideoStream::update()
 {
-#ifdef SAGE_USE_MINIAUDIO
-	MiniAudioStream* audioStream = (MiniAudioStream*)TheAudio->getHandleForBink();
-	if (!audioStream->isPlaying()) {
-		audioStream->play();
+	GeneralsX::Audio::IAudioStream *audioStream = TheAudio ? TheAudio->getVideoAudioStream() : nullptr;
+	if (audioStream) {
+		if (!audioStream->isPlaying()) {
+			audioStream->play();
+		}
+		audioStream->update();
 	}
-	audioStream->update();
-#elif defined(SAGE_USE_OPENAL)
-	// Resume audio playback only if not already playing.
-	// Calling alSourcePlay() on an AL_PLAYING source restarts it from the
-	// first unprocessed buffer (OpenAL 1.1 spec §4.3.9), which causes
-	// effective silence when invoked every game frame.
-	OpenALAudioStream* audioStream = (OpenALAudioStream*)TheAudio->getHandleForBink();
-	if (!audioStream->isPlaying()) {
-		audioStream->play();
-	}
-#endif
 	//BinkWait( m_handle );
 }
 

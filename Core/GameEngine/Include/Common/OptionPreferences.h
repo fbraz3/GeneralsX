@@ -190,4 +190,8 @@ public:
 	void setPostProcessHDR(Bool val);
 	void setPostProcessFXAA(Bool val);
 	void setAirUnitGroundIndicator(Bool val);
+
+	// GeneralsX @feature Mr. Meeseeks 12/06/2026 Audio driver selection preference
+	AsciiString getAudioDriver() const;
+	void setAudioDriver(const AsciiString &driver);
 };

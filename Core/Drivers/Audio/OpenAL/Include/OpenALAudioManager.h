@@ -29,6 +29,19 @@
 class AudioEventRTS;
 class DynamicAudioEventRTS;
 
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace OpenAL
+{
+
+/**
+ * Apply OpenAL driver pre-initialization workarounds before audio/video subsystems load
+ * (e.g., Linux PipeWire / ALSOFT CPU extension exclusions).
+ */
+void preInitOpenALDriver();
+
 enum
 {
 	MAXPROVIDERS = 64
@@ -65,7 +78,6 @@ class OpenALAudioStream;
 class OpenALAudioManager : public AudioManager
 {
 friend class OpenALAudioStream;
-friend class FFmpegVideoStream;
 friend class OpenALAudioFileCache;
 
 public:
@@ -117,6 +129,7 @@ public:
 
 	virtual void *getHandleForBink(void);
 	virtual void releaseHandleForBink(void);
+	virtual GeneralsX::Audio::IAudioStream *getVideoAudioStream() override;
 
 	virtual void friend_forcePlayAudioEventRTS(const AudioEventRTS *eventToPlay);
 
@@ -246,3 +259,7 @@ protected:
 	ALCcontext *m_alcContext = nullptr;
 	OpenALAudioStream* m_binkAudio = nullptr;
 };
+
+} // namespace OpenAL
+} // namespace Audio
+} // namespace GeneralsX
