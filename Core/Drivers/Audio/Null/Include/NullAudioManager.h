@@ -10,8 +10,10 @@
 
 #pragma once
 
+#include "AudioDriver/AudioDriver.h"
 #include "Common/AsciiString.h"
 #include "Common/GameAudio.h"
+#include "Common/GameMemory.h"
 
 namespace GeneralsX
 {
@@ -81,6 +83,26 @@ public:
 protected:
 	void setDeviceListenerPosition() override {}
 };
+
+inline const AudioDriverDescriptor &getDriverDescriptor()
+{
+	constexpr AudioPlatform kSupportedPlatforms = AudioPlatform::All;
+	static_assert(hasAudioPlatform(kSupportedPlatforms, getCurrentAudioPlatform()),
+		"NullAudioManager is not supported on this target platform");
+
+	static const AudioDriverDescriptor kDescriptor = {
+		"null",
+		"none",
+		"Disabled (Null)",
+		kSupportedPlatforms,
+		0,
+		false,
+		nullptr,
+		nullptr,
+		[](Bool) -> ::AudioManager * { return NEW NullAudioManager; }
+	};
+	return kDescriptor;
+}
 
 } // namespace Null
 } // namespace Audio

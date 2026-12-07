@@ -27,6 +27,7 @@
 #pragma once
 
 #include "Lib/BaseType.h"
+#include <cstdint>
 #include <vector>
 
 class AudioManager;
@@ -35,6 +36,71 @@ namespace GeneralsX
 {
 namespace Audio
 {
+
+/**
+ * Target operating system bitmask used by drivers to declare supported platforms at compile time.
+ */
+enum class AudioPlatform : uint32_t
+{
+	None       = 0u,
+	Windows    = 1u << 0,
+	Linux      = 1u << 1,
+	MacOS      = 1u << 2,
+	Emscripten = 1u << 3,
+	Other      = 1u << 4,
+	All        = Windows | Linux | MacOS | Emscripten | Other
+};
+
+constexpr AudioPlatform operator|(AudioPlatform lhs, AudioPlatform rhs)
+{
+	return static_cast<AudioPlatform>(static_cast<uint32_t>(lhs) | static_cast<uint32_t>(rhs));
+}
+
+constexpr AudioPlatform operator&(AudioPlatform lhs, AudioPlatform rhs)
+{
+	return static_cast<AudioPlatform>(static_cast<uint32_t>(lhs) & static_cast<uint32_t>(rhs));
+}
+
+constexpr bool hasAudioPlatform(AudioPlatform mask, AudioPlatform target)
+{
+	return (static_cast<uint32_t>(mask) & static_cast<uint32_t>(target)) != 0u;
+}
+
+constexpr AudioPlatform getCurrentAudioPlatform()
+{
+#if defined(_WIN32)
+	return AudioPlatform::Windows;
+#elif defined(__EMSCRIPTEN__)
+	return AudioPlatform::Emscripten;
+#elif defined(__APPLE__)
+	return AudioPlatform::MacOS;
+#elif defined(__linux__)
+	return AudioPlatform::Linux;
+#else
+	return AudioPlatform::Other;
+#endif
+}
+
+/**
+ * Static contract describing a compiled audio driver module, its OS compatibility, and lifecycle hooks.
+ */
+struct AudioDriverDescriptor
+{
+	const char *id;                       // Canonical lowercase identifier (e.g. "miniaudio", "openal", "miles", "null")
+	const char *alias;                    // Optional compatibility alias (e.g. "none" for "null"), or nullptr
+	const char *displayName;              // Human-readable UI label
+	AudioPlatform supportedPlatforms;     // Target OS compatibility bitmask
+	int defaultPriority;                  // Higher wins during "auto" selection (Null = 0)
+	bool handlesNoAudioInternally;        // True for legacy Win32 Miles (handled before !m_audioOn check)
+	bool (*isAvailableAtRuntime)();       // Optional runtime probe (nullptr = always available)
+	void (*preInit)();                    // Optional idempotent pre-init hook (must not read OptionPreferences)
+	::AudioManager *(*create)(Bool dummy);// Factory creating the driver's AudioManager
+};
+
+/**
+ * Return all compiled driver descriptors sorted by defaultPriority descending.
+ */
+const std::vector<const AudioDriverDescriptor *> &getRegisteredAudioDrivers();
 
 /**
  * Perform driver-specific pre-initialization before audio/video subsystems load

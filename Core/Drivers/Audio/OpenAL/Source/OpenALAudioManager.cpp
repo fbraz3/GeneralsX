@@ -3238,6 +3238,26 @@ UnsignedInt OpenALAudioManager::getNumAvailable3DSamples() const
 	return (m_num3DSamples > playing) ? (m_num3DSamples - playing) : 0;
 }
 
+const AudioDriverDescriptor &getDriverDescriptor()
+{
+	constexpr AudioPlatform kSupportedPlatforms = AudioPlatform::All;
+	static_assert(hasAudioPlatform(kSupportedPlatforms, getCurrentAudioPlatform()),
+		"OpenALAudioManager is not supported on this target platform");
+
+	static const AudioDriverDescriptor kDescriptor = {
+		"openal",
+		nullptr,
+		"OpenAL",
+		kSupportedPlatforms,
+		50,
+		false,
+		nullptr,
+		&preInitOpenALDriver,
+		[](Bool) -> ::AudioManager * { return NEW OpenALAudioManager; }
+	};
+	return kDescriptor;
+}
+
 } // namespace OpenAL
 } // namespace Audio
 } // namespace GeneralsX
