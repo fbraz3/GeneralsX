@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Calculate the next Semantic Version (SemVer) based on base-version.txt and git tags.
+# Calculate the next Semantic Version (SemVer) based on VERSION and git tags.
 #
 # Usage:
-#   ./scripts/tooling/release/calculate_next_version.sh [PATH_TO_BASE_VERSION_FILE]
+#   ./scripts/tooling/release/calculate_next_version.sh [PATH_TO_VERSION_FILE]
 #
 # Environment:
-#   BASE_VERSION_FILE   Optional custom path to base-version.txt
+#   BASE_VERSION_FILE   Optional custom path to VERSION
 #   GITHUB_OUTPUT       If set, writes 'version=<calculated_version>' to GITHUB_OUTPUT file
 #
 # Logic:
-#   - Reads MAJOR.MINOR from base-version.txt (e.g. "1.0")
+#   - Reads MAJOR.MINOR from VERSION (e.g. "1.0")
 #   - Queries git tags matching the specified MAJOR.MINOR prefix
 #   - If no tags exist in that series, returns <MAJOR>.<MINOR>.0 (e.g. "1.0.0")
 #   - If tags exist, increments the highest patch number by 1 (e.g. "1.0.1")
@@ -23,10 +23,10 @@ if [ -n "${1:-}" ]; then
   VERSION_FILE="$1"
 elif [ -n "${BASE_VERSION_FILE:-}" ]; then
   VERSION_FILE="$BASE_VERSION_FILE"
-elif [ -f "base-version.txt" ]; then
-  VERSION_FILE="base-version.txt"
+elif [ -f "VERSION" ]; then
+  VERSION_FILE="VERSION"
 else
-  VERSION_FILE="${PROJECT_ROOT}/base-version.txt"
+  VERSION_FILE="${PROJECT_ROOT}/VERSION"
 fi
 
 if [ ! -f "$VERSION_FILE" ]; then

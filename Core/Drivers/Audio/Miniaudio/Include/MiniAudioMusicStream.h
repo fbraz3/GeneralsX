@@ -9,6 +9,13 @@
 #include <mutex>
 #include <thread>
 
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace Miniaudio
+{
+
 // GeneralsX @bugfix Codex 25/11/2026 Decode music on a worker to prevent track changes from stalling the game thread.
 class MiniAudioMusicStream
 {
@@ -36,3 +43,7 @@ private:
 	std::mutex m_mutex;
 	std::condition_variable m_wake;
 };
+
+} // namespace Miniaudio
+} // namespace Audio
+} // namespace GeneralsX

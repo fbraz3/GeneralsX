@@ -29,6 +29,15 @@
 #include "Common/GameAudio.h"
 #include <miniaudio.h>
 
+class DynamicAudioEventRTS;
+
+namespace GeneralsX
+{
+namespace Audio
+{
+namespace Miniaudio
+{
+
 class MiniAudioMusicStream;
 
 enum { MAXPROVIDERS = 64 };
@@ -119,6 +128,7 @@ public:
 
 	virtual void *getHandleForBink(void);
 	virtual void releaseHandleForBink(void);
+	virtual GeneralsX::Audio::IAudioStream *getVideoAudioStream() override;
 
 	virtual void friend_forcePlayAudioEventRTS(const AudioEventRTS *eventToPlay);
 
@@ -239,3 +249,7 @@ protected:
 	void dumpAllAssetsUsed();
 #endif
 };
+
+} // namespace Miniaudio
+} // namespace Audio
+} // namespace GeneralsX
