@@ -448,6 +448,22 @@ chmod +x "${MACOS_DIR}/run.sh"
 # Keep compatibility with direct calls using the game name.
 ln -sf run.sh "${MACOS_DIR}/GeneralsX"
 
+# GeneralsX @bugfix Meeseeks 07/12/2026 Ad-hoc sign bundled dylibs, inner Mach-O binary, and .app bundle (Issue #486).
+# codesign --deep skips Contents/Resources/{bin,lib}, so inner Mach-O binaries must be signed explicitly before sealing the bundle.
+echo "  + Ad-hoc signing bundled libraries and binary"
+while IFS= read -r -d '' dylib_path; do
+    chmod u+w "${dylib_path}"
+    codesign --force --sign - "${dylib_path}"
+    codesign --verify --strict "${dylib_path}"
+done < <(find "${LIB_DIR}" -type f -name "*.dylib" -print0)
+
+chmod u+w "${BIN_DIR}/GeneralsX"
+codesign --force --sign - "${BIN_DIR}/GeneralsX"
+codesign --verify --strict "${BIN_DIR}/GeneralsX"
+
+codesign --force --sign - "${APP_DIR}"
+codesign --verify --deep --strict "${APP_DIR}"
+
 # Helper CLI launcher for terminal-based local tests.
 echo "  + run.sh"
 cat > "${STAGE_DIR}/run.sh" << 'RUNNER'

@@ -24,6 +24,7 @@
 // Adapted for GeneralsX Core architecture
 #pragma once
 
+#include "AudioDriver/AudioDriver.h"
 #include "Common/AsciiString.h"
 #include "Common/AudioEventRTS.h"
 #include "Common/GameAudio.h"
@@ -249,6 +250,8 @@ protected:
 	void dumpAllAssetsUsed();
 #endif
 };
+
+const AudioDriverDescriptor &getDriverDescriptor();
 
 } // namespace Miniaudio
 } // namespace Audio
