@@ -1817,6 +1817,26 @@ UnsignedInt MiniAudioManager::getNumAvailable3DSamples() const
 	return (max3D > playing) ? (max3D - playing) : 0;
 }
 
+const AudioDriverDescriptor &getDriverDescriptor()
+{
+	constexpr AudioPlatform kSupportedPlatforms = AudioPlatform::All;
+	static_assert(hasAudioPlatform(kSupportedPlatforms, getCurrentAudioPlatform()),
+		"MiniAudioManager is not supported on this target platform");
+
+	static const AudioDriverDescriptor kDescriptor = {
+		"miniaudio",
+		nullptr,
+		"MiniAudio",
+		kSupportedPlatforms,
+		100,
+		false,
+		nullptr,
+		nullptr,
+		[](Bool) -> ::AudioManager * { return NEW MiniAudioManager; }
+	};
+	return kDescriptor;
+}
+
 } // namespace Miniaudio
 } // namespace Audio
 } // namespace GeneralsX

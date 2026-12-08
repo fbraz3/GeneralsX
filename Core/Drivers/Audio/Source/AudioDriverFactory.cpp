@@ -19,8 +19,8 @@
 ////////////////////////////////////////////////////////////////////////////////
 //
 //  AudioDriverFactory.cpp
-//  Central dispatch and lifecycle management for modular audio drivers
-//  GeneralsX @refactor Mr. Meeseeks 12/06/2026 Single factory for MiniAudio, OpenAL, Miles, and Null drivers
+//  Descriptor-driven registry and lifecycle dispatch for modular audio drivers
+//  GeneralsX @refactor Mr. Meeseeks 12/06/2026 Static AudioDriverDescriptor registry
 //
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -42,6 +42,7 @@
 #include "MilesAudioDevice/MilesAudioManager.h"
 #endif
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -52,14 +53,6 @@ namespace Audio
 {
 namespace
 {
-
-enum class DriverKind
-{
-	Null,
-	Miniaudio,
-	OpenAL,
-	Miles
-};
 
 bool equalsIgnoreCase(const char *a, const char *b)
 {
@@ -76,58 +69,85 @@ bool equalsIgnoreCase(const char *a, const char *b)
 	return *a == '\0' && *b == '\0';
 }
 
-DriverKind getDefaultCompiledDriver()
-{
-#ifdef SAGE_USE_MINIAUDIO
-	return DriverKind::Miniaudio;
-#elif defined(SAGE_USE_OPENAL)
-	return DriverKind::OpenAL;
-#elif defined(_WIN32)
-	return DriverKind::Miles;
-#else
-	return DriverKind::Null;
-#endif
-}
-
-bool isDriverCompiled(DriverKind kind)
-{
-	switch (kind) {
-	case DriverKind::Null:
-		return true;
-	case DriverKind::Miniaudio:
-#ifdef SAGE_USE_MINIAUDIO
-		return true;
-#else
-		return false;
-#endif
-	case DriverKind::OpenAL:
-#ifdef SAGE_USE_OPENAL
-		return true;
-#else
-		return false;
-#endif
-	case DriverKind::Miles:
 #if defined(_WIN32) && !defined(SAGE_USE_MINIAUDIO) && !defined(SAGE_USE_OPENAL)
-		return true;
-#else
-		return false;
-#endif
-	}
-	return false;
-}
-
-const char *driverKindToName(DriverKind kind)
+const AudioDriverDescriptor &getMilesDriverDescriptor()
 {
-	switch (kind) {
-	case DriverKind::Miniaudio: return "miniaudio";
-	case DriverKind::OpenAL:    return "openal";
-	case DriverKind::Miles:     return "miles";
-	case DriverKind::Null:      return "null";
+	constexpr AudioPlatform kSupportedPlatforms = AudioPlatform::Windows;
+	static_assert(hasAudioPlatform(kSupportedPlatforms, getCurrentAudioPlatform()),
+		"MilesAudioManager is only supported on Windows builds");
+
+	static const AudioDriverDescriptor kDescriptor = {
+		"miles",
+		nullptr,
+		"Miles Sound System",
+		kSupportedPlatforms,
+		25,
+		true,
+		nullptr,
+		nullptr,
+		[](Bool dummy) -> ::AudioManager * {
+			if (dummy) {
+				return NEW MilesAudioManagerDummy;
+			}
+			return NEW MilesAudioManager;
+		}
+	};
+	return kDescriptor;
+}
+#endif
+
+bool isDescriptorUsable(const AudioDriverDescriptor *desc, bool checkRuntime)
+{
+	if (!desc || !desc->create) {
+		return false;
 	}
-	return "null";
+	if (!hasAudioPlatform(desc->supportedPlatforms, getCurrentAudioPlatform())) {
+		return false;
+	}
+	if (checkRuntime && desc->isAvailableAtRuntime && !desc->isAvailableAtRuntime()) {
+		return false;
+	}
+	return true;
 }
 
-DriverKind resolveDriver(const char *preferredDriver, bool allowPreferences)
+const AudioDriverDescriptor *getDefaultDriver(bool checkRuntime)
+{
+	for (const AudioDriverDescriptor *desc : getRegisteredAudioDrivers()) {
+		if (isDescriptorUsable(desc, checkRuntime)) {
+			return desc;
+		}
+	}
+	return &Null::getDriverDescriptor();
+}
+
+const AudioDriverDescriptor *findDescriptorById(const char *id)
+{
+	if (!id || id[0] == '\0') {
+		return nullptr;
+	}
+	for (const AudioDriverDescriptor *desc : getRegisteredAudioDrivers()) {
+		if (!desc) {
+			continue;
+		}
+		if (equalsIgnoreCase(id, desc->id) || (desc->alias && equalsIgnoreCase(id, desc->alias))) {
+			return desc;
+		}
+	}
+	return nullptr;
+}
+
+const AudioDriverDescriptor *s_activeDriver = nullptr;
+const AudioDriverDescriptor *s_preInitedDriver = nullptr;
+
+void runPreInitOnce(const AudioDriverDescriptor *desc)
+{
+	if (desc && desc->preInit && s_preInitedDriver != desc) {
+		desc->preInit();
+		s_preInitedDriver = desc;
+	}
+}
+
+const AudioDriverDescriptor *resolveDriver(const char *preferredDriver, bool allowPreferences, bool checkRuntime)
 {
 	AsciiString prefDriver;
 	const char *requested = preferredDriver;
@@ -140,117 +160,81 @@ DriverKind resolveDriver(const char *preferredDriver, bool allowPreferences)
 		requested = prefDriver.str();
 	}
 
+	const AudioDriverDescriptor *fallback = getDefaultDriver(checkRuntime);
 	if (requested && requested[0] != '\0' && !equalsIgnoreCase(requested, "auto")) {
-		DriverKind candidate = DriverKind::Null;
-		bool matched = false;
-		if (equalsIgnoreCase(requested, "miniaudio")) {
-			candidate = DriverKind::Miniaudio;
-			matched = true;
-		} else if (equalsIgnoreCase(requested, "openal")) {
-			candidate = DriverKind::OpenAL;
-			matched = true;
-		} else if (equalsIgnoreCase(requested, "miles")) {
-			candidate = DriverKind::Miles;
-			matched = true;
-		} else if (equalsIgnoreCase(requested, "null") || equalsIgnoreCase(requested, "none")) {
-			candidate = DriverKind::Null;
-			matched = true;
-		}
-
-		if (matched && isDriverCompiled(candidate)) {
+		const AudioDriverDescriptor *candidate = findDescriptorById(requested);
+		if (isDescriptorUsable(candidate, checkRuntime)) {
 			return candidate;
 		}
 
 		fprintf(stderr, "WARNING: Requested audio driver '%s' is not available in this build; using '%s'\n",
-			requested, driverKindToName(getDefaultCompiledDriver()));
+			requested, fallback->id);
 	}
 
-	return getDefaultCompiledDriver();
+	return fallback;
 }
-
-DriverKind s_activeDriver = DriverKind::Null;
-bool s_activeDriverInitialized = false;
 
 } // namespace
 
+const std::vector<const AudioDriverDescriptor *> &getRegisteredAudioDrivers()
+{
+	static const std::vector<const AudioDriverDescriptor *> s_drivers = []() {
+		std::vector<const AudioDriverDescriptor *> list;
+#ifdef SAGE_USE_MINIAUDIO
+		list.push_back(&Miniaudio::getDriverDescriptor());
+#endif
+#ifdef SAGE_USE_OPENAL
+		list.push_back(&OpenAL::getDriverDescriptor());
+#endif
+#if defined(_WIN32) && !defined(SAGE_USE_MINIAUDIO) && !defined(SAGE_USE_OPENAL)
+		list.push_back(&getMilesDriverDescriptor());
+#endif
+		list.push_back(&Null::getDriverDescriptor());
+
+		std::stable_sort(list.begin(), list.end(), [](const AudioDriverDescriptor *a, const AudioDriverDescriptor *b) {
+			return a->defaultPriority > b->defaultPriority;
+		});
+		return list;
+	}();
+	return s_drivers;
+}
+
 void preInitAudioDriver(const char *preferredDriver)
 {
-	const DriverKind driver = resolveDriver(preferredDriver, false);
-#ifdef SAGE_USE_OPENAL
-	if (driver == DriverKind::OpenAL) {
-		OpenAL::preInitOpenALDriver();
-	}
-#else
-	(void)driver;
-#endif
+	const AudioDriverDescriptor *driver = resolveDriver(preferredDriver, false, false);
+	runPreInitOnce(driver);
 }
 
 ::AudioManager *createAudioManager(Bool dummy, const char *preferredDriver)
 {
-	const DriverKind driver = resolveDriver(preferredDriver, true);
-
-#if defined(_WIN32) && !defined(SAGE_USE_MINIAUDIO) && !defined(SAGE_USE_OPENAL)
-	if (driver == DriverKind::Miles) {
-		s_activeDriver = DriverKind::Miles;
-		s_activeDriverInitialized = true;
-		if (dummy) {
-			return NEW MilesAudioManagerDummy;
-		}
-		return NEW MilesAudioManager;
-	}
-#endif
-
-	if (dummy || (TheGlobalData && !TheGlobalData->m_audioOn)) {
-		s_activeDriver = DriverKind::Null;
-		s_activeDriverInitialized = true;
-		fprintf(stderr, "INFO: Creating NullAudio audio backend\n");
-		return NEW Null::NullAudioManager;
+	const AudioDriverDescriptor *selected = resolveDriver(preferredDriver, true, true);
+	if (!selected->handlesNoAudioInternally && (dummy || (TheGlobalData && !TheGlobalData->m_audioOn))) {
+		selected = &Null::getDriverDescriptor();
 	}
 
-	s_activeDriver = driver;
-	s_activeDriverInitialized = true;
-
-	switch (driver) {
-#ifdef SAGE_USE_MINIAUDIO
-	case DriverKind::Miniaudio:
-		fprintf(stderr, "INFO: Creating MiniAudio audio backend\n");
-		return NEW Miniaudio::MiniAudioManager;
-#endif
-#ifdef SAGE_USE_OPENAL
-	case DriverKind::OpenAL:
-		OpenAL::preInitOpenALDriver();
-		fprintf(stderr, "INFO: Creating OpenAL audio backend\n");
-		return NEW OpenAL::OpenALAudioManager;
-#endif
-	case DriverKind::Null:
-	default:
-		fprintf(stderr, "INFO: Creating NullAudio audio backend\n");
-		return NEW Null::NullAudioManager;
-	}
+	s_activeDriver = selected;
+	runPreInitOnce(selected);
+	fprintf(stderr, "INFO: Creating %s audio backend\n", selected->displayName);
+	return selected->create(dummy);
 }
 
 const char *getActiveAudioDriverName()
 {
-	if (s_activeDriverInitialized) {
-		return driverKindToName(s_activeDriver);
+	if (s_activeDriver) {
+		return s_activeDriver->id;
 	}
-	return driverKindToName(resolveDriver(nullptr, true));
+	return resolveDriver(nullptr, true, true)->id;
 }
 
 std::vector<const char *> getAvailableAudioDrivers()
 {
 	std::vector<const char *> drivers;
 	drivers.push_back("auto");
-#ifdef SAGE_USE_MINIAUDIO
-	drivers.push_back("miniaudio");
-#endif
-#ifdef SAGE_USE_OPENAL
-	drivers.push_back("openal");
-#endif
-#if defined(_WIN32) && !defined(SAGE_USE_MINIAUDIO) && !defined(SAGE_USE_OPENAL)
-	drivers.push_back("miles");
-#endif
-	drivers.push_back("null");
+	for (const AudioDriverDescriptor *desc : getRegisteredAudioDrivers()) {
+		if (isDescriptorUsable(desc, true)) {
+			drivers.push_back(desc->id);
+		}
+	}
 	return drivers;
 }
 
@@ -259,17 +243,8 @@ const char *getAudioDriverDisplayName(const char *driverId)
 	if (!driverId || equalsIgnoreCase(driverId, "auto")) {
 		return "Auto (Default)";
 	}
-	if (equalsIgnoreCase(driverId, "miniaudio")) {
-		return "MiniAudio";
-	}
-	if (equalsIgnoreCase(driverId, "openal")) {
-		return "OpenAL";
-	}
-	if (equalsIgnoreCase(driverId, "miles")) {
-		return "Miles Sound System";
-	}
-	if (equalsIgnoreCase(driverId, "null") || equalsIgnoreCase(driverId, "none")) {
-		return "Disabled (Null)";
+	if (const AudioDriverDescriptor *desc = findDescriptorById(driverId)) {
+		return desc->displayName;
 	}
 	return driverId;
 }

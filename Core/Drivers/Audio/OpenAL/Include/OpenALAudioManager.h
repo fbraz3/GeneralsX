@@ -20,6 +20,7 @@
 // OpenALAudioManager implementation
 // Author: Stephan Vedder, March 2025
 #pragma once
+#include "AudioDriver/AudioDriver.h"
 #include "Common/AsciiString.h"
 #include "Common/AudioEventRTS.h"
 #include "Common/GameAudio.h"
@@ -259,6 +260,8 @@ protected:
 	ALCcontext *m_alcContext = nullptr;
 	OpenALAudioStream* m_binkAudio = nullptr;
 };
+
+const AudioDriverDescriptor &getDriverDescriptor();
 
 } // namespace OpenAL
 } // namespace Audio
