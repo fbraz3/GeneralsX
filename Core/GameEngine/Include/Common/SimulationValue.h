@@ -79,7 +79,7 @@ public:
 private:
 	static T durationAtRate(Real milliseconds, Int rate)
 	{
-		const Real ticks = milliseconds * (Real(rate) / MSEC_PER_SECOND);
+		const Real ticks = milliseconds * (Real(rate) / Real(MSEC_PER_SECOND));
 		if constexpr (std::is_integral<T>::value)
 			return static_cast<T>(WWMath::Ceilf(ticks));
 		else

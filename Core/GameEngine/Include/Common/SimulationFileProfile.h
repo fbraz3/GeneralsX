@@ -7,19 +7,20 @@
 namespace SimulationFileProfile
 {
 	// GeneralsX @feature Captain97r 05/12/2026 Read both clocks, while preserving the build's recording format.
-	constexpr char retailReplay[] = "GENREP";
+	// GeneralsX @build Captain97r 08/12/2026 Share the signature arrays and the selected reference across translation units.
+	inline constexpr char retailReplay[] = "GENREP";
 #if RTS_ZEROHOUR
-	constexpr char nativeReplay[] = "GX60Z4";
+	inline constexpr char nativeReplay[] = "GX60Z4";
 	constexpr unsigned char nativeSaveVersion = 0x62;
 #else
-	constexpr char nativeReplay[] = "GX60G4";
+	inline constexpr char nativeReplay[] = "GX60G4";
 	constexpr unsigned char nativeSaveVersion = 0x63;
 #endif
 #ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	constexpr auto &replaySignature = nativeReplay;
+	inline constexpr auto &replaySignature = nativeReplay;
 	constexpr unsigned char saveVersion = nativeSaveVersion;
 #else
-	constexpr auto &replaySignature = retailReplay;
+	inline constexpr auto &replaySignature = retailReplay;
 	constexpr unsigned char saveVersion = 2;
 #endif
 	constexpr int signatureLength = sizeof(retailReplay) - 1;
