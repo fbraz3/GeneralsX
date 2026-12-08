@@ -130,8 +130,6 @@ protected:
 	/// factory for creating the TerrainVisual
 	virtual TerrainVisual *createTerrainVisual() override { return NEW W3DTerrainVisual; }
 
-	virtual void setFrameRate(Real msecsPerFrame) override { TheW3DFrameLengthInMsec = msecsPerFrame; }
-
 };
 
 // GeneralsX @build BenderAI 10/03/2026 - Phase 1.5 SDL3 input factory wiring

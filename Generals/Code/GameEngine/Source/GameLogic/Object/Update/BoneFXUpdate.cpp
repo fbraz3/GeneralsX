@@ -140,7 +140,8 @@ static void parseFXLocInfo( INI *ini, void *instance, BoneLocInfo *locInfo )
 template <typename RandomVariable>
 static void parseRandomDelay(INI *ini, RandomVariable *delay)
 {
-	const Real retailTicksPerMs = static_cast<Real>(BaseFps) / MSEC_PER_SECOND;
+	// GeneralsX @build Captain97r 09/12/2026 Convert both enum constants before computing the retail delay scale.
+	const Real retailTicksPerMs = static_cast<Real>(BaseFps) / static_cast<Real>(MSEC_PER_SECOND);
 	const Real min = INI::scanReal(ini->getNextToken()) * retailTicksPerMs;
 	const Real max = INI::scanReal(ini->getNextToken()) * retailTicksPerMs;
 	delay->setRange(min, max, RandomVariable::DistributionType::UNIFORM);

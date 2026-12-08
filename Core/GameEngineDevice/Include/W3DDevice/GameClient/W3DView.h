@@ -352,6 +352,3 @@ private:
 	AsciiString		m_cameraSlaveObjectName;
 	AsciiString		m_cameraSlaveObjectBoneName;
 };
-
-// EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
-extern Real TheW3DFrameLengthInMsec;
