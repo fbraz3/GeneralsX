@@ -20,8 +20,8 @@ on:
       runner:
         required: false
         type: string
-        default: "github"
-        description: "macOS runner selection: github or local"
+        default: ""
+        description: "macOS runner selection override: github, local, or empty for auto-detect"
   workflow_dispatch:
     inputs:
       preset:
@@ -34,18 +34,46 @@ on:
         type: choice
         description: "macOS runner selection"
         options:
+          - auto
           - github
           - local
-        default: github
+        default: auto
 
 jobs:
+  detect-runner-build-macos:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.macos-runner.outputs.runner }}
+    steps:
+      - name: Checkout Code
+        if: inputs.runner == '' || inputs.runner == 'auto'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
+          sparse-checkout: .github/scripts
+
+      - name: Resolve macOS Runner
+        id: macos-runner
+        env:
+          INPUT_RUNNER: ${{ inputs.runner }}
+          CI_RUNNER_CONFIG_URL: ${{ secrets.CI_RUNNER_CONFIG_URL || vars.CI_RUNNER_CONFIG_URL }}
+          IS_EXTERNAL_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ "$INPUT_RUNNER" = "github" ] || [ "$INPUT_RUNNER" = "local" ]; then
+            echo "Using explicit runner input: $INPUT_RUNNER"
+            echo "runner=$INPUT_RUNNER" >> "$GITHUB_OUTPUT"
+          else
+            ./.github/scripts/resolve-macos-runner.sh
+          fi
+
   build-mac-app:
     name: ${{ matrix.game.id }}@${{ inputs.preset }}
-    runs-on: ${{ inputs.runner == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "local-mac"]') || 'macos-latest' }}
+    needs: detect-runner-build-macos
+    runs-on: ${{ needs.detect-runner-build-macos.outputs.runner == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "local-mac"]') || 'macos-latest' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.runner == 'local' && 1 || 2 }}
+      max-parallel: ${{ needs.detect-runner-build-macos.outputs.runner == 'local' && 1 || 2 }}
       matrix:
         game:
           - id: generalsxzh
@@ -75,7 +103,7 @@ jobs:
           rm -f "macos-arm64-${{ matrix.game.output }}.zip"
 
       - name: Cache brew packages
-        if: inputs.runner != 'local'
+        if: needs.detect-runner-build-macos.outputs.runner != 'local'
         id: cache-brew
         uses: actions/cache@v5
         with:
@@ -90,7 +118,7 @@ jobs:
           vcpkgGitCommitId: 'ffc071e0c08432c60c9b64f00334c0227667931b'
 
       - name: Restore vcpkg binary cache
-        if: inputs.runner != 'local'
+        if: needs.detect-runner-build-macos.outputs.runner != 'local'
         id: vcpkg_cache
         uses: actions/cache/restore@v4
         with:
@@ -111,7 +139,7 @@ jobs:
           export HOMEBREW_NO_REQUIRE_TAP_TRUST=1
           echo "Installing macOS build dependencies..."
           
-          if [ "${{ inputs.runner }}" = "local" ]; then
+          if [ "${{ needs.detect-runner-build-macos.outputs.runner }}" = "local" ]; then
             export HOMEBREW_NO_AUTO_UPDATE=1
           else
             # Update Homebrew to ensure fresh formulas
@@ -174,7 +202,7 @@ jobs:
           echo "Build tools installed"
 
       - name: Cache Vulkan SDK
-        if: inputs.runner != 'local'
+        if: needs.detect-runner-build-macos.outputs.runner != 'local'
         id: cache-vulkan
         uses: actions/cache@v5
         with:
@@ -373,7 +401,7 @@ jobs:
           fi
 
       - name: Cache ccache
-        if: inputs.runner != 'local'
+        if: needs.detect-runner-build-macos.outputs.runner != 'local'
         uses: actions/cache@v5
         with:
           path: ~/Library/Caches/ccache
@@ -407,7 +435,7 @@ jobs:
           if [ $CONFIG_STATUS -eq 0 ]; then echo "✅ CMake configuration complete"; else echo "❌ CMake configuration failed"; exit 1; fi
 
       - name: Save vcpkg binary cache
-        if: ${{ inputs.runner != 'local' && steps.vcpkg_cache.outputs.cache-hit != 'true' && matrix.game.id == 'generalsxzh' }}
+        if: ${{ needs.detect-runner-build-macos.outputs.runner != 'local' && steps.vcpkg_cache.outputs.cache-hit != 'true' && matrix.game.id == 'generalsxzh' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/vcpkg-bincache

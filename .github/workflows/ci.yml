@@ -26,17 +26,9 @@ jobs:
       zh-should-build: ${{ steps.filter.outputs.zh-should-build }}
       base-should-build: ${{ steps.filter.outputs.base-should-build }}
       wasm-should-build: ${{ steps.filter.outputs.wasm-should-build }}
-      macos-runner: ${{ steps.macos-runner.outputs.runner }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
-
-      - name: Resolve macOS Runner
-        id: macos-runner
-        env:
-          CI_RUNNER_CONFIG_URL: ${{ secrets.CI_RUNNER_CONFIG_URL || vars.CI_RUNNER_CONFIG_URL }}
-          IS_EXTERNAL_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-        run: ./.github/scripts/resolve-macos-runner.sh
 
       - name: Filter Changed Paths
         uses: dorny/paths-filter@v4
@@ -76,7 +68,7 @@ jobs:
               - 'web/**'
               - 'scripts/qa/smoke/run-wasm-replay.mjs'
               - '.github/workflows/build-wasm.yml'
-              - '.github/workflows/replay-tests.yml'
+              - '.github/workflows/replay-tests-wasm.yml'
               - '.github/workflows/ci.yml'
 
       - name: Build Trigger Summary
@@ -117,7 +109,6 @@ jobs:
     uses: ./.github/workflows/build-macos.yml
     with:
       preset: macos-vulkan
-      runner: ${{ needs.detect-changes.outputs.macos-runner }}
     secrets: inherit
 
   build-windows:
@@ -138,22 +129,20 @@ jobs:
     name: Replay Tests (linux)
     needs: [build-linux-flatpak]
     if: needs.build-linux-flatpak.result == 'success'
-    uses: ./.github/workflows/replay-tests.yml
+    uses: ./.github/workflows/replay-tests-linux.yml
     with:
-      platform: linux-flatpak
+      mode: flatpak
       game-artifact: linux-x86_64-GeneralsXZH.flatpak
     secrets:
       ASSETS_KEY: ${{ secrets.ASSETS_KEY }}
 
   replay-test-macos:
     name: Replay Tests (macos)
-    needs: [detect-changes, build-macos]
+    needs: [build-macos]
     if: needs.build-macos.result == 'success'
-    uses: ./.github/workflows/replay-tests.yml
+    uses: ./.github/workflows/replay-tests-macos.yml
     with:
-      platform: macos
       game-artifact: macos-arm64-GeneralsXZH.zip
-      macos-runner: ${{ needs.detect-changes.outputs.macos-runner }}
     secrets:
       ASSETS_KEY: ${{ secrets.ASSETS_KEY }}
 
@@ -172,9 +161,8 @@ jobs:
     name: Replay Tests (wasm)
     needs: [build-wasm]
     if: needs.build-wasm.result == 'success'
-    uses: ./.github/workflows/replay-tests.yml
+    uses: ./.github/workflows/replay-tests-wasm.yml
     with:
-      platform: wasm
       game-artifact: wasm-webgpu-GeneralsXZH.zip
     secrets:
       ASSETS_KEY: ${{ secrets.ASSETS_KEY }}

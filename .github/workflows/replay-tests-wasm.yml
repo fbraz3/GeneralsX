@@ -1,0 +1,326 @@
+name: Replay Tests (WASM)
+
+# GeneralsX @build fbraz3 29/11/2026 Deterministic headless replay test for WebAssembly (WebGPU).
+# Downloads the built WASM artifact, game assets (encrypted 7z), and platform replay
+# files, then runs each replay via Node/run-wasm-replay.mjs and reports pass/fail per file.
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      game-artifact:
+        required: true
+        type: string
+        description: "Name of the built game artifact to download (from build workflow)"
+      run-id:
+        required: false
+        type: string
+        description: "Optional workflow run ID to download artifacts from"
+    secrets:
+      ASSETS_KEY:
+        required: true
+        description: "Password for generalszh.7z / generals.7z in the test-files repo"
+
+jobs:
+  replay-test-zh:
+    name: ZH Replay Tests (wasm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Clean Stale Replay Workspace
+        run: |
+          rm -rf /tmp/game-artifact /tmp/game-bundle ci-assets-repo ci-replays-repo
+
+      # -----------------------------------------------------------------------
+      # 1. Download built WASM artifact from upstream build job
+      # -----------------------------------------------------------------------
+      - name: Download game artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.game-artifact }}
+          path: /tmp/game-artifact
+          run-id: ${{ inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          skip-decompress: true
+
+      # -----------------------------------------------------------------------
+      # 2. System dependencies & Node.js
+      # -----------------------------------------------------------------------
+      - name: Install system dependencies (WASM)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full unzip
+
+      - name: Setup Node.js (WASM)
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      # -----------------------------------------------------------------------
+      # 3. Extract WASM bundle from artifact
+      # -----------------------------------------------------------------------
+      - name: Extract game bundle (WASM)
+        run: |
+          mkdir -p /tmp/game-bundle
+          ZIP_FILE=$(find /tmp/game-artifact -name "*.zip" | head -1)
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: WASM bundle not found in downloaded artifact"
+            find /tmp/game-artifact -maxdepth 5 -type f -print || true
+            exit 1
+          fi
+          echo "Extracting: $ZIP_FILE"
+          unzip -q "$ZIP_FILE" -d /tmp/game-bundle
+          if [ -f /tmp/game-bundle/wasm-webgpu-GeneralsXZH.zip ]; then
+            unzip -qo /tmp/game-bundle/wasm-webgpu-GeneralsXZH.zip -d /tmp/game-bundle
+            rm -f /tmp/game-bundle/wasm-webgpu-GeneralsXZH.zip
+          fi
+          echo "GAME_DIR=/tmp/game-bundle" >> $GITHUB_ENV
+          ls -la /tmp/game-bundle/
+
+      # -----------------------------------------------------------------------
+      # 4. Check out and extract game assets (password-protected 7z, uses LFS)
+      # -----------------------------------------------------------------------
+      - name: Cache Game Assets
+        id: cache-assets
+        uses: actions/cache@v5
+        with:
+          path: /tmp/cached-assets
+          key: game-assets-cache-v3
+
+      - name: Clone game assets repo (GitLab with GitHub fallback)
+        if: steps.cache-assets.outputs.cache-hit != 'true'
+        env:
+          TARGET_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          clone_success=true
+          git clone https://gitlab.com/fbraz3/generalsx-test-files.git ci-assets-repo || clone_success=false
+          if [ "$clone_success" = true ]; then
+            cd ci-assets-repo
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
+                echo "Branch $TARGET_BRANCH exists on GitLab. Checking out..."
+                git fetch origin "$TARGET_BRANCH"
+                git checkout "$TARGET_BRANCH"
+              fi
+            fi
+            git lfs install
+            if git lfs pull; then
+              echo "Successfully cloned and pulled LFS from GitLab."
+            else
+              echo "GitLab LFS pull failed. Falling back to GitHub..."
+              cd ..
+              rm -rf ci-assets-repo
+              clone_success=false
+            fi
+          else
+            echo "GitLab clone failed. Cleaning up and falling back to GitHub..."
+            rm -rf ci-assets-repo
+          fi
+          if [ "$clone_success" = false ]; then
+            git clone https://github.com/generalsx-project/generalsx-test-files.git ci-assets-repo
+            cd ci-assets-repo
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
+                echo "Branch $TARGET_BRANCH exists on GitHub. Checking out..."
+                git fetch origin "$TARGET_BRANCH"
+                git checkout "$TARGET_BRANCH"
+              fi
+            fi
+            git lfs install
+            git lfs pull
+          fi
+
+          ACTUAL_REV="$(git -C "$GITHUB_WORKSPACE/ci-assets-repo" rev-parse HEAD)"
+          echo "RESOLVED_ASSETS_REV=$ACTUAL_REV" >> "$GITHUB_ENV"
+
+      - name: Extract game assets to cache (only on cache miss)
+        if: steps.cache-assets.outputs.cache-hit != 'true'
+        run: |
+          rm -rf /tmp/cached-assets-staging /tmp/cached-assets
+          mkdir -p /tmp/cached-assets-staging/generalszh /tmp/cached-assets-staging/generals
+          7z x -p"${{ secrets.ASSETS_KEY }}" "$GITHUB_WORKSPACE/ci-assets-repo/generalszh.7z" -o"/tmp/cached-assets-staging/generalszh" -y
+          7z x -p"${{ secrets.ASSETS_KEY }}" "$GITHUB_WORKSPACE/ci-assets-repo/generals.7z" -o"/tmp/cached-assets-staging/generals" -y
+          printf 'v3:%s\n' "${RESOLVED_ASSETS_REV:-unknown}" > /tmp/cached-assets-staging/.complete
+          mv /tmp/cached-assets-staging /tmp/cached-assets
+
+      # -----------------------------------------------------------------------
+      # 5. Check out replay repo and install maps + replays
+      # -----------------------------------------------------------------------
+      - name: Resolve replay repo revision
+        id: resolve-replays-rev
+        env:
+          TARGET_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          resolve_remote_rev() {
+            local remote_url="$1"
+            local rev=""
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              rev="$(git ls-remote --heads "$remote_url" "refs/heads/$TARGET_BRANCH" 2>/dev/null | awk 'NR==1 {print $1}')"
+            fi
+            if [ -z "$rev" ]; then
+              rev="$(git ls-remote --heads "$remote_url" "refs/heads/main" 2>/dev/null | awk 'NR==1 {print $1}')"
+            fi
+            printf '%s' "$rev"
+          }
+
+          REV="$(resolve_remote_rev https://gitlab.com/fbraz3/generalsx-replays.git)"
+          if [ -z "$REV" ]; then
+            REV="$(resolve_remote_rev https://github.com/generalsx-project/GeneralsXReplays.git)"
+          fi
+          echo "Resolved replays revision: ${REV:-unknown}"
+          echo "rev=$REV" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Replay Files
+        if: steps.resolve-replays-rev.outputs.rev != ''
+        id: cache-replays
+        uses: actions/cache@v5
+        with:
+          path: ci-replays-repo
+          key: replay-files-cache-v2-${{ steps.resolve-replays-rev.outputs.rev }}
+
+      - name: Clone replay files repo (GitLab with GitHub fallback)
+        if: steps.cache-replays.outputs.cache-hit != 'true'
+        env:
+          RESOLVED_REV: ${{ steps.resolve-replays-rev.outputs.rev }}
+        run: |
+          TARGET_BRANCH="${{ github.head_ref || github.ref_name }}"
+          checkout_resolved_or_branch() {
+            if [ -n "$RESOLVED_REV" ]; then
+              if git checkout --detach "$RESOLVED_REV" 2>/dev/null || (git fetch origin "$RESOLVED_REV" 2>/dev/null && git checkout --detach "$RESOLVED_REV" 2>/dev/null); then
+                return 0
+              fi
+              return 1
+            fi
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
+                echo "Branch $TARGET_BRANCH exists. Checking out..."
+                git fetch origin "$TARGET_BRANCH" || return 1
+                git checkout "$TARGET_BRANCH" || return 1
+              fi
+            fi
+            return 0
+          }
+
+          clone_success=true
+          git clone https://gitlab.com/fbraz3/generalsx-replays.git ci-replays-repo || clone_success=false
+          if [ "$clone_success" = true ]; then
+            if (cd ci-replays-repo && checkout_resolved_or_branch); then
+              echo "Successfully cloned replays from GitLab."
+            else
+              echo "GitLab clone did not contain resolved revision $RESOLVED_REV. Falling back to GitHub..."
+              clone_success=false
+              rm -rf ci-replays-repo
+            fi
+          else
+            echo "GitLab clone failed. Cleaning up and falling back to GitHub..."
+            rm -rf ci-replays-repo
+          fi
+          if [ "$clone_success" = false ]; then
+            git clone https://github.com/generalsx-project/GeneralsXReplays.git ci-replays-repo
+            (cd ci-replays-repo && checkout_resolved_or_branch)
+            echo "Successfully cloned replays from GitHub."
+          fi
+
+          if [ -n "$RESOLVED_REV" ]; then
+            ACTUAL_REV="$(git -C ci-replays-repo rev-parse HEAD)"
+            if [ "$ACTUAL_REV" != "$RESOLVED_REV" ]; then
+              echo "::error::Checked out replay revision $ACTUAL_REV does not match resolved cache key revision $RESOLVED_REV"
+              exit 1
+            fi
+          fi
+
+      - name: Set up user data directories
+        run: |
+          USER_DATA="$HOME/.local/share/GeneralsX/GeneralsZH"
+          MAPS_DIR="$USER_DATA/Maps"
+          REPLAYS_DIR="$USER_DATA/Replays"
+          mkdir -p "$MAPS_DIR" "$REPLAYS_DIR"
+
+          if [ -d "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Maps" ]; then
+            cp -r "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Maps/." "$MAPS_DIR/"
+            echo "Maps installed:"
+            ls -la "$MAPS_DIR/"
+          fi
+
+          REPLAY_COUNT=$(ls "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Replays"/*.rep 2>/dev/null | wc -l)
+          if [ "$REPLAY_COUNT" -eq 0 ]; then
+            echo "WARNING: No .rep files found in replay repo"
+          else
+            cp "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Replays"/*.rep "$REPLAYS_DIR/"
+            echo "Replays installed ($REPLAY_COUNT files):"
+            ls -la "$REPLAYS_DIR/"
+          fi
+
+          echo "USER_DATA=$USER_DATA" >> $GITHUB_ENV
+
+      # -----------------------------------------------------------------------
+      # 6. Run headless replay tests (WASM)
+      # -----------------------------------------------------------------------
+      - name: Run headless replay tests (WASM)
+        run: |
+          PASS=0
+          FAIL=0
+
+          echo "### Replay Test Results (wasm)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Replay | Result | Details |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|--------|---------|" >> $GITHUB_STEP_SUMMARY
+
+          for rep in "$USER_DATA/Replays"/*.rep; do
+            [ -f "$rep" ] || continue
+            NAME=$(basename "$rep")
+            echo "=== $NAME ==="
+
+            set +e
+            OUTPUT=$(timeout 180 node "$GAME_DIR/run-wasm-replay.mjs" "$rep" \
+              --runtime "$GAME_DIR/GeneralsXZH.js" \
+              --zh-dir /tmp/cached-assets/generalszh \
+              --gen-dir /tmp/cached-assets/generals \
+              --user-data "$USER_DATA" 2>&1)
+            CODE=$?
+            set -e
+
+            echo "$OUTPUT"
+
+            HAS_CHECKPOINT=false
+            HAS_CRC_ERROR=false
+            if echo "$OUTPUT" | grep -q "REPLAY_CRC_CHECKPOINT"; then
+              HAS_CHECKPOINT=true
+            fi
+            if echo "$OUTPUT" | grep -qE "REPLAY_CRC_MISMATCH|REPLAY_CRC_NOT_VERIFIED"; then
+              HAS_CRC_ERROR=true
+            fi
+
+            if [ $CODE -eq 0 ] && [ "$HAS_CHECKPOINT" = true ] && [ "$HAS_CRC_ERROR" = false ]; then
+              PASS=$((PASS + 1))
+              CRC_LINE=$(echo "$OUTPUT" | grep "REPLAY_CRC_CHECKPOINT" | head -n 1 | tr '|' '/')
+              echo "PASS ($CRC_LINE)"
+              echo "| \`$NAME\` | PASS | exit 0; $CRC_LINE |" >> $GITHUB_STEP_SUMMARY
+            else
+              FAIL=$((FAIL + 1))
+              if [ $CODE -eq 0 ] && [ "$HAS_CHECKPOINT" = false ]; then
+                DETAIL="exit 0 but no REPLAY_CRC_CHECKPOINT observed (CRC was not compared)"
+              else
+                DETAIL=$(echo "$OUTPUT" | grep -iE "Error|CRC|MISMATCH|NOT_VERIFIED|Exiting|FATAL|returned with code|Cannot open replay" | tail -3 | tr '\n' ' ' | tr '|' '/')
+                [ -n "$DETAIL" ] || DETAIL="no filtered diagnostics"
+              fi
+              echo "FAIL (exit $CODE: $DETAIL)"
+              echo "| \`$NAME\` | FAIL | exit $CODE: $DETAIL |" >> $GITHUB_STEP_SUMMARY
+            fi
+
+            echo ""
+          done
+
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Results: $PASS passed, $FAIL failed**" >> $GITHUB_STEP_SUMMARY
+
+          if [ $FAIL -gt 0 ]; then
+            echo "::error::$FAIL replay(s) failed on wasm"
+            exit 1
+          fi
+          if [ $((PASS + FAIL)) -eq 0 ]; then
+            echo "::warning::No replay files were found to test"
+          fi

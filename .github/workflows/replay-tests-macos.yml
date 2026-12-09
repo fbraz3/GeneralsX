@@ -1,0 +1,460 @@
+name: Replay Tests (macOS)
+
+# GeneralsX @build BenderAI 07/05/2026 Deterministic headless replay test for macOS.
+# Downloads the built binary artifact, game assets (encrypted 7z), and platform replay
+# files, then runs each replay headlessly and reports pass/fail per file.
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      game-artifact:
+        required: true
+        type: string
+        description: "Name of the built game artifact to download (from build workflow)"
+      run-id:
+        required: false
+        type: string
+        description: "Optional workflow run ID to download artifacts from"
+      macos-runner:
+        required: false
+        type: string
+        default: ""
+        description: "macOS runner selection override: github, local, or empty for auto-detect"
+    secrets:
+      ASSETS_KEY:
+        required: true
+        description: "Password for generalszh.7z / generals.7z in the test-files repo"
+
+jobs:
+  detect-runner-for-replay-test-macos:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.macos-runner.outputs.runner }}
+    steps:
+      - name: Checkout Code
+        if: inputs.macos-runner == '' || inputs.macos-runner == 'auto'
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Resolve macOS Runner
+        id: macos-runner
+        env:
+          INPUT_RUNNER: ${{ inputs.macos-runner }}
+          CI_RUNNER_CONFIG_URL: ${{ secrets.CI_RUNNER_CONFIG_URL || vars.CI_RUNNER_CONFIG_URL }}
+          IS_EXTERNAL_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ "$INPUT_RUNNER" = "github" ] || [ "$INPUT_RUNNER" = "local" ]; then
+            echo "Using explicit macos-runner input: $INPUT_RUNNER"
+            echo "runner=$INPUT_RUNNER" >> "$GITHUB_OUTPUT"
+          else
+            ./.github/scripts/resolve-macos-runner.sh
+          fi
+
+  replay-test-zh:
+    name: ZH Replay Tests (macos)
+    needs: detect-runner-for-replay-test-macos
+    runs-on: ${{ needs.detect-runner-for-replay-test-macos.outputs.runner == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "local-mac"]') || 'macos-latest' }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Clean Stale Replay Workspace
+        run: |
+          rm -rf /tmp/game-artifact /tmp/game-bundle ci-assets-repo ci-replays-repo
+
+      # -----------------------------------------------------------------------
+      # 1. Download built binary artifact from upstream build job
+      # -----------------------------------------------------------------------
+      - name: Download game artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.game-artifact }}
+          path: /tmp/game-artifact
+          run-id: ${{ inputs.run-id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          skip-decompress: true
+
+      # -----------------------------------------------------------------------
+      # 2. System dependencies
+      # -----------------------------------------------------------------------
+      - name: Install system dependencies (macOS)
+        run: |
+          if [ "${{ needs.detect-runner-for-replay-test-macos.outputs.runner }}" = "local" ]; then
+            if command -v 7z >/dev/null 2>&1 && command -v gtimeout >/dev/null 2>&1; then
+              echo "✅ p7zip and coreutils already available on local-mac"
+              exit 0
+            fi
+            export HOMEBREW_NO_AUTO_UPDATE=1
+          fi
+          brew install p7zip coreutils
+
+      # -----------------------------------------------------------------------
+      # 3. Extract game bundle from artifact
+      #    macOS: GeneralsXZH.app/Contents/Resources/bin/ + lib/ + MoltenVK_icd.json
+      # -----------------------------------------------------------------------
+      - name: Extract game bundle (macOS)
+        run: |
+          mkdir -p /tmp/game-bundle
+          ZIP_FILE=$(find /tmp/game-artifact -name "*.zip" | head -1)
+          TAR_FILE=$(find /tmp/game-artifact -name "*.tar" | head -1)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting zip: $ZIP_FILE"
+            unzip -q "$ZIP_FILE" -d /tmp/game-bundle
+          elif [ -n "$TAR_FILE" ]; then
+            echo "Extracting tar: $TAR_FILE"
+            tar -xf "$TAR_FILE" -C /tmp/game-bundle
+          elif [ -d "/tmp/game-artifact/Contents" ]; then
+            echo "Detected .app bundle directly at /tmp/game-artifact"
+            APP_DIR="/tmp/game-artifact"
+          else
+            APP_DIR=$(find /tmp/game-artifact -maxdepth 2 -type d -name "*.app" | head -1)
+            if [ -z "$APP_DIR" ]; then
+              echo "ERROR: Neither .zip, .tar nor .app bundle found in /tmp/game-artifact"
+              find /tmp/game-artifact -maxdepth 3 -print
+              exit 1
+            fi
+          fi
+
+          if [ -z "$APP_DIR" ]; then
+            if [ -d "/tmp/game-bundle/Contents" ]; then
+              APP_DIR="/tmp/game-bundle"
+            else
+              APP_DIR=$(find /tmp/game-bundle -maxdepth 2 -type d -name "*.app" | head -1)
+            fi
+          fi
+
+          if [ -z "$APP_DIR" ]; then
+            echo "ERROR: .app bundle not found after extraction"
+            find /tmp/game-bundle /tmp/game-artifact -maxdepth 4 -print || true
+            exit 1
+          fi
+
+          APP_RESOURCES="$APP_DIR/Contents/Resources"
+          GAME_DIR="$APP_RESOURCES/bin"
+          GAME_BIN="$GAME_DIR/GeneralsXZH"
+
+          if [ ! -d "$APP_RESOURCES" ]; then
+            echo "ERROR: Resources dir not found: $APP_RESOURCES"
+            find "$APP_DIR" -maxdepth 4 -print
+            exit 1
+          fi
+
+          if [ ! -f "$GAME_BIN" ]; then
+            echo "ERROR: Game binary not found at expected path: $GAME_BIN"
+            find "$APP_RESOURCES" -maxdepth 4 -type f -name "GeneralsXZH" -print
+            exit 1
+          fi
+
+          chmod +x "$GAME_BIN" || true
+          chmod -R +x "$GAME_DIR" || true
+
+          echo "GAME_BIN=$GAME_BIN" >> $GITHUB_ENV
+          echo "GAME_DIR=$GAME_DIR" >> $GITHUB_ENV
+          echo "APP_RESOURCES=$APP_RESOURCES" >> $GITHUB_ENV
+
+          echo "Game bundle contents (Resources):"
+          ls -la "$APP_RESOURCES/"
+
+      # -----------------------------------------------------------------------
+      # 4. Check out and extract game assets (password-protected 7z, uses LFS)
+      # -----------------------------------------------------------------------
+      - name: Cache Game Assets
+        if: needs.detect-runner-for-replay-test-macos.outputs.runner != 'local'
+        id: cache-assets
+        uses: actions/cache@v5
+        with:
+          path: /tmp/cached-assets
+          key: game-assets-cache-v3
+
+      - name: Clone game assets repo (GitLab with GitHub fallback)
+        if: steps.cache-assets.outputs.cache-hit != 'true'
+        env:
+          MACOS_RUNNER: ${{ needs.detect-runner-for-replay-test-macos.outputs.runner }}
+          TARGET_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          resolve_remote_rev() {
+            local remote_url="$1"
+            local rev=""
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              rev="$(git ls-remote --heads "$remote_url" "refs/heads/$TARGET_BRANCH" 2>/dev/null | awk 'NR==1 {print $1}')"
+            fi
+            if [ -z "$rev" ]; then
+              rev="$(git ls-remote --heads "$remote_url" "refs/heads/main" 2>/dev/null | awk 'NR==1 {print $1}')"
+            fi
+            printf '%s' "$rev"
+          }
+
+          RESOLVED_REV=""
+          if [ "$MACOS_RUNNER" = "local" ] && [ -f /tmp/cached-assets/.complete ] && [ -d /tmp/cached-assets/generalszh ] && [ -d /tmp/cached-assets/generals ]; then
+            RESOLVED_REV="$(resolve_remote_rev https://gitlab.com/fbraz3/generalsx-test-files.git)"
+            if [ -z "$RESOLVED_REV" ]; then
+              RESOLVED_REV="$(resolve_remote_rev https://github.com/generalsx-project/generalsx-test-files.git)"
+            fi
+            CACHED_REV="$(cat /tmp/cached-assets/.complete 2>/dev/null || true)"
+            if [ -n "$RESOLVED_REV" ] && [ "$CACHED_REV" = "v3:$RESOLVED_REV" ]; then
+              echo "✅ Reusing verified /tmp/cached-assets ($RESOLVED_REV) on local-mac"
+              echo "ASSETS_CACHE_HIT=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
+
+          clone_success=true
+          git clone https://gitlab.com/fbraz3/generalsx-test-files.git ci-assets-repo || clone_success=false
+          if [ "$clone_success" = true ]; then
+            cd ci-assets-repo
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
+                echo "Branch $TARGET_BRANCH exists on GitLab. Checking out..."
+                git fetch origin "$TARGET_BRANCH"
+                git checkout "$TARGET_BRANCH"
+              fi
+            fi
+            git lfs install
+            if git lfs pull; then
+              echo "Successfully cloned and pulled LFS from GitLab."
+            else
+              echo "GitLab LFS pull failed. Falling back to GitHub..."
+              cd ..
+              rm -rf ci-assets-repo
+              clone_success=false
+            fi
+          else
+            echo "GitLab clone failed. Cleaning up and falling back to GitHub..."
+            rm -rf ci-assets-repo
+          fi
+          if [ "$clone_success" = false ]; then
+            git clone https://github.com/generalsx-project/generalsx-test-files.git ci-assets-repo
+            cd ci-assets-repo
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
+                echo "Branch $TARGET_BRANCH exists on GitHub. Checking out..."
+                git fetch origin "$TARGET_BRANCH"
+                git checkout "$TARGET_BRANCH"
+              fi
+            fi
+            git lfs install
+            git lfs pull
+          fi
+
+          ACTUAL_REV="$(git -C "$GITHUB_WORKSPACE/ci-assets-repo" rev-parse HEAD)"
+          echo "RESOLVED_ASSETS_REV=$ACTUAL_REV" >> "$GITHUB_ENV"
+
+      - name: Extract game assets to cache (only on cache miss)
+        if: steps.cache-assets.outputs.cache-hit != 'true' && env.ASSETS_CACHE_HIT != 'true'
+        run: |
+          rm -rf /tmp/cached-assets-staging /tmp/cached-assets
+          mkdir -p /tmp/cached-assets-staging/generalszh /tmp/cached-assets-staging/generals
+          7z x -p"${{ secrets.ASSETS_KEY }}" "$GITHUB_WORKSPACE/ci-assets-repo/generalszh.7z" -o"/tmp/cached-assets-staging/generalszh" -y
+          7z x -p"${{ secrets.ASSETS_KEY }}" "$GITHUB_WORKSPACE/ci-assets-repo/generals.7z" -o"/tmp/cached-assets-staging/generals" -y
+          printf 'v3:%s\n' "${RESOLVED_ASSETS_REV:-unknown}" > /tmp/cached-assets-staging/.complete
+          mv /tmp/cached-assets-staging /tmp/cached-assets
+
+      - name: Install game assets (macOS)
+        run: |
+          echo "Copying Zero Hour game assets from cache into: $GAME_DIR"
+          cp -r /tmp/cached-assets/generalszh/. "$GAME_DIR/"
+          echo "ZH Big files found:"
+          ls "$GAME_DIR/"*.big 2>/dev/null | head -10 || echo "(none found)"
+          echo "Base Generals Big files found:"
+          ls /tmp/cached-assets/generals/*.big 2>/dev/null | head -10 || echo "(none found)"
+
+      # -----------------------------------------------------------------------
+      # 5. Check out replay repo and install maps + replays
+      # -----------------------------------------------------------------------
+      - name: Resolve replay repo revision
+        if: needs.detect-runner-for-replay-test-macos.outputs.runner != 'local'
+        id: resolve-replays-rev
+        env:
+          TARGET_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          resolve_remote_rev() {
+            local remote_url="$1"
+            local rev=""
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              rev="$(git ls-remote --heads "$remote_url" "refs/heads/$TARGET_BRANCH" 2>/dev/null | awk 'NR==1 {print $1}')"
+            fi
+            if [ -z "$rev" ]; then
+              rev="$(git ls-remote --heads "$remote_url" "refs/heads/main" 2>/dev/null | awk 'NR==1 {print $1}')"
+            fi
+            printf '%s' "$rev"
+          }
+
+          REV="$(resolve_remote_rev https://gitlab.com/fbraz3/generalsx-replays.git)"
+          if [ -z "$REV" ]; then
+            REV="$(resolve_remote_rev https://github.com/generalsx-project/GeneralsXReplays.git)"
+          fi
+          echo "Resolved replays revision: ${REV:-unknown}"
+          echo "rev=$REV" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Replay Files
+        if: needs.detect-runner-for-replay-test-macos.outputs.runner != 'local' && steps.resolve-replays-rev.outputs.rev != ''
+        id: cache-replays
+        uses: actions/cache@v5
+        with:
+          path: ci-replays-repo
+          key: replay-files-cache-v2-${{ steps.resolve-replays-rev.outputs.rev }}
+
+      - name: Clone replay files repo (GitLab with GitHub fallback)
+        if: steps.cache-replays.outputs.cache-hit != 'true'
+        env:
+          RESOLVED_REV: ${{ steps.resolve-replays-rev.outputs.rev }}
+        run: |
+          TARGET_BRANCH="${{ github.head_ref || github.ref_name }}"
+          checkout_resolved_or_branch() {
+            if [ -n "$RESOLVED_REV" ]; then
+              if git checkout --detach "$RESOLVED_REV" 2>/dev/null || (git fetch origin "$RESOLVED_REV" 2>/dev/null && git checkout --detach "$RESOLVED_REV" 2>/dev/null); then
+                return 0
+              fi
+              return 1
+            fi
+            if [ "$TARGET_BRANCH" != "main" ] && [ -n "$TARGET_BRANCH" ]; then
+              if git ls-remote --heads origin "$TARGET_BRANCH" | grep -q "refs/heads/$TARGET_BRANCH"; then
+                echo "Branch $TARGET_BRANCH exists. Checking out..."
+                git fetch origin "$TARGET_BRANCH" || return 1
+                git checkout "$TARGET_BRANCH" || return 1
+              fi
+            fi
+            return 0
+          }
+
+          clone_success=true
+          git clone https://gitlab.com/fbraz3/generalsx-replays.git ci-replays-repo || clone_success=false
+          if [ "$clone_success" = true ]; then
+            if (cd ci-replays-repo && checkout_resolved_or_branch); then
+              echo "Successfully cloned replays from GitLab."
+            else
+              echo "GitLab clone did not contain resolved revision $RESOLVED_REV. Falling back to GitHub..."
+              clone_success=false
+              rm -rf ci-replays-repo
+            fi
+          else
+            echo "GitLab clone failed. Cleaning up and falling back to GitHub..."
+            rm -rf ci-replays-repo
+          fi
+          if [ "$clone_success" = false ]; then
+            git clone https://github.com/generalsx-project/GeneralsXReplays.git ci-replays-repo
+            (cd ci-replays-repo && checkout_resolved_or_branch)
+            echo "Successfully cloned replays from GitHub."
+          fi
+
+          if [ -n "$RESOLVED_REV" ]; then
+            ACTUAL_REV="$(git -C ci-replays-repo rev-parse HEAD)"
+            if [ "$ACTUAL_REV" != "$RESOLVED_REV" ]; then
+              echo "::error::Checked out replay revision $ACTUAL_REV does not match resolved cache key revision $RESOLVED_REV"
+              exit 1
+            fi
+          fi
+
+      - name: Set up user data directories (macOS)
+        run: |
+          USER_DATA="$HOME/Library/Application Support/GeneralsX/GeneralsZH"
+          MAPS_DIR="$USER_DATA/Maps"
+          REPLAYS_DIR="$USER_DATA/Replays"
+          rm -rf "$MAPS_DIR" "$REPLAYS_DIR"
+          mkdir -p "$MAPS_DIR" "$REPLAYS_DIR"
+
+          if [ -d "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Maps" ]; then
+            cp -r "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Maps/." "$MAPS_DIR/"
+            echo "Maps installed:"
+            ls -la "$MAPS_DIR/"
+          fi
+
+          REPLAY_COUNT=$(ls "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Replays"/*.rep 2>/dev/null | wc -l)
+          if [ "$REPLAY_COUNT" -eq 0 ]; then
+            echo "WARNING: No .rep files found in replay repo"
+          else
+            cp "$GITHUB_WORKSPACE/ci-replays-repo/GeneralsXZH/Replays"/*.rep "$REPLAYS_DIR/"
+            echo "Replays installed ($REPLAY_COUNT files):"
+            ls -la "$REPLAYS_DIR/"
+          fi
+
+          {
+            echo "USER_DATA<<GHENV_EOF"
+            echo "$USER_DATA"
+            echo "GHENV_EOF"
+          } >> $GITHUB_ENV
+
+      # -----------------------------------------------------------------------
+      # 6. Run headless replay tests
+      # -----------------------------------------------------------------------
+      - name: Run headless replay tests (macOS)
+        run: |
+          PASS=0
+          FAIL=0
+          TIMEOUT_BIN="gtimeout"
+
+          cd "$GAME_DIR"
+
+          export DYLD_LIBRARY_PATH="$APP_RESOURCES/lib:${DYLD_LIBRARY_PATH:-}"
+          export DYLD_FALLBACK_LIBRARY_PATH="$APP_RESOURCES/lib:${DYLD_FALLBACK_LIBRARY_PATH:-}"
+          export DXVK_WSI_DRIVER=SDL3
+          export DXVK_LOG_LEVEL=none
+          export CNC_GENERALS_ZH_PATH="$GAME_DIR"
+          export CNC_GENERALS_PATH="/tmp/cached-assets/generals"
+          if [ -f "$APP_RESOURCES/MoltenVK_icd.json" ]; then
+            export VK_ICD_FILENAMES="$APP_RESOURCES/MoltenVK_icd.json"
+            export VK_DRIVER_FILES="$APP_RESOURCES/MoltenVK_icd.json"
+          fi
+          if [ -f "$APP_RESOURCES/dxvk.conf" ]; then
+            export DXVK_CONFIG_FILE="$APP_RESOURCES/dxvk.conf"
+          fi
+
+          echo "### Replay Test Results (macos)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Replay | Result | Details |" >> $GITHUB_STEP_SUMMARY
+          echo "|--------|--------|---------|" >> $GITHUB_STEP_SUMMARY
+
+          for rep in "$USER_DATA/Replays"/*.rep; do
+            [ -f "$rep" ] || continue
+            NAME=$(basename "$rep")
+            echo "=== $NAME ==="
+
+            set +e
+            OUTPUT=$($TIMEOUT_BIN 180 ./GeneralsXZH -headless -replay "$rep" 2>&1)
+            CODE=$?
+            set -e
+
+            echo "$OUTPUT"
+
+            HAS_CHECKPOINT=false
+            HAS_CRC_ERROR=false
+            if echo "$OUTPUT" | grep -q "REPLAY_CRC_CHECKPOINT"; then
+              HAS_CHECKPOINT=true
+            fi
+            if echo "$OUTPUT" | grep -qE "REPLAY_CRC_MISMATCH|REPLAY_CRC_NOT_VERIFIED"; then
+              HAS_CRC_ERROR=true
+            fi
+
+            if [ $CODE -eq 0 ] && [ "$HAS_CHECKPOINT" = true ] && [ "$HAS_CRC_ERROR" = false ]; then
+              PASS=$((PASS + 1))
+              CRC_LINE=$(echo "$OUTPUT" | grep "REPLAY_CRC_CHECKPOINT" | head -n 1 | tr '|' '/')
+              echo "PASS ($CRC_LINE)"
+              echo "| \`$NAME\` | PASS | exit 0; $CRC_LINE |" >> $GITHUB_STEP_SUMMARY
+            else
+              FAIL=$((FAIL + 1))
+              if [ $CODE -eq 0 ] && [ "$HAS_CHECKPOINT" = false ]; then
+                DETAIL="exit 0 but no REPLAY_CRC_CHECKPOINT observed (CRC was not compared)"
+              else
+                DETAIL=$(echo "$OUTPUT" | grep -iE "Error|CRC|MISMATCH|NOT_VERIFIED|Exiting|FATAL|returned with code|Cannot open replay" | tail -3 | tr '\n' ' ' | tr '|' '/')
+                [ -n "$DETAIL" ] || DETAIL="no filtered diagnostics"
+              fi
+              echo "FAIL (exit $CODE: $DETAIL)"
+              echo "| \`$NAME\` | FAIL | exit $CODE: $DETAIL |" >> $GITHUB_STEP_SUMMARY
+            fi
+
+            echo ""
+          done
+
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Results: $PASS passed, $FAIL failed**" >> $GITHUB_STEP_SUMMARY
+
+          if [ $FAIL -gt 0 ]; then
+            echo "::error::$FAIL replay(s) failed on macos"
+            exit 1
+          fi
+          if [ $((PASS + FAIL)) -eq 0 ]; then
+            echo "::warning::No replay files were found to test"
+          fi
