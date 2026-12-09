@@ -1,6 +1,9 @@
 # Core GameEngine code needs a game to compile, so g_googletest and z_googletest compile these sources.
 set(COREI_GOOGLETEST_SRC
     GoogleTestMain.cpp
+    Drivers/D3D8FormatUtilsTest.cpp
+    Drivers/D3D8FrontendTest.cpp
+    Drivers/D3D8ShaderIRTest.cpp
     Drivers/GraphicsDriverFactoryTest.cpp
     GameEngine/Common/AsciiStringTest.cpp
     GameEngine/Common/BIGFileSystemTest.cpp
@@ -42,6 +45,8 @@ endif()
 
 target_link_libraries(corei_googletest INTERFACE
     comctl32
+    core_gfx_d3d8_frontend
+    d3d8_headers
     depsi_googletest
     GTest::gtest
     imm32

@@ -12,9 +12,17 @@ All cross-platform graphics backends in GeneralsX live under `Core/Drivers/Graph
 Core/Drivers/Graphics/
 ├── CMakeLists.txt                   # Builds core_graphics_driver (STATIC) & corei_graphics_driver_public (INTERFACE)
 ├── Include/GraphicsDriver/
-│   └── GraphicsDriver.h             # Public factory, pre-init lifecycle, caps, window flags, and UI discovery API
+│   ├── GraphicsDriver.h             # Public factory, pre-init lifecycle, caps, window flags, and UI discovery API
+│   └── IGfxBackend.h                # Backend-agnostic RHI contract (no D3D8 or GPU SDK headers)
 ├── Source/
 │   └── GraphicsDriverFactory.cpp    # Static GraphicsDriverDescriptor registry & fallback dispatch
+├── Common/
+│   ├── CMakeLists.txt               # Builds core_gfx_d3d8_frontend (STATIC) shared by custom backends
+│   ├── Include/GraphicsDriver/Common/
+│   │   ├── D3D8FormatUtils.h        # D3DFORMAT pitch/row calculations, DXT1-5 decoder, RGBA8 conversion
+│   │   ├── D3D8Frontend.h           # createD3D8Frontend(std::unique_ptr<RHI::IGfxBackend>)
+│   │   └── D3D8ShaderIR.h           # vs_1_1 & ps_1_1 bytecode parser + software VS evaluator
+│   └── Source/                      # D3D8FormatUtils.cpp, D3D8Frontend.cpp, D3D8ShaderIR.cpp
 ├── Null/
 │   └── Include/
 │       └── NullGraphicsDriver.h     # Headless / no-graphics fallback descriptor (GeneralsX::Graphics::Null)
@@ -31,11 +39,12 @@ Core/Drivers/Graphics/
 │   ├── Include/D3D8NativeGraphicsDriver.h
 │   └── Source/D3D8NativeGraphicsDriver.cpp
 └── WebGPU/
-    ├── CMakeLists.txt               # Defines webgpu_context + webgpu_context_probe and links webgpu_context privately
+    ├── CMakeLists.txt               # Defines webgpu_context + webgpu_context_probe and links core_gfx_d3d8_frontend
     ├── Include/
+    │   ├── WebGPUBackend.h          # IGfxBackend implementation backed by Chrome WebGPU
     │   ├── WebGPUGraphicsDriver.h
     │   └── WebGPUDevice/            # WebGPUContext.h, WebGPUD3D8.h
-    └── Source/                      # WebGPUGraphicsDriver.cpp, WebGPUD3D8.cpp, WebGPUContext.cpp, WebGPUBrowserBridge.cpp, WebGPUContextProbe.cpp
+    └── Source/                      # WebGPUGraphicsDriver.cpp, WebGPUBackend.cpp, WebGPUD3D8.cpp, WebGPUContext.cpp, WebGPUBrowserBridge.cpp, WebGPUContextProbe.cpp
 ```
 
 ## Public Contract (`GeneralsX::Graphics`)
@@ -72,8 +81,9 @@ Setting the winning source to `"auto"` (or requesting an unavailable driver) sel
 ## Checklist: Adding a New Graphics Driver
 
 1. Create `Core/Drivers/Graphics/<NewDriver>/{CMakeLists.txt,Include/,Source/}`.
-2. Add a `SAGE_GFX_<NEWDRIVER>` option in `cmake/graphics-options.cmake` and expose its compile definition + feature info in `cmake/config-build.cmake`.
-3. Wrap all driver classes and helpers in `namespace GeneralsX::Graphics::<NewDriver>` and export `const GraphicsDriverDescriptor &getDriverDescriptor()` with a `static_assert(hasGraphicsPlatform(...))`.
-4. Wire `<NewDriver>/CMakeLists.txt` in `Core/Drivers/Graphics/CMakeLists.txt` (`if(SAGE_GFX_<NEWDRIVER>) add_subdirectory(<NewDriver>) endif()`) linking third-party libs privately to `core_graphics_driver`.
-5. Register `&<NewDriver>::getDriverDescriptor()` inside `getRegisteredGraphicsDrivers()` in `Core/Drivers/Graphics/Source/GraphicsDriverFactory.cpp`.
-6. Verify both `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`), plus `z_googletest` / `g_googletest`, build and pass cleanly.
+2. For native GPU backends (OpenGL 3.3, Metal, Vulkan, WebGPU), implement `GeneralsX::Graphics::RHI::IGfxBackend` (`Core/Drivers/Graphics/Include/GraphicsDriver/IGfxBackend.h`), link `core_gfx_d3d8_frontend` privately, and create the COM device in `createDirect3D8` via `GeneralsX::Graphics::Common::createD3D8Frontend(...)` instead of duplicating `IDirect3D8` COM boilerplate, FVF transformation, DXT decompression, or `vs_1_1`/`ps_1_1` parsing.
+3. Add a `SAGE_GFX_<NEWDRIVER>` option in `cmake/graphics-options.cmake` and expose its compile definition + feature info in `cmake/config-build.cmake`.
+4. Wrap all driver classes and helpers in `namespace GeneralsX::Graphics::<NewDriver>` and export `const GraphicsDriverDescriptor &getDriverDescriptor()` with a `static_assert(hasGraphicsPlatform(...))`.
+5. Wire `<NewDriver>/CMakeLists.txt` in `Core/Drivers/Graphics/CMakeLists.txt` (`if(SAGE_GFX_<NEWDRIVER>) add_subdirectory(<NewDriver>) endif()`) linking third-party libs privately to `core_graphics_driver`.
+6. Register `&<NewDriver>::getDriverDescriptor()` inside `getRegisteredGraphicsDrivers()` in `Core/Drivers/Graphics/Source/GraphicsDriverFactory.cpp`.
+7. Verify `z_generals` (`GeneralsXZH`), `g_generals` (`GeneralsX`), and `graphics_driver_test` build and pass cleanly.

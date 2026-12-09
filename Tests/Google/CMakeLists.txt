@@ -25,11 +25,20 @@ endif()
 
 # Standalone cross-platform graphics driver factory test (free of Windows-only WWAudio)
 add_executable(graphics_driver_test
+    Core/Drivers/D3D8FormatUtilsTest.cpp
+    Core/Drivers/D3D8FrontendTest.cpp
+    Core/Drivers/D3D8ShaderIRTest.cpp
     Core/Drivers/GraphicsDriverFactoryTest.cpp
+)
+set_property(TARGET graphics_driver_test PROPERTY CXX_STANDARD 20)
+target_include_directories(graphics_driver_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWLib
 )
 target_link_libraries(graphics_driver_test PRIVATE
     core_config
     corei_graphics_driver_public
+    core_gfx_d3d8_frontend
+    d3d8_headers
     GTest::gtest
     GTest::gtest_main
 )

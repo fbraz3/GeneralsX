@@ -1,0 +1,168 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2026 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+////////////////////////////////////////////////////////////////////////////////
+//
+//  WebGPUBackend.h
+//  IGfxBackend implementation backed by Chrome WebGPU (emdawnwebgpu)
+//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Separate WebGPU GPU execution from D3D8 COM frontend
+//
+////////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+
+#include "GraphicsDriver/IGfxBackend.h"
+#include "WebGPUDevice/WebGPUContext.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace GeneralsX
+{
+namespace Graphics
+{
+namespace WebGPU
+{
+
+class WebGPUBackend final : public RHI::IGfxBackend
+{
+public:
+	WebGPUBackend() = default;
+	~WebGPUBackend() override;
+
+	bool initializeAdapter() override;
+	RHI::GfxAdapterInfo queryAdapterInfo() const override;
+
+	bool createDevice(const RHI::GfxSwapchainDesc &desc) override;
+	void destroyDevice() override;
+	bool resetDevice(const RHI::GfxSwapchainDesc &desc) override;
+	bool canSubmitFrame() const override;
+
+	RHI::TextureHandle createTexture(const RHI::GfxTextureDesc &desc) override;
+	void destroyTexture(RHI::TextureHandle handle) override;
+	bool uploadTextureMip(
+		RHI::TextureHandle handle,
+		uint32_t mipLevel,
+		uint32_t width,
+		uint32_t height,
+		const uint8_t *data,
+		uint32_t rowPitch,
+		uint32_t rowCount) override;
+
+	bool beginPass(
+		const RHI::GfxRenderTargetBinding &target,
+		const RHI::GfxViewport &viewport,
+		const RHI::GfxClearParams &clear) override;
+	void endPass() override;
+	void setViewport(const RHI::GfxViewport &viewport) override;
+
+	bool drawVertices(
+		const RHI::GfxPipelineState &pipeline,
+		const RHI::GfxDrawBindings &bindings,
+		const RHI::GfxCanonicalVertex *vertices,
+		uint32_t vertexCount,
+		const uint32_t *indices,
+		uint32_t indexCount) override;
+
+	bool present() override;
+
+	static bool canActiveDeviceSubmitFrame();
+
+private:
+	static constexpr size_t kUploadFrameCount = 3;
+
+	struct UploadFrame
+	{
+		WGPUBuffer vertexBuffer = nullptr;
+		WGPUBuffer indexBuffer = nullptr;
+		WGPUBuffer uniformBuffer = nullptr;
+		std::vector<RHI::GfxCanonicalVertex> vertices;
+		std::vector<uint32_t> indices;
+		std::vector<uint8_t> uniforms;
+		std::map<std::array<uintptr_t, 8>, WGPUBindGroup> bindGroups;
+		std::shared_ptr<std::atomic<bool>> busy = std::make_shared<std::atomic<bool>>(false);
+	};
+
+	struct TextureResource
+	{
+		RHI::GfxTextureDesc desc;
+		WGPUTexture texture = nullptr;
+		WGPUTextureView sampledView = nullptr;
+		std::unordered_map<uint32_t, WGPUTextureView> renderViews;
+	};
+
+	struct DrawBindingsResult
+	{
+		WGPUBindGroup group = nullptr;
+		uint32_t uniformOffset = 0;
+	};
+
+	void createDepthAndMsaaBuffers();
+	void releaseDepthAndMsaaBuffers();
+	void releaseFrame();
+	bool prepareUploadFrame();
+	void releaseUploadFrame(UploadFrame &frame);
+	WGPUTextureView getOrCreateRenderView(RHI::TextureHandle handle, uint32_t mipLevel);
+	WGPURenderPipeline getOrCreatePipeline(const RHI::GfxPipelineState &state);
+	WGPUSampler getOrCreateSampler(const RHI::GfxSamplerState &state);
+	DrawBindingsResult getOrCreateBindGroup(const RHI::GfxDrawBindings &bindings);
+
+	static void onSubmittedWorkDone(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *userdata1, void *userdata2);
+
+	WebGPUContext m_context;
+	RHI::GfxSwapchainDesc m_swapchain;
+	bool m_deviceInitialized = false;
+
+	WGPUShaderModule m_shader = nullptr;
+	WGPUBindGroupLayout m_bindGroupLayout = nullptr;
+	WGPUPipelineLayout m_pipelineLayout = nullptr;
+
+	WGPUTexture m_whiteTexture = nullptr;
+	WGPUTextureView m_whiteView = nullptr;
+	WGPUTexture m_depthTexture = nullptr;
+	WGPUTextureView m_depthView = nullptr;
+	WGPUTexture m_multisampleTexture = nullptr;
+	WGPUTextureView m_multisampleView = nullptr;
+
+	std::unordered_map<uint64_t, WGPUSampler> m_samplers;
+	std::unordered_map<uint64_t, WGPURenderPipeline> m_pipelines;
+	std::unordered_map<RHI::TextureHandle, TextureResource> m_textures;
+	RHI::TextureHandle m_nextTextureHandle = 1;
+
+	WGPUSurfaceTexture m_surfaceTexture = WGPU_SURFACE_TEXTURE_INIT;
+	WGPUTextureView m_surfaceView = nullptr;
+	WGPUCommandEncoder m_encoder = nullptr;
+	WGPURenderPassEncoder m_pass = nullptr;
+	bool m_frameLoaded = false;
+	WGPUTextureFormat m_activeColorFormat = WGPUTextureFormat_RGBA8Unorm;
+	bool m_activeHasDepth = true;
+	uint32_t m_activeSampleCount = 1;
+
+	std::array<UploadFrame, kUploadFrameCount> m_uploadFrames;
+	size_t m_activeUploadFrame = 0;
+	size_t m_nextUploadFrame = 0;
+};
+
+} // namespace WebGPU
+} // namespace Graphics
+} // namespace GeneralsX

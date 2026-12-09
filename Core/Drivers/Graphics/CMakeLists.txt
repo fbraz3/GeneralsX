@@ -30,6 +30,8 @@ target_link_libraries(corei_graphics_driver_public INTERFACE
     core_graphics_driver
 )
 
+add_subdirectory(Common)
+
 if(SAGE_GFX_DXVK)
     add_subdirectory(DXVK)
 endif()
