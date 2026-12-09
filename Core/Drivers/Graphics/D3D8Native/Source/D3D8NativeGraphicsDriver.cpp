@@ -48,6 +48,12 @@ namespace
 using Direct3DCreate8Fn = IDirect3D8 *(WINAPI *)(UINT);
 
 HMODULE s_d3d8Lib = nullptr;
+std::string s_lastError;
+
+const char *getLastErrorImpl()
+{
+	return s_lastError.c_str();
+}
 
 uint32_t getWindowFlags()
 {
@@ -60,9 +66,11 @@ uint32_t getWindowFlags()
 
 ::IDirect3D8 *createDirect3D8Impl(uint32_t sdkVersion)
 {
+	s_lastError.clear();
 	if (!s_d3d8Lib) {
 		s_d3d8Lib = LoadLibraryA("D3D8.DLL");
 		if (!s_d3d8Lib) {
+			s_lastError = "Failed to load D3D8.DLL";
 			fprintf(stderr, "ERROR: D3D8NativeGraphicsDriver - Failed to load D3D8.DLL\n");
 			return nullptr;
 		}
@@ -70,6 +78,7 @@ uint32_t getWindowFlags()
 
 	auto createFn = reinterpret_cast<Direct3DCreate8Fn>(GetProcAddress(s_d3d8Lib, "Direct3DCreate8"));
 	if (!createFn) {
+		s_lastError = "Failed to resolve Direct3DCreate8 in D3D8.DLL";
 		fprintf(stderr, "ERROR: D3D8NativeGraphicsDriver - Failed to resolve Direct3DCreate8\n");
 		FreeLibrary(s_d3d8Lib);
 		s_d3d8Lib = nullptr;
@@ -79,6 +88,7 @@ uint32_t getWindowFlags()
 	DbgHelpGuard dbgHelpGuard;
 	IDirect3D8 *iface = createFn(static_cast<UINT>(sdkVersion));
 	if (!iface) {
+		s_lastError = "Direct3DCreate8 returned NULL";
 		fprintf(stderr, "ERROR: D3D8NativeGraphicsDriver - Direct3DCreate8 returned NULL\n");
 		FreeLibrary(s_d3d8Lib);
 		s_d3d8Lib = nullptr;
@@ -106,6 +116,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		"d3d8",
 		"direct3d8",
 		"Direct3D 8 (Native)",
+		"Direct3D 8 (D3D8.DLL)",
 		kSupportedPlatforms,
 		50,
 		true,
@@ -123,7 +134,8 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		nullptr,
 		&createDirect3D8Impl,
 		&shutdownImpl,
-		nullptr
+		nullptr,
+		&getLastErrorImpl
 	};
 	return kDescriptor;
 }

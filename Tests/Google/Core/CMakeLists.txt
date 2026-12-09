@@ -4,6 +4,8 @@ set(COREI_GOOGLETEST_SRC
     Drivers/D3D8FormatUtilsTest.cpp
     Drivers/D3D8FrontendTest.cpp
     Drivers/D3D8ShaderIRTest.cpp
+    Drivers/D3D8VertexLayoutTest.cpp
+    Drivers/GpuSelectionTest.cpp
     Drivers/GraphicsDriverFactoryTest.cpp
     GameEngine/Common/AsciiStringTest.cpp
     GameEngine/Common/BIGFileSystemTest.cpp

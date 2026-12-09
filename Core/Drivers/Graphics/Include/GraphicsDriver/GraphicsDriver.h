@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -102,16 +103,18 @@ struct GraphicsDriverDescriptor
 	const char *id;                               // Canonical lowercase identifier (e.g. "dxvk", "d3d8to9", "d3d8", "webgpu", "null")
 	const char *alias;                            // Optional compatibility alias (e.g. "d3d9", "direct3d8", "none"), or nullptr
 	const char *displayName;                      // Human-readable UI label
+	const char *requirement;                      // Minimum hardware/runtime requirement description
 	GraphicsPlatform supportedPlatforms;          // Target OS compatibility bitmask
 	int defaultPriority;                          // Higher wins during "auto" selection (Null = 0)
 	bool selectableInUI;                          // False for headless-only drivers (Null)
 	GraphicsDriverCaps caps;                      // Backend capability and windowing behavior flags
 	uint32_t (*getSDLWindowFlags)();              // SDL_WINDOW_* flags (returns 0 when SDL3 unavailable/headless)
-	bool (*isAvailableAtRuntime)();               // Optional runtime probe (nullptr = always available)
+	bool (*probe)(char *reasonBuffer, size_t reasonBufferSize); // Optional runtime probe (nullptr = always available)
 	bool (*preInit)();                            // Optional idempotent pre-init hook before window/device creation
 	::IDirect3D8 *(*createDirect3D8)(uint32_t sdkVersion);
 	void (*shutdown)();                           // Optional teardown hook (called after IDirect3D8::Release())
 	bool (*canSubmitFrame)();                     // Optional per-frame submit gate (nullptr = always true)
+	const char *(*getLastError)();                // Optional diagnostic message from last failure (nullptr = none)
 };
 
 /**
@@ -181,6 +184,18 @@ std::vector<const char *> getAvailableGraphicsDrivers();
  * Return a human-readable label for a driver identifier ("auto", "dxvk", "d3d8to9", "d3d8", "webgpu", "null").
  */
 const char *getGraphicsDriverDisplayName(const char *driverId);
+
+/**
+ * Probe whether a registered driver can run on the current platform/environment.
+ * Writes an optional diagnostic reason to `reasonBuffer` on failure.
+ */
+bool probeGraphicsDriver(const char *driverId, char *reasonBuffer = nullptr, size_t reasonBufferSize = 0);
+
+/**
+ * Return the last diagnostic error message captured during probe/preInit/creation.
+ * Never returns nullptr (returns "" when no error has been recorded).
+ */
+const char *getLastGraphicsDriverError();
 
 /**
  * Reset internal selection and lifecycle state (for unit tests).

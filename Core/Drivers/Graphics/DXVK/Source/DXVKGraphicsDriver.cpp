@@ -154,8 +154,16 @@ bool preInit()
 	return true;
 }
 
+std::string s_lastError;
+
+const char *getLastErrorImpl()
+{
+	return s_lastError.c_str();
+}
+
 ::IDirect3D8 *createDirect3D8Impl(uint32_t sdkVersion)
 {
+	s_lastError.clear();
 #if defined(__APPLE__)
 	const char *libName = "libdxvk_d3d8.dylib";
 #else
@@ -168,6 +176,7 @@ bool preInit()
 		fprintf(stderr, "DEBUG: DXVKGraphicsDriver - dlopen result: %p\n", s_dxvkHandle);
 		if (!s_dxvkHandle) {
 			const char *error = dlerror();
+			s_lastError = error ? error : "dlopen failed";
 			fprintf(stderr, "ERROR: DXVKGraphicsDriver - dlerror(): %s\n", error ? error : "unknown");
 			return nullptr;
 		}
@@ -176,6 +185,7 @@ bool preInit()
 	auto createFn = reinterpret_cast<Direct3DCreate8Fn>(dlsym(s_dxvkHandle, "Direct3DCreate8"));
 	if (!createFn) {
 		const char *error = dlerror();
+		s_lastError = error ? error : "Failed to resolve Direct3DCreate8";
 		fprintf(stderr, "ERROR: DXVKGraphicsDriver - Failed to resolve Direct3DCreate8: %s\n", error ? error : "unknown");
 		dlclose(s_dxvkHandle);
 		s_dxvkHandle = nullptr;
@@ -186,6 +196,7 @@ bool preInit()
 	IDirect3D8 *iface = createFn(static_cast<UINT>(sdkVersion));
 	fprintf(stderr, "DEBUG: DXVKGraphicsDriver - Direct3DCreate8 returned: %p\n", static_cast<void *>(iface));
 	if (!iface) {
+		s_lastError = "Direct3DCreate8 returned NULL";
 		fprintf(stderr, "ERROR: DXVKGraphicsDriver - Direct3DCreate8 returned NULL\n");
 		dlclose(s_dxvkHandle);
 		s_dxvkHandle = nullptr;
@@ -217,6 +228,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 #else
 		"DXVK (Vulkan)",
 #endif
+		"Vulkan 1.1+ (MoltenVK on macOS)",
 		kSupportedPlatforms,
 		100,
 		true,
@@ -238,7 +250,8 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		&preInit,
 		&createDirect3D8Impl,
 		&shutdownImpl,
-		nullptr
+		nullptr,
+		&getLastErrorImpl
 	};
 	return kDescriptor;
 }

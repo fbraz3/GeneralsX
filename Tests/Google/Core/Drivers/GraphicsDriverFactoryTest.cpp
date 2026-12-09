@@ -99,6 +99,7 @@ TEST_F(GraphicsDriverFactoryTest, RegisteredDriversSortedByPriorityAndIncludesNu
 	for (size_t i = 0; i < drivers.size(); ++i)
 	{
 		ASSERT_NE(drivers[i], nullptr);
+		EXPECT_NE(drivers[i]->requirement, nullptr);
 		if (std::strcmp(drivers[i]->id, "null") == 0)
 		{
 			foundNull = true;
@@ -172,6 +173,18 @@ TEST_F(GraphicsDriverFactoryTest, DisplayNamesForAutoAndKnownDrivers)
 #ifdef SAGE_GFX_DXVK
 	EXPECT_NE(std::strcmp(GeneralsX::Graphics::getGraphicsDriverDisplayName("dxvk"), "dxvk"), 0);
 #endif
+}
+
+TEST_F(GraphicsDriverFactoryTest, ProbeAndLastErrorDiagnostics)
+{
+	char reason[128] = "initial";
+	EXPECT_TRUE(GeneralsX::Graphics::probeGraphicsDriver("null", reason, sizeof(reason)));
+	EXPECT_STREQ(reason, "");
+
+	EXPECT_FALSE(GeneralsX::Graphics::probeGraphicsDriver("nonexistent", reason, sizeof(reason)));
+	EXPECT_NE(reason[0], '\0');
+
+	EXPECT_NE(GeneralsX::Graphics::getLastGraphicsDriverError(), nullptr);
 }
 
 } // namespace

@@ -41,6 +41,41 @@ namespace RHI
 using TextureHandle = uint64_t;
 constexpr TextureHandle kInvalidTexture = 0u;
 
+using BufferHandle = uint64_t;
+constexpr BufferHandle kInvalidBuffer = 0u;
+
+enum class GfxBufferType : uint32_t
+{
+	Vertex = 0,
+	Index  = 1
+};
+
+enum class GfxBufferUsage : uint32_t
+{
+	Static  = 0,
+	Dynamic = 1
+};
+
+enum class GfxBufferUpdateMode : uint32_t
+{
+	Default     = 0,
+	Discard     = 1,
+	NoOverwrite = 2
+};
+
+enum class GfxIndexFormat : uint32_t
+{
+	UInt16 = 0,
+	UInt32 = 1
+};
+
+struct GfxBufferDesc
+{
+	GfxBufferType type   = GfxBufferType::Vertex;
+	GfxBufferUsage usage = GfxBufferUsage::Static;
+	uint32_t sizeBytes   = 0u;
+};
+
 enum class GfxPixelFormat : uint32_t
 {
 	Unknown = 0,
@@ -61,9 +96,11 @@ enum GfxTextureUsageBits : uint32_t
 
 enum class GfxPrimitiveTopology : uint32_t
 {
-	PointList    = 0,
-	LineList     = 1,
-	TriangleList = 2
+	PointList     = 0,
+	LineList      = 1,
+	TriangleList  = 2,
+	LineStrip     = 3,
+	TriangleStrip = 4
 };
 
 enum class GfxCullMode : uint32_t
@@ -185,7 +222,7 @@ struct GfxCombinerUniforms
 	uint32_t padding;
 	uint32_t pixelShaderMode;
 	uint32_t pixelShaderTextureCount;
-	uint32_t shaderPadding0;
+	uint32_t specularEnable;
 	uint32_t shaderPadding1;
 };
 
@@ -261,8 +298,9 @@ struct GfxAdapterInfo
 	uint32_t maxTextureSize      = 8192u;
 	uint32_t maxAnisotropy       = 16u;
 	uint32_t availableTextureMem = 256u * 1024u * 1024u;
-	bool supportsBCCompression   = false;
-	bool supportsMSAA4x          = true;
+	bool supportsBCCompression     = false;
+	bool supportsMSAA4x            = true;
+	bool supportsGpuFixedFunction  = false;
 	std::vector<GfxDisplayMode> displayModes;
 	GfxDisplayMode defaultDisplayMode;
 };
@@ -298,6 +336,110 @@ struct GfxClearParams
 	float color[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 	float depth    = 1.0f;
 	uint32_t stencil = 0u;
+};
+
+enum class GfxVertexAttrSemantic : uint32_t
+{
+	Position    = 0,
+	PositionRHW = 1,
+	Normal      = 2,
+	Diffuse     = 3,
+	Specular    = 4,
+	TexCoord0   = 5,
+	TexCoord1   = 6,
+	TexCoord2   = 7,
+	TexCoord3   = 8
+};
+
+enum class GfxVertexAttrFormat : uint32_t
+{
+	Float1     = 0,
+	Float2     = 1,
+	Float3     = 2,
+	Float4     = 3,
+	ColorBGRA8 = 4
+};
+
+struct GfxVertexAttribute
+{
+	GfxVertexAttrSemantic semantic = GfxVertexAttrSemantic::Position;
+	GfxVertexAttrFormat format     = GfxVertexAttrFormat::Float3;
+	uint32_t offset                = 0u;
+};
+
+struct GfxVertexLayout
+{
+	uint32_t fvfKey         = 0u;
+	uint32_t stride         = 0u;
+	bool preTransformed     = false;
+	uint32_t attributeCount = 0u;
+	std::array<GfxVertexAttribute, 9> attributes = {};
+};
+
+struct GfxLightData
+{
+	uint32_t type          = 0u;
+	uint32_t enabled       = 0u;
+	float range            = 0.0f;
+	float falloff          = 1.0f;
+	float position[4]      = {};
+	float direction[4]     = {};
+	float diffuse[4]       = {};
+	float ambient[4]       = {};
+	float specular[4]      = {};
+	float attenuation[4]   = { 1.0f, 0.0f, 0.0f, 0.0f };
+	float spotAngles[4]    = {}; // cos(theta/2), cos(phi/2), theta, phi
+};
+
+struct GfxVertexUniforms
+{
+	float world[16]              = {};
+	float view[16]               = {};
+	float projection[16]         = {};
+	float worldView[16]          = {};
+	float worldViewProj[16]      = {};
+	float normalMatrix[16]       = {};
+	float textureMatrices[4][16] = {};
+	uint32_t texCoordIndex[4]    = {};
+	uint32_t texTransformFlags[4] = {};
+	float viewport[4]            = {}; // x, y, width, height
+	float materialDiffuse[4]     = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float materialAmbient[4]     = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float materialSpecular[4]    = {};
+	float materialEmissive[4]    = {};
+	float globalAmbient[4]       = {};
+	float materialPower          = 0.0f;
+	uint32_t lightingEnable      = 0u;
+	uint32_t colorVertex         = 1u;
+	uint32_t normalizeNormals    = 0u;
+	uint32_t specularEnable      = 0u;
+	uint32_t diffuseSource       = 0u;
+	uint32_t ambientSource       = 0u;
+	uint32_t emissiveSource      = 0u;
+	uint32_t specularSource      = 0u;
+	uint32_t fogEnable           = 0u;
+	uint32_t fogVertexMode       = 0u;
+	uint32_t rangeFogEnable      = 0u;
+	float fogStart               = 0.0f;
+	float fogEnd                 = 1.0f;
+	float fogDensity             = 1.0f;
+	std::array<GfxLightData, 8> lights = {};
+};
+
+struct GfxGpuDrawDesc
+{
+	GfxPipelineState pipeline;
+	GfxDrawBindings bindings;
+	GfxVertexLayout vertexLayout;
+	GfxVertexUniforms vertexUniforms;
+	BufferHandle vertexBuffer     = kInvalidBuffer;
+	uint32_t vertexOffsetBytes    = 0u;
+	uint32_t vertexCount          = 0u;
+	BufferHandle indexBuffer      = kInvalidBuffer;
+	GfxIndexFormat indexFormat    = GfxIndexFormat::UInt16;
+	uint32_t indexStart           = 0u;
+	uint32_t indexCount           = 0u;
+	int32_t baseVertex            = 0;
 };
 
 /**
@@ -342,6 +484,12 @@ public:
 		uint32_t vertexCount,
 		const uint32_t *indices,
 		uint32_t indexCount) = 0;
+
+	// Optional GPU-resident buffer & fixed-function T&L fast path (enabled when GfxAdapterInfo::supportsGpuFixedFunction is true).
+	virtual BufferHandle createBuffer(const GfxBufferDesc &) { return kInvalidBuffer; }
+	virtual void destroyBuffer(BufferHandle) {}
+	virtual bool updateBuffer(BufferHandle, uint32_t, const void *, uint32_t, GfxBufferUpdateMode) { return false; }
+	virtual bool drawGpuBuffers(const GfxGpuDrawDesc &) { return false; }
 
 	virtual bool present() = 0;
 };

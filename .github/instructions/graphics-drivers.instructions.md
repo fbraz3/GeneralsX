@@ -12,17 +12,20 @@ All cross-platform graphics backends in GeneralsX live under `Core/Drivers/Graph
 Core/Drivers/Graphics/
 ├── CMakeLists.txt                   # Builds core_graphics_driver (STATIC) & corei_graphics_driver_public (INTERFACE)
 ├── Include/GraphicsDriver/
-│   ├── GraphicsDriver.h             # Public factory, pre-init lifecycle, caps, window flags, and UI discovery API
+│   ├── GpuSelection.h               # Hardware-free GPU ranking (Discrete > Integrated > Cpu) & feature formatting
+│   ├── GraphicsDriver.h             # Public factory, probe/error diagnostics, pre-init lifecycle, and UI discovery API
 │   └── IGfxBackend.h                # Backend-agnostic RHI contract (no D3D8 or GPU SDK headers)
 ├── Source/
+│   ├── GpuSelection.cpp
 │   └── GraphicsDriverFactory.cpp    # Static GraphicsDriverDescriptor registry & fallback dispatch
 ├── Common/
 │   ├── CMakeLists.txt               # Builds core_gfx_d3d8_frontend (STATIC) shared by custom backends
 │   ├── Include/GraphicsDriver/Common/
 │   │   ├── D3D8FormatUtils.h        # D3DFORMAT pitch/row calculations, DXT1-5 decoder, RGBA8 conversion
 │   │   ├── D3D8Frontend.h           # createD3D8Frontend(std::unique_ptr<RHI::IGfxBackend>)
-│   │   └── D3D8ShaderIR.h           # vs_1_1 & ps_1_1 bytecode parser + software VS evaluator
-│   └── Source/                      # D3D8FormatUtils.cpp, D3D8Frontend.cpp, D3D8ShaderIR.cpp
+│   │   ├── D3D8ShaderIR.h           # vs_1_1 & ps_1_1 bytecode parser + software VS evaluator
+│   │   └── D3D8VertexLayout.h       # Decode D3DFVF_* masks into GfxVertexLayout descriptors
+│   └── Source/                      # D3D8FormatUtils.cpp, D3D8Frontend.cpp, D3D8ShaderIR.cpp, D3D8VertexLayout.cpp
 ├── Null/
 │   └── Include/
 │       └── NullGraphicsDriver.h     # Headless / no-graphics fallback descriptor (GeneralsX::Graphics::Null)
@@ -50,7 +53,11 @@ Core/Drivers/Graphics/
 ## Public Contract (`GeneralsX::Graphics`)
 
 - **`GraphicsDriverDescriptor`** (`Core/Drivers/Graphics/Include/GraphicsDriver/GraphicsDriver.h`):
-  - Declares `id`, optional `alias`, `displayName`, `supportedPlatforms` (`GraphicsPlatform` bitmask verified with `static_assert`), `defaultPriority` (`Null = 0`), `selectableInUI` (`false` for `Null`), `GraphicsDriverCaps` (`supportsNativeMSAA`, `preferImmediatePresent`, `needsHighPixelDensity`, `allowsWindowResize`, `supportsWindowPositioning`, `supportsSplashScreen`, `needsVulkanLoader`), `getSDLWindowFlags()`, optional `isAvailableAtRuntime()`, optional idempotent `preInit()`, `createDirect3D8(uint32_t sdkVersion)`, optional `shutdown()`, and optional `canSubmitFrame()`.
+  - Declares `id`, optional `alias`, `displayName`, `requirement`, `supportedPlatforms` (`GraphicsPlatform` bitmask verified with `static_assert`), `defaultPriority` (`Null = 0`), `selectableInUI` (`false` for `Null`), `GraphicsDriverCaps` (`supportsNativeMSAA`, `preferImmediatePresent`, `needsHighPixelDensity`, `allowsWindowResize`, `supportsWindowPositioning`, `supportsSplashScreen`, `needsVulkanLoader`), `getSDLWindowFlags()`, optional `probe(reasonBuffer, size)`, optional idempotent `preInit()`, `createDirect3D8(uint32_t sdkVersion)`, optional `shutdown()`, optional `canSubmitFrame()`, and optional `getLastError()`.
+  - `probeGraphicsDriver()` and `getLastGraphicsDriverError()` expose structured diagnostics when a backend cannot start; `GpuSelection.h` provides API-independent GPU ranking (`Discrete > Integrated > Virtual > Other > Cpu`).
+- **Dual rendering paths in `D3D8Frontend` (`IGfxBackend.h`)**:
+  - **Canonical path (`drawVertices`)**: Used by `WebGPUBackend` and `DrawPrimitiveUP`/`DrawIndexedPrimitiveUP`/programmable `vs_1_1` draws.
+  - **GPU Fixed-Function fast path (`supportsGpuFixedFunction = true`, `createBuffer`/`updateBuffer`/`drawGpuBuffers`)**: Used by native desktop drivers (OpenGL 3.3, Metal, Vulkan) to keep static/dynamic VB/IBs on the GPU and evaluate FFP transforms/lights in GPU shaders using `GfxVertexLayout` + `GfxVertexUniforms`.
 - **Lifecycle order**:
   1. `CommandLine::parseCommandLineForStartup()` records `-graphicsDriver <id>` via `setCommandLineGraphicsDriver()`.
   2. When `TheGlobalData->getPath_UserData()` is populated, callers push `OptionPreferences::getGraphicsDriver()` via `setConfiguredGraphicsDriver()`.

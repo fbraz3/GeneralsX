@@ -82,6 +82,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		"webgpu",
 		nullptr,
 		"WebGPU (Browser)",
+		"WebGPU (Browser)",
 		kSupportedPlatforms,
 		100,
 		true,
@@ -99,7 +100,8 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		&preInit,
 		&createDirect3D8Impl,
 		nullptr,
-		&canSubmitFrameImpl
+		&canSubmitFrameImpl,
+		nullptr
 	};
 	return kDescriptor;
 }

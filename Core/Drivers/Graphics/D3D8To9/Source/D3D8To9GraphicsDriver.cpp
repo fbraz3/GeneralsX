@@ -44,6 +44,13 @@ namespace D3D8To9
 namespace
 {
 
+std::string s_lastError;
+
+const char *getLastErrorImpl()
+{
+	return s_lastError.c_str();
+}
+
 uint32_t getWindowFlags()
 {
 #ifdef SAGE_USE_SDL3
@@ -55,10 +62,14 @@ uint32_t getWindowFlags()
 
 ::IDirect3D8 *createDirect3D8Impl(uint32_t sdkVersion)
 {
+	s_lastError.clear();
 	DbgHelpGuard dbgHelpGuard;
 	char why[256] = "";
 	::IDirect3D8 *const iface = static_cast<::IDirect3D8 *>(
 		gx_d3d8to9_Direct3DCreate8(sdkVersion, why, sizeof(why)));
+	if (!iface) {
+		s_lastError = why[0] != '\0' ? why : "Failed to initialize Direct3D 9";
+	}
 	fprintf(stderr, "[GXGFX] d3d9=%ls%s%s\n",
 		gx_d3d8to9_LoadedD3D9Path(),
 		iface != nullptr ? "" : " FAILED: ",
@@ -80,6 +91,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		"d3d8to9",
 		"d3d9",
 		"Direct3D 9 (d3d8to9)",
+		"Direct3D 9",
 		kSupportedPlatforms,
 		100,
 		true,
@@ -97,7 +109,8 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		nullptr,
 		&createDirect3D8Impl,
 		nullptr,
-		nullptr
+		nullptr,
+		&getLastErrorImpl
 	};
 	return kDescriptor;
 }

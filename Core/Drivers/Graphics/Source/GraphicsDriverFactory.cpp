@@ -71,16 +71,28 @@ bool equalsIgnoreCase(const char *a, const char *b)
 	return *a == '\0' && *b == '\0';
 }
 
-bool isDescriptorUsable(const GraphicsDriverDescriptor *desc, bool checkRuntime)
+bool isDescriptorUsable(const GraphicsDriverDescriptor *desc, bool checkRuntime, std::string *outReason = nullptr)
 {
 	if (!desc || !desc->createDirect3D8) {
+		if (outReason) {
+			*outReason = desc ? "Driver does not provide a CreateDirect3D8 entrypoint" : "Unknown graphics driver";
+		}
 		return false;
 	}
 	if (!hasGraphicsPlatform(desc->supportedPlatforms, getCurrentGraphicsPlatform())) {
+		if (outReason) {
+			*outReason = desc->requirement ? desc->requirement : "Unsupported operating system platform";
+		}
 		return false;
 	}
-	if (checkRuntime && desc->isAvailableAtRuntime && !desc->isAvailableAtRuntime()) {
-		return false;
+	if (checkRuntime && desc->probe) {
+		char reason[256] = "";
+		if (!desc->probe(reason, sizeof(reason))) {
+			if (outReason) {
+				*outReason = reason[0] != '\0' ? reason : (desc->requirement ? desc->requirement : "Runtime requirements not met");
+			}
+			return false;
+		}
 	}
 	return true;
 }
@@ -113,18 +125,33 @@ const GraphicsDriverDescriptor *findDescriptorById(const char *id)
 
 std::string s_cliDriver;
 std::string s_configuredDriver;
+std::string s_lastError;
 const GraphicsDriverDescriptor *s_activeDriver = nullptr;
 const GraphicsDriverDescriptor *s_preInitedDriver = nullptr;
+
+void captureDescriptorError(const GraphicsDriverDescriptor *desc, const char *fallbackMessage)
+{
+	if (desc && desc->getLastError) {
+		const char *err = desc->getLastError();
+		if (err && err[0] != '\0') {
+			s_lastError = err;
+			return;
+		}
+	}
+	s_lastError = fallbackMessage ? fallbackMessage : "";
+}
 
 bool runPreInitOnce(const GraphicsDriverDescriptor *desc)
 {
 	if (!desc) {
+		s_lastError = "No graphics driver descriptor";
 		return false;
 	}
 	if (s_preInitedDriver == desc) {
 		return true;
 	}
 	if (desc->preInit && !desc->preInit()) {
+		captureDescriptorError(desc, "Driver pre-initialization failed");
 		return false;
 	}
 	s_preInitedDriver = desc;
@@ -156,15 +183,22 @@ const GraphicsDriverDescriptor *resolveDriverInternal(const char *preferredDrive
 
 	if (requested && requested[0] != '\0' && !equalsIgnoreCase(requested, "auto")) {
 		const GraphicsDriverDescriptor *candidate = findDescriptorById(requested);
-		if (isDescriptorUsable(candidate, checkRuntime)) {
+		std::string probeReason;
+		if (isDescriptorUsable(candidate, checkRuntime, &probeReason)) {
 			if (outIsAutoMode) {
 				*outIsAutoMode = false;
 			}
 			return candidate;
 		}
 
-		fprintf(stderr, "WARNING: Requested graphics driver '%s' is not available in this build; using '%s'\n",
-			requested, fallback->id);
+		if (!probeReason.empty()) {
+			s_lastError = probeReason;
+			fprintf(stderr, "WARNING: Requested graphics driver '%s' is not available (%s); using '%s'\n",
+				requested, probeReason.c_str(), fallback->id);
+		} else {
+			fprintf(stderr, "WARNING: Requested graphics driver '%s' is not available in this build; using '%s'\n",
+				requested, fallback->id);
+		}
 		if (outIsAutoMode) {
 			*outIsAutoMode = true;
 		}
@@ -275,6 +309,7 @@ const GraphicsDriverCaps &getActiveGraphicsDriverCaps()
 
 ::IDirect3D8 *createDirect3D8(uint32_t sdkVersion, const char *preferredDriver)
 {
+	s_lastError.clear();
 	bool isAutoMode = true;
 	const GraphicsDriverDescriptor *selected = resolveDriverInternal(preferredDriver, true, &isAutoMode);
 
@@ -289,12 +324,17 @@ const GraphicsDriverCaps &getActiveGraphicsDriverCaps()
 		fprintf(stderr, "INFO: Creating %s graphics backend\n", driver->displayName);
 		::IDirect3D8 *iface = driver->createDirect3D8(sdkVersion);
 		if (!iface) {
+			captureDescriptorError(driver, "Failed to initialize Direct3D 8 interface");
+			if (!s_lastError.empty()) {
+				fprintf(stderr, "WARNING: Graphics driver '%s' creation failed: %s\n", driver->id, s_lastError.c_str());
+			}
 			if (driver->shutdown) {
 				driver->shutdown();
 			}
 			s_activeDriver = nullptr;
 			return nullptr;
 		}
+		s_lastError.clear();
 		return iface;
 	};
 
@@ -373,10 +413,27 @@ const char *getGraphicsDriverDisplayName(const char *driverId)
 	return driverId;
 }
 
+bool probeGraphicsDriver(const char *driverId, char *reasonBuffer, size_t reasonBufferSize)
+{
+	const GraphicsDriverDescriptor *desc = findDescriptorById(driverId);
+	std::string reason;
+	const bool usable = isDescriptorUsable(desc, true, &reason);
+	if (reasonBuffer && reasonBufferSize > 0) {
+		std::snprintf(reasonBuffer, reasonBufferSize, "%s", usable ? "" : reason.c_str());
+	}
+	return usable;
+}
+
+const char *getLastGraphicsDriverError()
+{
+	return s_lastError.c_str();
+}
+
 void resetGraphicsDriverStateForTesting()
 {
 	s_cliDriver.clear();
 	s_configuredDriver.clear();
+	s_lastError.clear();
 	s_activeDriver = nullptr;
 	s_preInitedDriver = nullptr;
 }

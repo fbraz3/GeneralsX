@@ -55,6 +55,7 @@ inline const GraphicsDriverDescriptor &getDriverDescriptor()
 		"null",
 		"none",
 		"Null (Headless)",
+		"None",
 		kSupportedPlatforms,
 		0,
 		false,
@@ -71,6 +72,7 @@ inline const GraphicsDriverDescriptor &getDriverDescriptor()
 		nullptr,
 		nullptr,
 		&createNullDirect3D8,
+		nullptr,
 		nullptr,
 		nullptr
 	};

@@ -28,6 +28,8 @@ add_executable(graphics_driver_test
     Core/Drivers/D3D8FormatUtilsTest.cpp
     Core/Drivers/D3D8FrontendTest.cpp
     Core/Drivers/D3D8ShaderIRTest.cpp
+    Core/Drivers/D3D8VertexLayoutTest.cpp
+    Core/Drivers/GpuSelectionTest.cpp
     Core/Drivers/GraphicsDriverFactoryTest.cpp
 )
 set_property(TARGET graphics_driver_test PROPERTY CXX_STANDARD 20)

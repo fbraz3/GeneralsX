@@ -1104,19 +1104,21 @@ WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineStat
 	WGPUPrimitiveTopology topology = WGPUPrimitiveTopology_TriangleList;
 	switch (state.topology)
 	{
-		case RHI::GfxPrimitiveTopology::PointList:    topology = WGPUPrimitiveTopology_PointList; break;
-		case RHI::GfxPrimitiveTopology::LineList:     topology = WGPUPrimitiveTopology_LineList; break;
+		case RHI::GfxPrimitiveTopology::PointList:     topology = WGPUPrimitiveTopology_PointList; break;
+		case RHI::GfxPrimitiveTopology::LineList:      topology = WGPUPrimitiveTopology_LineList; break;
+		case RHI::GfxPrimitiveTopology::LineStrip:     topology = WGPUPrimitiveTopology_LineStrip; break;
+		case RHI::GfxPrimitiveTopology::TriangleStrip: topology = WGPUPrimitiveTopology_TriangleStrip; break;
 		case RHI::GfxPrimitiveTopology::TriangleList:
-		default:                                      topology = WGPUPrimitiveTopology_TriangleList; break;
+		default:                                       topology = WGPUPrimitiveTopology_TriangleList; break;
 	}
-	const uint64_t key = static_cast<uint64_t>(state.topology) |
-		(static_cast<uint64_t>(state.alphaBlendEnable) << 2) |
-		(static_cast<uint64_t>(state.depthTestEnable) << 3) |
-		(static_cast<uint64_t>(state.depthWriteEnable) << 4) |
-		(static_cast<uint64_t>(state.cullMode) << 5) |
-		(static_cast<uint64_t>(state.srcBlend) << 7) |
-		(static_cast<uint64_t>(state.dstBlend) << 11) |
-		((static_cast<uint64_t>(m_activeColorFormat) & 63ULL) << 15) |
+	const uint64_t key = (static_cast<uint64_t>(state.topology) & 7ULL) |
+		(static_cast<uint64_t>(state.alphaBlendEnable) << 3) |
+		(static_cast<uint64_t>(state.depthTestEnable) << 4) |
+		(static_cast<uint64_t>(state.depthWriteEnable) << 5) |
+		(static_cast<uint64_t>(state.cullMode) << 6) |
+		(static_cast<uint64_t>(state.srcBlend) << 8) |
+		(static_cast<uint64_t>(state.dstBlend) << 12) |
+		((static_cast<uint64_t>(m_activeColorFormat) & 31ULL) << 16) |
 		(static_cast<uint64_t>(state.colorWriteMask & 15U) << 21) |
 		(static_cast<uint64_t>(m_activeHasDepth) << 25) |
 		(static_cast<uint64_t>(state.depthFunc) << 26) |
@@ -1126,7 +1128,7 @@ WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineStat
 		(static_cast<uint64_t>(state.stencilPass) << 39) |
 		(static_cast<uint64_t>(state.stencilFunc) << 43) |
 		(static_cast<uint64_t>(state.stencilReadMask & 0xffU) << 47) |
-		(static_cast<uint64_t>(state.stencilWriteMask & 0xffU) << 55) |
+		(static_cast<uint64_t>(state.stencilWriteMask & 0xffU) << 55) ^
 		(static_cast<uint64_t>(m_activeSampleCount > 1U) << 63);
 	const auto existing = m_pipelines.find(key);
 	if (existing != m_pipelines.end())

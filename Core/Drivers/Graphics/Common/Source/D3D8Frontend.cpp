@@ -28,6 +28,7 @@
 
 #include "GraphicsDriver/Common/D3D8FormatUtils.h"
 #include "GraphicsDriver/Common/D3D8ShaderIR.h"
+#include "GraphicsDriver/Common/D3D8VertexLayout.h"
 
 #include <d3d8.h>
 
@@ -84,6 +85,40 @@ D3DMATRIX makeIdentityMatrix()
 	matrix.m[2][2] = 1.0f;
 	matrix.m[3][3] = 1.0f;
 	return matrix;
+}
+
+D3DMATRIX multiplyMatrices(const D3DMATRIX &a, const D3DMATRIX &b)
+{
+	D3DMATRIX result = {};
+	for (int row = 0; row < 4; ++row)
+	{
+		for (int column = 0; column < 4; ++column)
+		{
+			for (int index = 0; index < 4; ++index)
+			{
+				result.m[row][column] += a.m[row][index] * b.m[index][column];
+			}
+		}
+	}
+	return result;
+}
+
+void copyMatrix(const D3DMATRIX &src, float dst[16])
+{
+	std::memcpy(dst, &src.m[0][0], sizeof(float) * 16);
+}
+
+RHI::GfxBufferUpdateMode mapBufferUpdateMode(DWORD lockFlags)
+{
+	if (lockFlags & D3DLOCK_DISCARD)
+	{
+		return RHI::GfxBufferUpdateMode::Discard;
+	}
+	if (lockFlags & D3DLOCK_NOOVERWRITE)
+	{
+		return RHI::GfxBufferUpdateMode::NoOverwrite;
+	}
+	return RHI::GfxBufferUpdateMode::Default;
 }
 
 RHI::GfxBlendFactor mapBlendFactor(DWORD factor)
@@ -174,13 +209,14 @@ public:
 	DWORD STDMETHODCALLTYPE GetPriority() override { return m_priority; }
 	void STDMETHODCALLTYPE PreLoad() override {}
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD) override;
-	HRESULT STDMETHODCALLTYPE Unlock() override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override;
+	HRESULT STDMETHODCALLTYPE Unlock() override;
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override;
 
 	const uint8_t *data() const { return m_data.data(); }
 	UINT size() const { return static_cast<UINT>(m_data.size()); }
 	DWORD fvf() const { return m_fvf; }
+	RHI::BufferHandle ensureGpuBuffer();
 
 private:
 	ULONG m_refs = 1;
@@ -190,6 +226,11 @@ private:
 	DWORD m_fvf;
 	D3DPOOL m_pool;
 	DWORD m_priority = 0;
+	RHI::BufferHandle m_gpuBuffer = RHI::kInvalidBuffer;
+	bool m_locked = false;
+	UINT m_lockOffset = 0;
+	UINT m_lockSize = 0;
+	DWORD m_lockFlags = 0;
 };
 
 class D3D8IndexBuffer final : public IDirect3DIndexBuffer8
@@ -209,13 +250,14 @@ public:
 	DWORD STDMETHODCALLTYPE GetPriority() override { return m_priority; }
 	void STDMETHODCALLTYPE PreLoad() override {}
 	D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_INDEXBUFFER; }
-	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD) override;
-	HRESULT STDMETHODCALLTYPE Unlock() override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE Lock(UINT offset, UINT size, BYTE **data, DWORD flags) override;
+	HRESULT STDMETHODCALLTYPE Unlock() override;
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override;
 
 	const uint8_t *data() const { return m_data.data(); }
 	UINT size() const { return static_cast<UINT>(m_data.size()); }
 	D3DFORMAT format() const { return m_format; }
+	RHI::BufferHandle ensureGpuBuffer();
 
 private:
 	ULONG m_refs = 1;
@@ -225,6 +267,11 @@ private:
 	D3DFORMAT m_format;
 	D3DPOOL m_pool;
 	DWORD m_priority = 0;
+	RHI::BufferHandle m_gpuBuffer = RHI::kInvalidBuffer;
+	bool m_locked = false;
+	UINT m_lockOffset = 0;
+	UINT m_lockSize = 0;
+	DWORD m_lockFlags = 0;
 };
 
 struct TextureLevel
@@ -442,9 +489,11 @@ private:
 
 	RHI::GfxRenderTargetBinding buildRenderTargetBinding() const;
 	RHI::GfxViewport buildViewport() const;
-	RHI::GfxPipelineState buildPipelineState(D3DPRIMITIVETYPE type) const;
+	RHI::GfxPipelineState buildPipelineState(D3DPRIMITIVETYPE type, bool preserveStripTopology) const;
 	RHI::GfxDrawBindings buildDrawBindings() const;
 	RHI::GfxSamplerState buildSamplerState(UINT stage) const;
+	RHI::GfxVertexUniforms buildVertexUniforms() const;
+	bool canUseGpuFixedFunctionDraw(D3DPRIMITIVETYPE type) const;
 	RHI::GfxSwapchainDesc buildSwapchainDesc(const D3DPRESENT_PARAMETERS &params, HWND window) const;
 	HRESULT ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil);
 	HRESULT draw(D3DPRIMITIVETYPE type, const void *vertexData, UINT vertexCount, UINT stride, const void *indexData, D3DFORMAT indexFormat, UINT indexCount, UINT baseVertex);
@@ -1477,7 +1526,7 @@ UINT D3D8Device::vertexCountFor(D3DPRIMITIVETYPE type, UINT primitiveCount) cons
 	}
 }
 
-RHI::GfxPipelineState D3D8Device::buildPipelineState(D3DPRIMITIVETYPE type) const
+RHI::GfxPipelineState D3D8Device::buildPipelineState(D3DPRIMITIVETYPE type, bool preserveStripTopology) const
 {
 	RHI::GfxPipelineState state;
 	switch (type)
@@ -1486,8 +1535,13 @@ RHI::GfxPipelineState D3D8Device::buildPipelineState(D3DPRIMITIVETYPE type) cons
 			state.topology = RHI::GfxPrimitiveTopology::PointList;
 			break;
 		case D3DPT_LINELIST:
-		case D3DPT_LINESTRIP:
 			state.topology = RHI::GfxPrimitiveTopology::LineList;
+			break;
+		case D3DPT_LINESTRIP:
+			state.topology = preserveStripTopology ? RHI::GfxPrimitiveTopology::LineStrip : RHI::GfxPrimitiveTopology::LineList;
+			break;
+		case D3DPT_TRIANGLESTRIP:
+			state.topology = preserveStripTopology ? RHI::GfxPrimitiveTopology::TriangleStrip : RHI::GfxPrimitiveTopology::TriangleList;
 			break;
 		default:
 			state.topology = RHI::GfxPrimitiveTopology::TriangleList;
@@ -1603,10 +1657,139 @@ RHI::GfxDrawBindings D3D8Device::buildDrawBindings() const
 		0U,
 		pixelShaderMode,
 		pixelShaderTextureCount,
-		0U,
+		(m_renderStates[D3DRS_SPECULARENABLE] != FALSE) ? 1U : 0U,
 		0U,
 	};
 	return bindings;
+}
+
+RHI::GfxVertexUniforms D3D8Device::buildVertexUniforms() const
+{
+	RHI::GfxVertexUniforms uniforms;
+	const D3DMATRIX identity = makeIdentityMatrix();
+	const auto worldIt = m_transforms.find(D3DTS_WORLD);
+	const auto viewIt = m_transforms.find(D3DTS_VIEW);
+	const auto projIt = m_transforms.find(D3DTS_PROJECTION);
+	const D3DMATRIX &worldMatrix = worldIt == m_transforms.end() ? identity : worldIt->second;
+	const D3DMATRIX &viewMatrix = viewIt == m_transforms.end() ? identity : viewIt->second;
+	const D3DMATRIX &projMatrix = projIt == m_transforms.end() ? identity : projIt->second;
+	const D3DMATRIX worldView = multiplyMatrices(worldMatrix, viewMatrix);
+	const D3DMATRIX worldViewProj = multiplyMatrices(worldView, projMatrix);
+
+	copyMatrix(worldMatrix, uniforms.world);
+	copyMatrix(viewMatrix, uniforms.view);
+	copyMatrix(projMatrix, uniforms.projection);
+	copyMatrix(worldView, uniforms.worldView);
+	copyMatrix(worldViewProj, uniforms.worldViewProj);
+
+	// Upper 3x3 inverse-transpose of worldView for normal transformation
+	const float det =
+		worldView.m[0][0] * (worldView.m[1][1] * worldView.m[2][2] - worldView.m[1][2] * worldView.m[2][1]) -
+		worldView.m[0][1] * (worldView.m[1][0] * worldView.m[2][2] - worldView.m[1][2] * worldView.m[2][0]) +
+		worldView.m[0][2] * (worldView.m[1][0] * worldView.m[2][1] - worldView.m[1][1] * worldView.m[2][0]);
+	copyMatrix(identity, uniforms.normalMatrix);
+	if (std::abs(det) > 1.0e-20f)
+	{
+		const float invDet = 1.0f / det;
+		uniforms.normalMatrix[0]  = (worldView.m[1][1] * worldView.m[2][2] - worldView.m[1][2] * worldView.m[2][1]) * invDet;
+		uniforms.normalMatrix[1]  = (worldView.m[1][2] * worldView.m[2][0] - worldView.m[1][0] * worldView.m[2][2]) * invDet;
+		uniforms.normalMatrix[2]  = (worldView.m[1][0] * worldView.m[2][1] - worldView.m[1][1] * worldView.m[2][0]) * invDet;
+		uniforms.normalMatrix[4]  = (worldView.m[0][2] * worldView.m[2][1] - worldView.m[0][1] * worldView.m[2][2]) * invDet;
+		uniforms.normalMatrix[5]  = (worldView.m[0][0] * worldView.m[2][2] - worldView.m[0][2] * worldView.m[2][0]) * invDet;
+		uniforms.normalMatrix[6]  = (worldView.m[0][1] * worldView.m[2][0] - worldView.m[0][0] * worldView.m[2][1]) * invDet;
+		uniforms.normalMatrix[8]  = (worldView.m[0][1] * worldView.m[1][2] - worldView.m[0][2] * worldView.m[1][1]) * invDet;
+		uniforms.normalMatrix[9]  = (worldView.m[0][2] * worldView.m[1][0] - worldView.m[0][0] * worldView.m[1][2]) * invDet;
+		uniforms.normalMatrix[10] = (worldView.m[0][0] * worldView.m[1][1] - worldView.m[0][1] * worldView.m[1][0]) * invDet;
+	}
+
+	for (uint32_t stage = 0u; stage < 4u; ++stage)
+	{
+		const auto texIt = m_transforms.find(static_cast<DWORD>(D3DTS_TEXTURE0) + stage);
+		copyMatrix(texIt == m_transforms.end() ? identity : texIt->second, uniforms.textureMatrices[stage]);
+		uniforms.texCoordIndex[stage] = m_textureStates[stage][D3DTSS_TEXCOORDINDEX];
+		uniforms.texTransformFlags[stage] = m_textureStates[stage][D3DTSS_TEXTURETRANSFORMFLAGS];
+	}
+
+	uniforms.viewport[0] = static_cast<float>(m_viewport.X);
+	uniforms.viewport[1] = static_cast<float>(m_viewport.Y);
+	uniforms.viewport[2] = static_cast<float>(m_viewport.Width);
+	uniforms.viewport[3] = static_cast<float>(m_viewport.Height);
+
+	auto copyColorValue = [](const D3DCOLORVALUE &c, float dst[4]) {
+		dst[0] = c.r;
+		dst[1] = c.g;
+		dst[2] = c.b;
+		dst[3] = c.a;
+	};
+	copyColorValue(m_material.Diffuse, uniforms.materialDiffuse);
+	copyColorValue(m_material.Ambient, uniforms.materialAmbient);
+	copyColorValue(m_material.Specular, uniforms.materialSpecular);
+	copyColorValue(m_material.Emissive, uniforms.materialEmissive);
+	uniforms.materialPower = m_material.Power;
+
+	const DWORD ambientColor = m_renderStates[D3DRS_AMBIENT];
+	uniforms.globalAmbient[0] = static_cast<float>((ambientColor >> 16) & 0xff) / 255.0f;
+	uniforms.globalAmbient[1] = static_cast<float>((ambientColor >> 8) & 0xff) / 255.0f;
+	uniforms.globalAmbient[2] = static_cast<float>(ambientColor & 0xff) / 255.0f;
+	uniforms.globalAmbient[3] = static_cast<float>((ambientColor >> 24) & 0xff) / 255.0f;
+
+	uniforms.lightingEnable = (m_renderStates[D3DRS_LIGHTING] != FALSE) ? 1u : 0u;
+	uniforms.colorVertex = (m_renderStates[D3DRS_COLORVERTEX] != FALSE) ? 1u : 0u;
+	uniforms.normalizeNormals = (m_renderStates[D3DRS_NORMALIZENORMALS] != FALSE) ? 1u : 0u;
+	uniforms.specularEnable = (m_renderStates[D3DRS_SPECULARENABLE] != FALSE) ? 1u : 0u;
+	uniforms.diffuseSource = m_renderStates[D3DRS_DIFFUSEMATERIALSOURCE];
+	uniforms.ambientSource = m_renderStates[D3DRS_AMBIENTMATERIALSOURCE];
+	uniforms.emissiveSource = m_renderStates[D3DRS_EMISSIVEMATERIALSOURCE];
+	uniforms.specularSource = m_renderStates[D3DRS_SPECULARMATERIALSOURCE];
+
+	uniforms.fogEnable = (m_renderStates[D3DRS_FOGENABLE] != FALSE) ? 1u : 0u;
+	uniforms.fogVertexMode = m_renderStates[D3DRS_FOGVERTEXMODE];
+	uniforms.rangeFogEnable = (m_renderStates[D3DRS_RANGEFOGENABLE] != FALSE) ? 1u : 0u;
+	uniforms.fogStart = std::bit_cast<float>(m_renderStates[D3DRS_FOGSTART]);
+	uniforms.fogEnd = std::bit_cast<float>(m_renderStates[D3DRS_FOGEND]);
+	uniforms.fogDensity = std::bit_cast<float>(m_renderStates[D3DRS_FOGDENSITY]);
+
+	for (uint32_t i = 0u; i < 8u; ++i)
+	{
+		const auto enabledIt = m_lightEnabled.find(i);
+		const auto lightIt = m_lights.find(i);
+		if (enabledIt == m_lightEnabled.end() || enabledIt->second == FALSE || lightIt == m_lights.end())
+		{
+			continue;
+		}
+		const D3DLIGHT8 &src = lightIt->second;
+		RHI::GfxLightData &dst = uniforms.lights[i];
+		dst.type = static_cast<uint32_t>(src.Type);
+		dst.enabled = 1u;
+		dst.range = src.Range;
+		dst.falloff = src.Falloff;
+		dst.position[0] = src.Position.x;
+		dst.position[1] = src.Position.y;
+		dst.position[2] = src.Position.z;
+		dst.position[3] = 1.0f;
+		dst.direction[0] = src.Direction.x;
+		dst.direction[1] = src.Direction.y;
+		dst.direction[2] = src.Direction.z;
+		dst.direction[3] = 0.0f;
+		copyColorValue(src.Diffuse, dst.diffuse);
+		copyColorValue(src.Ambient, dst.ambient);
+		copyColorValue(src.Specular, dst.specular);
+		dst.attenuation[0] = src.Attenuation0;
+		dst.attenuation[1] = src.Attenuation1;
+		dst.attenuation[2] = src.Attenuation2;
+		dst.spotAngles[0] = std::cos(src.Theta * 0.5f);
+		dst.spotAngles[1] = std::cos(src.Phi * 0.5f);
+		dst.spotAngles[2] = src.Theta;
+		dst.spotAngles[3] = src.Phi;
+	}
+	return uniforms;
+}
+
+bool D3D8Device::canUseGpuFixedFunctionDraw(D3DPRIMITIVETYPE type) const
+{
+	return m_parent->adapterInfo().supportsGpuFixedFunction &&
+		!m_vertexShaders.contains(m_vertexShader) &&
+		type != D3DPT_TRIANGLEFAN;
 }
 
 RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT stride) const
@@ -2064,7 +2247,7 @@ HRESULT D3D8Device::draw(D3DPRIMITIVETYPE type, const void *vertexData, UINT ver
 		}
 	}
 
-	const RHI::GfxPipelineState pipeline = buildPipelineState(type);
+	const RHI::GfxPipelineState pipeline = buildPipelineState(type, false);
 	const RHI::GfxDrawBindings bindings = buildDrawBindings();
 	const bool ok = m_backend->drawVertices(
 		pipeline,
@@ -2088,6 +2271,33 @@ HRESULT D3D8Device::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 	{
 		return D3DERR_INVALIDCALL;
 	}
+
+	if (canUseGpuFixedFunctionDraw(type))
+	{
+		const DWORD fvf = m_vertexShader ? m_vertexShader : (m_vertexBuffer ? m_vertexBuffer->fvf() : D3DFVF_XYZ);
+		RHI::GfxVertexLayout layout;
+		if (buildVertexLayoutFromFVF(fvf, m_vertexStride, layout))
+		{
+			const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
+			if (vbHandle != RHI::kInvalidBuffer)
+			{
+				if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+				{
+					return D3DERR_INVALIDCALL;
+				}
+				RHI::GfxGpuDrawDesc drawDesc;
+				drawDesc.pipeline = buildPipelineState(type, true);
+				drawDesc.bindings = buildDrawBindings();
+				drawDesc.vertexLayout = layout;
+				drawDesc.vertexUniforms = buildVertexUniforms();
+				drawDesc.vertexBuffer = vbHandle;
+				drawDesc.vertexOffsetBytes = static_cast<uint32_t>(offset);
+				drawDesc.vertexCount = count;
+				return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+			}
+		}
+	}
+
 	return draw(type, m_vertexBuffer->data() + offset, count, m_vertexStride, nullptr, D3DFMT_UNKNOWN, count, 0);
 }
 
@@ -2106,6 +2316,39 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 	{
 		return D3DERR_INVALIDCALL;
 	}
+
+	if (canUseGpuFixedFunctionDraw(type))
+	{
+		const DWORD fvf = m_vertexShader ? m_vertexShader : (m_vertexBuffer ? m_vertexBuffer->fvf() : D3DFVF_XYZ);
+		RHI::GfxVertexLayout layout;
+		if (buildVertexLayoutFromFVF(fvf, m_vertexStride, layout))
+		{
+			const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
+			const RHI::BufferHandle ibHandle = m_indexBuffer->ensureGpuBuffer();
+			if (vbHandle != RHI::kInvalidBuffer && ibHandle != RHI::kInvalidBuffer)
+			{
+				if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+				{
+					return D3DERR_INVALIDCALL;
+				}
+				RHI::GfxGpuDrawDesc drawDesc;
+				drawDesc.pipeline = buildPipelineState(type, true);
+				drawDesc.bindings = buildDrawBindings();
+				drawDesc.vertexLayout = layout;
+				drawDesc.vertexUniforms = buildVertexUniforms();
+				drawDesc.vertexBuffer = vbHandle;
+				drawDesc.vertexOffsetBytes = 0u;
+				drawDesc.vertexCount = vertexCount;
+				drawDesc.indexBuffer = ibHandle;
+				drawDesc.indexFormat = m_indexBuffer->format() == D3DFMT_INDEX32 ? RHI::GfxIndexFormat::UInt32 : RHI::GfxIndexFormat::UInt16;
+				drawDesc.indexStart = startIndex;
+				drawDesc.indexCount = indexCount;
+				drawDesc.baseVertex = static_cast<int32_t>(m_baseVertex);
+				return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+			}
+		}
+	}
+
 	return draw(type, m_vertexBuffer->data() + vertexOffset, vertexCount, m_vertexStride, m_indexBuffer->data() + indexOffset, m_indexBuffer->format(), indexCount, minIndex);
 }
 
@@ -2136,6 +2379,11 @@ D3D8VertexBuffer::D3D8VertexBuffer(D3D8Device *device, UINT length, DWORD usage,
 
 D3D8VertexBuffer::~D3D8VertexBuffer()
 {
+	if (m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		m_device->backend()->destroyBuffer(m_gpuBuffer);
+		m_gpuBuffer = RHI::kInvalidBuffer;
+	}
 	m_device->Release();
 }
 
@@ -2164,14 +2412,77 @@ HRESULT D3D8VertexBuffer::GetDevice(IDirect3DDevice8 **device)
 	return returnComObject<IDirect3DDevice8>(m_device, device);
 }
 
-HRESULT D3D8VertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD)
+HRESULT D3D8VertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 {
 	if (!data || offset > m_data.size() || (size && static_cast<size_t>(offset) + size > m_data.size()))
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	m_locked = true;
+	m_lockOffset = offset;
+	m_lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
+	m_lockFlags = flags;
 	*data = m_data.data() + offset;
 	return D3D_OK;
+}
+
+HRESULT D3D8VertexBuffer::Unlock()
+{
+	if (m_locked)
+	{
+		m_locked = false;
+		if (!(m_lockFlags & D3DLOCK_READONLY) && m_device->adapterInfo().supportsGpuFixedFunction)
+		{
+			const bool newlyCreated = (m_gpuBuffer == RHI::kInvalidBuffer);
+			if (newlyCreated)
+			{
+				RHI::GfxBufferDesc desc;
+				desc.type = RHI::GfxBufferType::Vertex;
+				desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
+				desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+				m_gpuBuffer = m_device->backend()->createBuffer(desc);
+			}
+			if (m_gpuBuffer != RHI::kInvalidBuffer)
+			{
+				if (newlyCreated && (m_lockOffset != 0u || m_lockSize != m_data.size()))
+				{
+					m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+				}
+				else if (m_lockSize > 0u)
+				{
+					m_device->backend()->updateBuffer(
+						m_gpuBuffer,
+						m_lockOffset,
+						m_data.data() + m_lockOffset,
+						m_lockSize,
+						mapBufferUpdateMode(m_lockFlags));
+				}
+			}
+		}
+	}
+	return D3D_OK;
+}
+
+RHI::BufferHandle D3D8VertexBuffer::ensureGpuBuffer()
+{
+	if (m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		return m_gpuBuffer;
+	}
+	if (!m_device->adapterInfo().supportsGpuFixedFunction || m_data.empty())
+	{
+		return RHI::kInvalidBuffer;
+	}
+	RHI::GfxBufferDesc desc;
+	desc.type = RHI::GfxBufferType::Vertex;
+	desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
+	desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+	m_gpuBuffer = m_device->backend()->createBuffer(desc);
+	if (m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+	}
+	return m_gpuBuffer;
 }
 
 HRESULT D3D8VertexBuffer::GetDesc(D3DVERTEXBUFFER_DESC *desc)
@@ -2203,6 +2514,11 @@ D3D8IndexBuffer::D3D8IndexBuffer(D3D8Device *device, UINT length, DWORD usage, D
 
 D3D8IndexBuffer::~D3D8IndexBuffer()
 {
+	if (m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		m_device->backend()->destroyBuffer(m_gpuBuffer);
+		m_gpuBuffer = RHI::kInvalidBuffer;
+	}
 	m_device->Release();
 }
 
@@ -2231,14 +2547,77 @@ HRESULT D3D8IndexBuffer::GetDevice(IDirect3DDevice8 **device)
 	return returnComObject<IDirect3DDevice8>(m_device, device);
 }
 
-HRESULT D3D8IndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD)
+HRESULT D3D8IndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 {
 	if (!data || offset > m_data.size() || (size && static_cast<size_t>(offset) + size > m_data.size()))
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	m_locked = true;
+	m_lockOffset = offset;
+	m_lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
+	m_lockFlags = flags;
 	*data = m_data.data() + offset;
 	return D3D_OK;
+}
+
+HRESULT D3D8IndexBuffer::Unlock()
+{
+	if (m_locked)
+	{
+		m_locked = false;
+		if (!(m_lockFlags & D3DLOCK_READONLY) && m_device->adapterInfo().supportsGpuFixedFunction)
+		{
+			const bool newlyCreated = (m_gpuBuffer == RHI::kInvalidBuffer);
+			if (newlyCreated)
+			{
+				RHI::GfxBufferDesc desc;
+				desc.type = RHI::GfxBufferType::Index;
+				desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
+				desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+				m_gpuBuffer = m_device->backend()->createBuffer(desc);
+			}
+			if (m_gpuBuffer != RHI::kInvalidBuffer)
+			{
+				if (newlyCreated && (m_lockOffset != 0u || m_lockSize != m_data.size()))
+				{
+					m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+				}
+				else if (m_lockSize > 0u)
+				{
+					m_device->backend()->updateBuffer(
+						m_gpuBuffer,
+						m_lockOffset,
+						m_data.data() + m_lockOffset,
+						m_lockSize,
+						mapBufferUpdateMode(m_lockFlags));
+				}
+			}
+		}
+	}
+	return D3D_OK;
+}
+
+RHI::BufferHandle D3D8IndexBuffer::ensureGpuBuffer()
+{
+	if (m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		return m_gpuBuffer;
+	}
+	if (!m_device->adapterInfo().supportsGpuFixedFunction || m_data.empty())
+	{
+		return RHI::kInvalidBuffer;
+	}
+	RHI::GfxBufferDesc desc;
+	desc.type = RHI::GfxBufferType::Index;
+	desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
+	desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+	m_gpuBuffer = m_device->backend()->createBuffer(desc);
+	if (m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+	}
+	return m_gpuBuffer;
 }
 
 HRESULT D3D8IndexBuffer::GetDesc(D3DINDEXBUFFER_DESC *desc)

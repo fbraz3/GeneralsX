@@ -50,10 +50,24 @@ struct MockDrawCall
 	std::vector<uint32_t> indices;
 };
 
+struct MockGpuDrawCall
+{
+	GfxGpuDrawDesc desc;
+};
+
+struct MockBufferRecord
+{
+	GfxBufferDesc desc;
+	std::vector<uint8_t> data;
+	GfxBufferUpdateMode lastUpdateMode = GfxBufferUpdateMode::Default;
+	uint32_t updateCount = 0;
+};
+
 struct MockState
 {
 	bool initSuccess = true;
 	bool supportsBCCompression = false;
+	bool supportsGpuFixedFunction = false;
 	bool adapterInitialized = false;
 	bool deviceCreated = false;
 	bool deviceDestroyed = false;
@@ -62,8 +76,11 @@ struct MockState
 	uint32_t beginPassCount = 0;
 	uint32_t endPassCount = 0;
 	TextureHandle nextTexture = 1;
+	BufferHandle nextBuffer = 1;
 	std::unordered_map<TextureHandle, MockTextureRecord> liveTextures;
+	std::unordered_map<BufferHandle, MockBufferRecord> liveBuffers;
 	std::vector<MockDrawCall> drawCalls;
+	std::vector<MockGpuDrawCall> gpuDrawCalls;
 	GfxClearParams lastClear;
 	GfxViewport lastViewport;
 	GfxRenderTargetBinding lastTarget;
@@ -92,6 +109,7 @@ public:
 		info.deviceId = 0x5678U;
 		info.supportsBCCompression = m_state->supportsBCCompression;
 		info.supportsMSAA4x = true;
+		info.supportsGpuFixedFunction = m_state->supportsGpuFixedFunction;
 		info.defaultDisplayMode = { 800U, 600U, 60U };
 		info.displayModes = { { 800U, 600U, 60U }, { 1280U, 720U, 60U } };
 		return info;
@@ -105,8 +123,9 @@ public:
 
 	void destroyDevice() override
 	{
-		// Assert all backend textures owned by D3D8 resources were already freed before device teardown.
+		// Assert all backend textures and buffers owned by D3D8 resources were already freed before device teardown.
 		EXPECT_TRUE(m_state->liveTextures.empty());
+		EXPECT_TRUE(m_state->liveBuffers.empty());
 		m_state->deviceDestroyed = true;
 	}
 
@@ -186,6 +205,40 @@ public:
 			call.indices.assign(indices, indices + indexCount);
 		}
 		m_state->drawCalls.push_back(std::move(call));
+		return true;
+	}
+
+	BufferHandle createBuffer(const GfxBufferDesc &desc) override
+	{
+		const BufferHandle handle = m_state->nextBuffer++;
+		MockBufferRecord record;
+		record.desc = desc;
+		record.data.resize(desc.sizeBytes);
+		m_state->liveBuffers.emplace(handle, std::move(record));
+		return handle;
+	}
+
+	void destroyBuffer(BufferHandle handle) override
+	{
+		m_state->liveBuffers.erase(handle);
+	}
+
+	bool updateBuffer(BufferHandle handle, uint32_t offsetBytes, const void *data, uint32_t sizeBytes, GfxBufferUpdateMode mode) override
+	{
+		auto it = m_state->liveBuffers.find(handle);
+		if (it == m_state->liveBuffers.end() || !data || static_cast<size_t>(offsetBytes) + sizeBytes > it->second.data.size())
+		{
+			return false;
+		}
+		std::memcpy(it->second.data.data() + offsetBytes, data, sizeBytes);
+		it->second.lastUpdateMode = mode;
+		++it->second.updateCount;
+		return true;
+	}
+
+	bool drawGpuBuffers(const GfxGpuDrawDesc &drawDesc) override
+	{
+		m_state->gpuDrawCalls.push_back({ drawDesc });
 		return true;
 	}
 
@@ -329,6 +382,106 @@ TEST(D3D8FrontendTest, FullLifecycleTexturesDrawsAndCleanup)
 	device->Release();
 	EXPECT_TRUE(state->deviceDestroyed);
 	EXPECT_TRUE(state->liveTextures.empty());
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, GpuFixedFunctionFastPathBuffersAndUniforms)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 800;
+	pp.BackBufferHeight = 600;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	struct LitVertex { float x, y, z, nx, ny, nz; DWORD color; float u, v; };
+	const DWORD fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX1;
+
+	IDirect3DVertexBuffer8 *vb = nullptr;
+	ASSERT_EQ(device->CreateVertexBuffer(sizeof(LitVertex) * 14, D3DUSAGE_DYNAMIC, fvf, D3DPOOL_DEFAULT, &vb), D3D_OK);
+	BYTE *vbPtr = nullptr;
+	ASSERT_EQ(vb->Lock(0, 0, &vbPtr, D3DLOCK_DISCARD), D3D_OK);
+	std::memset(vbPtr, 0, sizeof(LitVertex) * 14);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+	ASSERT_EQ(state->liveBuffers.size(), 1U);
+	const BufferHandle vbHandle = state->liveBuffers.begin()->first;
+	EXPECT_EQ(state->liveBuffers[vbHandle].desc.usage, GfxBufferUsage::Dynamic);
+	EXPECT_EQ(state->liveBuffers[vbHandle].lastUpdateMode, GfxBufferUpdateMode::Discard);
+	EXPECT_EQ(state->liveBuffers[vbHandle].updateCount, 1U);
+
+	// Subsequent NOOVERWRITE partial lock uses NoOverwrite update mode
+	ASSERT_EQ(vb->Lock(sizeof(LitVertex), sizeof(LitVertex), &vbPtr, D3DLOCK_NOOVERWRITE), D3D_OK);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+	EXPECT_EQ(state->liveBuffers[vbHandle].lastUpdateMode, GfxBufferUpdateMode::NoOverwrite);
+	EXPECT_EQ(state->liveBuffers[vbHandle].updateCount, 2U);
+
+	// READONLY lock must not trigger GPU upload
+	ASSERT_EQ(vb->Lock(0, 0, &vbPtr, D3DLOCK_READONLY), D3D_OK);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+	EXPECT_EQ(state->liveBuffers[vbHandle].updateCount, 2U);
+
+	IDirect3DIndexBuffer8 *ib = nullptr;
+	ASSERT_EQ(device->CreateIndexBuffer(sizeof(uint16_t) * 4, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib), D3D_OK);
+	BYTE *ibPtr = nullptr;
+	ASSERT_EQ(ib->Lock(0, 0, &ibPtr, 0), D3D_OK);
+	const std::array<uint16_t, 4> indices = { 0, 1, 2, 3 };
+	std::memcpy(ibPtr, indices.data(), sizeof(indices));
+	ASSERT_EQ(ib->Unlock(), D3D_OK);
+
+	D3DMATRIX world = {};
+	world.m[0][0] = 2.0f; world.m[1][1] = 2.0f; world.m[2][2] = 2.0f; world.m[3][3] = 1.0f;
+	world.m[3][0] = 5.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_WORLD, &world), D3D_OK);
+
+	D3DLIGHT8 dirLight = {};
+	dirLight.Type = D3DLIGHT_DIRECTIONAL;
+	dirLight.Direction = { 0.0f, -1.0f, 0.0f };
+	dirLight.Diffuse = { 0.8f, 0.7f, 0.6f, 1.0f };
+	ASSERT_EQ(device->SetLight(0, &dirLight), D3D_OK);
+	ASSERT_EQ(device->LightEnable(0, TRUE), D3D_OK);
+	ASSERT_EQ(device->SetRenderState(D3DRS_SPECULARENABLE, TRUE), D3D_OK);
+
+	ASSERT_EQ(device->SetStreamSource(0, vb, sizeof(LitVertex)), D3D_OK);
+	ASSERT_EQ(device->SetIndices(ib, 10), D3D_OK);
+	ASSERT_EQ(device->SetVertexShader(fvf), D3D_OK);
+
+	// Indexed TriangleStrip goes through drawGpuBuffers with preserved strip topology & baseVertex
+	ASSERT_EQ(device->DrawIndexedPrimitive(D3DPT_TRIANGLESTRIP, 0, 4, 0, 2), D3D_OK);
+	EXPECT_TRUE(state->drawCalls.empty());
+	ASSERT_EQ(state->gpuDrawCalls.size(), 1U);
+	const GfxGpuDrawDesc &gpuDraw = state->gpuDrawCalls[0].desc;
+	EXPECT_EQ(gpuDraw.pipeline.topology, GfxPrimitiveTopology::TriangleStrip);
+	EXPECT_EQ(gpuDraw.vertexLayout.fvfKey, fvf);
+	EXPECT_EQ(gpuDraw.vertexLayout.stride, sizeof(LitVertex));
+	EXPECT_EQ(gpuDraw.baseVertex, 10);
+	EXPECT_EQ(gpuDraw.indexCount, 4U);
+	EXPECT_FLOAT_EQ(gpuDraw.vertexUniforms.worldViewProj[0], 2.0f);
+	EXPECT_FLOAT_EQ(gpuDraw.vertexUniforms.worldViewProj[12], 5.0f);
+	EXPECT_EQ(gpuDraw.vertexUniforms.specularEnable, 1U);
+	EXPECT_EQ(gpuDraw.bindings.uniforms.specularEnable, 1U);
+	EXPECT_EQ(gpuDraw.vertexUniforms.lights[0].enabled, 1U);
+	EXPECT_FLOAT_EQ(gpuDraw.vertexUniforms.lights[0].diffuse[0], 0.8f);
+
+	// DrawPrimitiveUP still uses canonical fallback path seamlessly
+	const LitVertex upVert = { 1.0f, 2.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0xFFFFFFFFU, 0.5f, 0.5f };
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_POINTLIST, 1, &upVert, sizeof(LitVertex)), D3D_OK);
+	EXPECT_EQ(state->drawCalls.size(), 1U);
+
+	ASSERT_EQ(device->SetStreamSource(0, nullptr, 0), D3D_OK);
+	ASSERT_EQ(device->SetIndices(nullptr, 0), D3D_OK);
+	ib->Release();
+	vb->Release();
+	device->Release();
+	EXPECT_TRUE(state->deviceDestroyed);
+	EXPECT_TRUE(state->liveBuffers.empty());
 	d3d8->Release();
 }
 

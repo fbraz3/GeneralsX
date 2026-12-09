@@ -4,9 +4,11 @@ add_library(core_gfx_d3d8_frontend STATIC
     Include/GraphicsDriver/Common/D3D8FormatUtils.h
     Include/GraphicsDriver/Common/D3D8Frontend.h
     Include/GraphicsDriver/Common/D3D8ShaderIR.h
+    Include/GraphicsDriver/Common/D3D8VertexLayout.h
     Source/D3D8FormatUtils.cpp
     Source/D3D8Frontend.cpp
     Source/D3D8ShaderIR.cpp
+    Source/D3D8VertexLayout.cpp
 )
 
 set_property(TARGET core_gfx_d3d8_frontend PROPERTY CXX_STANDARD 20)
