@@ -7,6 +7,7 @@ set(COREI_GOOGLETEST_SRC
     Drivers/D3D8VertexLayoutTest.cpp
     Drivers/GpuSelectionTest.cpp
     Drivers/GraphicsDriverFactoryTest.cpp
+    Drivers/OpenGLDriverTest.cpp
     GameEngine/Common/AsciiStringTest.cpp
     GameEngine/Common/BIGFileSystemTest.cpp
     GameEngine/Common/FileSystemTest.cpp
@@ -40,8 +41,20 @@ if(SAGE_USE_MINIAUDIO AND RTS_BUILD_OPTION_FFMPEG AND NOT EMSCRIPTEN)
     target_include_directories(corei_googletest INTERFACE
         ${CMAKE_SOURCE_DIR}/Core/Drivers/Audio/Miniaudio/Include
     )
-    target_link_libraries(corei_googletest INTERFACE
+    if(SAGE_GFX_OPENGL)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include
+    )
+endif()
+
+target_link_libraries(corei_googletest INTERFACE
         miniaudio_lib
+    )
+endif()
+
+if(SAGE_GFX_OPENGL)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include
     )
 endif()
 

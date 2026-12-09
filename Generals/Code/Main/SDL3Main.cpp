@@ -202,6 +202,7 @@ int main(int argc, char* argv[])
 			}
 
 			// Store window handle globally (cast SDL_Window* to HWND for compatibility)
+			GeneralsX::Graphics::setSDLWindow(TheSDL3Window);
 			ApplicationHWnd = (HWND)TheSDL3Window;
 			fprintf(stderr, "INFO: SDL3 window created successfully\n");
 			if (gfxCaps.supportsSplashScreen) {
@@ -223,6 +224,7 @@ int main(int argc, char* argv[])
 	}
 
 	// Cleanup SDL3 resources
+	GeneralsX::Graphics::setSDLWindow(nullptr);
 	if (TheSDL3Window) {
 		SDL_DestroyWindow(TheSDL3Window);
 		TheSDL3Window = nullptr;

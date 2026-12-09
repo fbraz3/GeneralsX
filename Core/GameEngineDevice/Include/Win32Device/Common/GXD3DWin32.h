@@ -29,6 +29,7 @@
 
 #ifdef SAGE_USE_SDL3
 #include <SDL3/SDL.h>
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "SDL3Device/SDL3SplashScreen.h"
 #endif
 
@@ -92,6 +93,7 @@ inline bool initializeSDL3Window(HINSTANCE hInstance, const char *title, WORD ic
 	}
 
 	attachWindowIcon(outHwnd, hInstance, iconResourceId);
+	GeneralsX::Graphics::setSDLWindow(outWindow);
 
 	fprintf(stderr, "INFO: SDL3 window initialized cleanly (SDL_Window=%p, HWND=%p)\n",
 		static_cast<void *>(outWindow), static_cast<void *>(outHwnd));
@@ -101,6 +103,7 @@ inline bool initializeSDL3Window(HINSTANCE hInstance, const char *title, WORD ic
 inline void shutdownSDL3Window(SDL_Window *&window, HWND &hwnd)
 {
 	gx::SDL3SplashScreen::dismiss();
+	GeneralsX::Graphics::setSDLWindow(nullptr);
 	if (window)
 	{
 		SDL_DestroyWindow(window);

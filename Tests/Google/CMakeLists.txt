@@ -31,10 +31,12 @@ add_executable(graphics_driver_test
     Core/Drivers/D3D8VertexLayoutTest.cpp
     Core/Drivers/GpuSelectionTest.cpp
     Core/Drivers/GraphicsDriverFactoryTest.cpp
+    Core/Drivers/OpenGLDriverTest.cpp
 )
 set_property(TARGET graphics_driver_test PROPERTY CXX_STANDARD 20)
 target_include_directories(graphics_driver_test PRIVATE
     ${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWLib
+    $<$<BOOL:${SAGE_GFX_OPENGL}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include>
 )
 target_link_libraries(graphics_driver_test PRIVATE
     core_config

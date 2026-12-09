@@ -39,6 +39,10 @@
 #include "D3D8NativeGraphicsDriver.h"
 #endif
 
+#ifdef SAGE_GFX_OPENGL
+#include "OpenGLGraphicsDriver.h"
+#endif
+
 #ifdef SAGE_GFX_WEBGPU
 #include "WebGPUGraphicsDriver.h"
 #endif
@@ -126,6 +130,7 @@ const GraphicsDriverDescriptor *findDescriptorById(const char *id)
 std::string s_cliDriver;
 std::string s_configuredDriver;
 std::string s_lastError;
+void *s_sdlWindow = nullptr;
 const GraphicsDriverDescriptor *s_activeDriver = nullptr;
 const GraphicsDriverDescriptor *s_preInitedDriver = nullptr;
 
@@ -240,6 +245,9 @@ const std::vector<const GraphicsDriverDescriptor *> &getRegisteredGraphicsDriver
 #ifdef SAGE_GFX_D3D8_NATIVE
 		list.push_back(&D3D8Native::getDriverDescriptor());
 #endif
+#ifdef SAGE_GFX_OPENGL
+		list.push_back(&OpenGL::getDriverDescriptor());
+#endif
 		list.push_back(&Null::getDriverDescriptor());
 
 		std::stable_sort(list.begin(), list.end(), [](const GraphicsDriverDescriptor *a, const GraphicsDriverDescriptor *b) {
@@ -258,6 +266,16 @@ void setCommandLineGraphicsDriver(const char *driverId)
 void setConfiguredGraphicsDriver(const char *driverId)
 {
 	s_configuredDriver = driverId ? driverId : "";
+}
+
+void setSDLWindow(void *sdlWindow)
+{
+	s_sdlWindow = sdlWindow;
+}
+
+void *getSDLWindow()
+{
+	return s_sdlWindow;
 }
 
 const GraphicsDriverDescriptor *resolveGraphicsDriver(const char *preferredDriver)
@@ -434,6 +452,7 @@ void resetGraphicsDriverStateForTesting()
 	s_cliDriver.clear();
 	s_configuredDriver.clear();
 	s_lastError.clear();
+	s_sdlWindow = nullptr;
 	s_activeDriver = nullptr;
 	s_preInitedDriver = nullptr;
 }

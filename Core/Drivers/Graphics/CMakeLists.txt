@@ -47,6 +47,10 @@ if(SAGE_GFX_D3D8_NATIVE)
     add_subdirectory(D3D8Native)
 endif()
 
+if(SAGE_GFX_OPENGL)
+    add_subdirectory(OpenGL)
+endif()
+
 if(SAGE_GFX_WEBGPU)
     add_subdirectory(WebGPU)
 endif()

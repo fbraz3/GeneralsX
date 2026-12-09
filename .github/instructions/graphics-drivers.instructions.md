@@ -41,6 +41,10 @@ Core/Drivers/Graphics/
 │   ├── CMakeLists.txt
 │   ├── Include/D3D8NativeGraphicsDriver.h
 │   └── Source/D3D8NativeGraphicsDriver.cpp
+├── OpenGL/
+│   ├── CMakeLists.txt               # Links core_gfx_d3d8_frontend onto core_graphics_driver
+│   ├── Include/                     # OpenGLGraphicsDriver.h, OpenGLBackend.h, GLFunctions.h, GLShaders.h
+│   └── Source/                      # OpenGLGraphicsDriver.cpp, OpenGLBackend.cpp, GLFunctions.cpp, GLShaders.cpp
 └── WebGPU/
     ├── CMakeLists.txt               # Defines webgpu_context + webgpu_context_probe and links core_gfx_d3d8_frontend
     ├── Include/
@@ -61,7 +65,7 @@ Core/Drivers/Graphics/
 - **Lifecycle order**:
   1. `CommandLine::parseCommandLineForStartup()` records `-graphicsDriver <id>` via `setCommandLineGraphicsDriver()`.
   2. When `TheGlobalData->getPath_UserData()` is populated, callers push `OptionPreferences::getGraphicsDriver()` via `setConfiguredGraphicsDriver()`.
-  3. Entry points (`SDL3Main.cpp` / `WinMain.cpp`) call `preInitGraphicsDriver()` before `SDL_CreateWindow()`, then query `getActiveGraphicsWindowFlags()` and `getActiveGraphicsDriverCaps()`.
+  3. Entry points (`SDL3Main.cpp` / `WinMain.cpp`) call `preInitGraphicsDriver()` before `SDL_CreateWindow()`, query `getActiveGraphicsWindowFlags()` and `getActiveGraphicsDriverCaps()`, and register/clear the live SDL window pointer via `setSDLWindow()` (`getSDLWindow()` is read by OpenGL/native drivers during device creation).
   4. `W3DDisplay::init()` syncs `OptionPreferences::getGraphicsDriver()` right before `WW3D::Init()` (required for `Generals`, whose `m_userDataDir` is populated during `GlobalData::parseGameDataDefinition()`).
   5. `DX8Wrapper::Init()` calls `createDirect3D8(D3D_SDK_VERSION)` and `DX8Wrapper::Shutdown()` calls `shutdownActiveGraphicsDriver()` *after* `D3DInterface->Release()`.
 
@@ -72,7 +76,7 @@ Core/Drivers/Graphics/
 2. CLI flag `-graphicsDriver <id>` (`setCommandLineGraphicsDriver()`).
 3. `GENERALSX_GRAPHICS_DRIVER` environment variable.
 4. `OptionPreferences::getGraphicsDriver()` (`GraphicsDriver` key in `Options.ini`, pushed via `setConfiguredGraphicsDriver()`).
-5. Highest-priority usable compiled driver (`DXVK`/`D3D8To9`/`WebGPU` `100` -> `D3D8Native` `50` -> `Null` `0`).
+5. Highest-priority usable compiled driver (`DXVK`/`D3D8To9`/`WebGPU` `100` -> `D3D8Native` `50` -> `OpenGL` `40` -> `Null` `0`).
 
 Setting the winning source to `"auto"` (or requesting an unavailable driver) selects the highest-priority usable driver. In `"auto"` mode, if `preInit()` or `createDirect3D8()` fails, `GraphicsDriverFactory.cpp` automatically cascades through remaining non-headless drivers in priority order.
 

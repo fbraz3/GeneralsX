@@ -133,6 +133,16 @@ void setCommandLineGraphicsDriver(const char *driverId);
 void setConfiguredGraphicsDriver(const char *driverId);
 
 /**
+ * Record the active SDL_Window* (opaque void*) so graphics drivers like OpenGL can create contexts.
+ */
+void setSDLWindow(void *sdlWindow);
+
+/**
+ * Retrieve the recorded active SDL_Window* (or nullptr if unset).
+ */
+void *getSDLWindow();
+
+/**
  * Resolve the effective graphics driver descriptor according to selection precedence:
  *   preferredDriver -> CLI (-graphicsDriver) -> GENERALSX_GRAPHICS_DRIVER -> configured Options.ini -> priority.
  */

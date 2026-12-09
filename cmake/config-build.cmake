@@ -58,6 +58,7 @@ add_feature_info(GameSpySupport SAGE_USE_GAMESPY "Using legacy GameSpy networkin
 add_feature_info(DXVKGraphics SAGE_GFX_DXVK "Using DXVK graphics driver (Direct3D 8 -> Vulkan)")
 add_feature_info(D3D8To9Graphics SAGE_GFX_D3D8TO9 "Using embedded d3d8to9 graphics driver (Direct3D 8 -> Direct3D 9)")
 add_feature_info(D3D8NativeGraphics SAGE_GFX_D3D8_NATIVE "Using native Windows Direct3D 8 (D3D8.DLL) graphics driver")
+add_feature_info(OpenGLGraphics SAGE_GFX_OPENGL "Using native OpenGL 3.3 Core graphics driver")
 add_feature_info(WebGPURenderer SAGE_GFX_WEBGPU "Using WebGPU renderer through Emscripten")
 add_feature_info(UpdateCheck SAGE_UPDATE_CHECK "In-game update check via GitHub Releases API")
 add_feature_info(SagePatch RTS_BUILD_OPTION_SAGE_PATCH "Build SagePatch QoL extras (macOS)")
@@ -179,6 +180,10 @@ endif()
 
 if(SAGE_GFX_D3D8_NATIVE)
     target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D8_NATIVE)
+endif()
+
+if(SAGE_GFX_OPENGL)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_OPENGL)
 endif()
 
 if(SAGE_GFX_WEBGPU)
