@@ -193,8 +193,6 @@ private:
 	virtual Keyboard *createKeyboard() = 0;								///< factory for the keyboard
 	virtual Mouse *createMouse() = 0;											///< factory for the mouse
 
-	virtual void setFrameRate(Real msecsPerFrame) = 0;
-
 	// ----------------------------------------------------------------------------------------------
 	struct DrawableTOCEntry
 	{

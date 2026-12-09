@@ -296,6 +296,8 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 
 	TheGameEngine->reset();
 	setGameMode(GAME_NONE);
+	// GeneralsX @feature Captain97r 05/12/2026 Return to the live-game clock after the previous world has been cleared.
+	prepareSimulationRateForGame(DefaultSimulationRate);
 	// GeneralsX @bugfix fbraz3 22/09/2026 Ensure replay playback is terminated when match data is cleared (#315)
 	if (TheRecorder && TheRecorder->isPlaybackMode())
 	{
@@ -894,6 +896,8 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 
 	//DEBUG_ASSERTCRASH(msg->getArgumentCount() == 1 || msg->getArgumentCount() == 2, ("%d arguments to MSG_NEW_GAME", msg->getArgumentCount()));
 	GameMode gameMode = (GameMode)msg->getArgument( 0 )->integer;
+	// GeneralsX @feature Captain97r 05/12/2026 Select the clock before initializing the map and its objects.
+	prepareSimulationRateForGame(gameMode == GAME_REPLAY ? TheRecorder->getPlaybackSimulationRate() : DefaultSimulationRate);
 	Int rankPoints = 0;
 	GameDifficulty diff = DIFFICULTY_NORMAL;
 	if ( msg->getArgumentCount() >= 2 )

@@ -312,19 +312,19 @@ static void calcDirectionToApplyThrust(
 LocomotorTemplate::LocomotorTemplate()
 {
 	// these values mean "make the same as undamaged if not explicitly specified"
-	m_maxSpeedDamaged = -1.0f;
-	m_maxTurnRateDamaged = -1.0f;
-	m_accelerationDamaged = -1.0f;
-	m_liftDamaged = -1.0f;
+	m_maxSpeedDamaged.setFixedValue(-1.0f);
+	m_maxTurnRateDamaged.setFixedValue(-1.0f);
+	m_accelerationDamaged.setFixedValue(-1.0f);
+	m_liftDamaged.setFixedValue(-1.0f);
 
 	m_surfaces = 0;
 	m_maxSpeed = 0.0f;
 	m_maxTurnRate = 0.0f;
 	m_acceleration = 0.0f;
 	m_lift = 0.0f;
-	m_braking = BIGNUM;
+	m_braking.setFixedValue(BIGNUM);
 	m_minSpeed = 0.0f;
-	m_minTurnSpeed = BIGNUM;
+	m_minTurnSpeed.setFixedValue(BIGNUM);
 #if USE_RETAIL_PHYSICS_FORWARD_SPEED_AVERAGE()
 	m_speedScale = DiagonalCompensation2D;
 #endif
@@ -336,7 +336,7 @@ LocomotorTemplate::LocomotorTemplate()
 	m_circlingRadius = 0;
 
 	m_maxThrustAngle = 0;
-	m_speedLimitZ = 999999.0f;
+	m_speedLimitZ.setFixedValue(999999.0f);
 	m_extra2DFriction = 0.0f;
 
 	m_accelPitchLimit = 0;
@@ -424,12 +424,12 @@ void LocomotorTemplate::validate()
 		if (m_minSpeed <= 0.0f)
 		{
 			DEBUG_CRASH(("WINGS should always have positive minSpeeds (otherwise, they hover)"));
-			m_minSpeed = 0.01f;
+			m_minSpeed.setFixedValue(0.01f);
 		}
 		if (m_minTurnSpeed <= 0.0f)
 		{
 			DEBUG_CRASH(("WINGS should always have positive minTurnSpeed"));
-			m_minTurnSpeed = 0.01f;
+			m_minTurnSpeed.setFixedValue(0.01f);
 		}
 	}
 
@@ -446,19 +446,19 @@ void LocomotorTemplate::validate()
 		{
 			// if one of these was omitted, it defaults to zero... just quietly heal it here, rather than crashing
 			DEBUG_LOG(("THRUST locos may not have zero m_maxSpeed; healing..."));
-			m_maxSpeed = 0.01f;
+			m_maxSpeed.setFixedValue(0.01f);
 		}
 		if (m_maxSpeedDamaged <= 0.0f)
 		{
 			// if one of these was omitted, it defaults to zero... just quietly heal it here, rather than crashing
 			DEBUG_LOG(("THRUST locos may not have zero m_maxSpeedDamaged; healing..."));
-			m_maxSpeedDamaged = 0.01f;
+			m_maxSpeedDamaged.setFixedValue(0.01f);
 		}
 		if (m_minSpeed <= 0.0f)
 		{
 			// if one of these was omitted, it defaults to zero... just quietly heal it here, rather than crashing
 			DEBUG_LOG(("THRUST locos may not have zero m_minSpeed; healing..."));
-			m_minSpeed = 0.01f;
+			m_minSpeed.setFixedValue(0.01f);
 		}
 	}
 
@@ -510,12 +510,6 @@ Real LocomotorTemplate::scaleSpeed(Real speed) const
 }
 
 //-------------------------------------------------------------------------------------------------
-static void parseFrictionPerSec( INI* ini, void * /*instance*/, void *store, const void* /*userData*/ )
-{
-	Real fricPerSec = INI::scanReal(ini->getNextToken());
-	Real fricPerFrame = fricPerSec * SECONDS_PER_LOGICFRAME_REAL;
-	*(Real *)store = fricPerFrame;
-}
 
 //-------------------------------------------------------------------------------------------------
 const FieldParse* LocomotorTemplate::getFieldParse() const
@@ -537,7 +531,7 @@ const FieldParse* LocomotorTemplate::getFieldParse() const
 		{ "PreferredHeight", INI::parseReal, nullptr, offsetof(LocomotorTemplate, m_preferredHeight) },
 		{ "PreferredHeightDamping", INI::parseReal, nullptr, offsetof(LocomotorTemplate, m_preferredHeightDamping) },
 		{ "CirclingRadius", INI::parseReal, nullptr, offsetof(LocomotorTemplate, m_circlingRadius) },
-		{ "Extra2DFriction", parseFrictionPerSec, nullptr, offsetof(LocomotorTemplate, m_extra2DFriction) },
+		{ "Extra2DFriction", INI::parseVelocityReal, nullptr, offsetof(LocomotorTemplate, m_extra2DFriction) },
 		{ "SpeedLimitZ", INI::parseVelocityReal, nullptr, offsetof(LocomotorTemplate, m_speedLimitZ) },
 		{ "MaxThrustAngle", INI::parseAngleReal, nullptr, offsetof(LocomotorTemplate, m_maxThrustAngle) },		// yes, angle, not angular-vel
 		{ "ZAxisBehavior", INI::parseIndexList, TheLocomotorBehaviorZNames, offsetof(LocomotorTemplate, m_behaviorZ) },

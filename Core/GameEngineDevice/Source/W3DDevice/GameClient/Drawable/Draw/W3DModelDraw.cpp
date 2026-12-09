@@ -1039,10 +1039,10 @@ W3DModelDrawModuleData::W3DModelDrawModuleData() :
 	const Real SETTLE_RATE = 0.065f;
 
 	m_projectileBoneFeedbackEnabledSlots = 0;
-	m_initialRecoil = INITIAL_RECOIL_RATE;
+	m_initialRecoil.setFixedValue(INITIAL_RECOIL_RATE);
 	m_maxRecoil = MAX_SHIFT;
 	m_recoilDamping = RECOIL_DAMPING;
-	m_recoilSettle = SETTLE_RATE;
+	m_recoilSettle.setFixedValue(SETTLE_RATE);
 
 
   m_receivesDynamicLights = TRUE;

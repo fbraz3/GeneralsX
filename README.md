@@ -88,10 +88,12 @@ cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMU
 cmake --build build/linux64-60hz --target z_generals g_generals
 ```
 
-The selected rate applies to every game mode. Multiplayer peers need matching
+The selected rate applies to new games and recordings. Multiplayer peers need matching
 builds, including private GeneralsOnline games. LAN checks the rate when joining.
-Use the same simulation build to load a save or play a replay. A recorded
-Zero Hour skirmish is available for [cross-platform replay testing](Tests/Replays/README.md).
+Saves require a build with the same simulation rate. Either build can play retail
+30 Hz and same-edition 60 Hz replays. Playback selects the clock from the replay
+header and restores the build default when the replay world closes. See the
+[replay verification instructions](Tests/Replays/README.md).
 
 For complete prerequisites, Docker workflows, and packaging guides, check the Wiki:
 - 📖 [Building on macOS Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-macOS)

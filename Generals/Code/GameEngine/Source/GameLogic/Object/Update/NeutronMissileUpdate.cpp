@@ -58,7 +58,7 @@ static const Real STRAIGHT_DOWN_SLOW_FACTOR = 0.5f;
 NeutronMissileUpdateModuleData::NeutronMissileUpdateModuleData()
 {
 	m_initialDist = 0.0f;
-	m_maxTurnRate = 999.0f;
+	m_maxTurnRate.setFixedValue(999.0f);
 	m_forwardDamping = 0;
 	m_relativeSpeed = 1.0f;
 	m_targetFromDirectlyAbove = 0.0f;

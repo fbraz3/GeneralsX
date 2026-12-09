@@ -49,7 +49,7 @@ DynamicGeometryInfoUpdateModuleData::DynamicGeometryInfoUpdateModuleData()
 	m_finalMajorRadius = 0;
 	m_finalMinorRadius = 0;
 
-	m_transitionTime = 1;
+	m_transitionTime.setFixedValue(1);
 	m_reverseAtTransitionTime = FALSE;
 
 }

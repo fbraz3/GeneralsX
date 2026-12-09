@@ -817,9 +817,8 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 #else	//always allow this cheat key if we're in a replay game.
 	const Bool useFastMode = TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
 #endif
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	return TheFramePacer->takeOfflineLogicFrames(useFastMode);
-#else
+	if (getSimulationRate() == 60)
+		return TheFramePacer->takeOfflineLogicFrames(useFastMode);
 	const Int logicTimeScaleFps = TheFramePacer->getActualLogicTimeScaleFps(logicTimeQueryFlags);
 
 	if (logicTimeScaleFps <= 0)
@@ -850,7 +849,6 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 	}
 
 	return false;
-#endif
 }
 
 /// -----------------------------------------------------------------------------------------------

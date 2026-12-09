@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include "Common/SimulationFileProfile.h"
+#include "Common/SimulationValue.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/networkutil.h"
 
@@ -9,28 +10,59 @@ TEST(FixedSimulationProfile, StockAndExperimentalFilesUseDifferentClocks)
 {
 	using namespace SimulationFileProfile;
 	ASSERT_EQ(6, signatureLength);
-	EXPECT_TRUE(acceptsReplay(replaySignature, signatureLength));
-	EXPECT_FALSE(acceptsReplay(replaySignature, signatureLength - 1));
-	EXPECT_FALSE(acceptsReplay("GX60RP", signatureLength));
-	EXPECT_FALSE(acceptsReplay("GX60R2", signatureLength));
-	EXPECT_FALSE(acceptsReplay("GX60Z3", signatureLength));
-	EXPECT_FALSE(acceptsReplay("GX60G3", signatureLength));
+	EXPECT_EQ(DefaultSimulationRate, replayRate(replaySignature, signatureLength));
+	EXPECT_EQ(30, replayRate("GENREP", signatureLength));
+	EXPECT_EQ(60, replayRate(nativeReplay, signatureLength));
+#if RTS_ZEROHOUR
+	EXPECT_EQ(0, replayRate("GX60G4", signatureLength));
+#else
+	EXPECT_EQ(0, replayRate("GX60Z4", signatureLength));
+#endif
+	EXPECT_EQ(0, replayRate(replaySignature, signatureLength - 1));
+	EXPECT_EQ(0, replayRate("GX60RP", signatureLength));
+	EXPECT_EQ(0, replayRate("GX60R2", signatureLength));
+	EXPECT_EQ(0, replayRate("GX60Z3", signatureLength));
+	EXPECT_EQ(0, replayRate("GX60G3", signatureLength));
 	EXPECT_TRUE(acceptsSave(saveVersion));
 	EXPECT_FALSE(acceptsSave(0x60));
 	EXPECT_FALSE(acceptsSave(0x61));
 #ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	EXPECT_FALSE(acceptsReplay("GENREP", signatureLength));
 	EXPECT_FALSE(acceptsSave(1));
 	EXPECT_FALSE(acceptsSave(2));
 #else
 	EXPECT_STREQ("GENREP", replaySignature);
 	EXPECT_EQ(2, saveVersion);
 	EXPECT_TRUE(acceptsSave(1));
-	EXPECT_FALSE(acceptsReplay("GX60Z4", signatureLength));
-	EXPECT_FALSE(acceptsReplay("GX60G4", signatureLength));
 	EXPECT_FALSE(acceptsSave(0x62));
 	EXPECT_FALSE(acceptsSave(0x63));
 #endif
+}
+
+// GeneralsX @feature Captain97r 05/12/2026 Exercise the map data shared by multiple replay worlds.
+TEST(FixedSimulationProfile, ParsedTimingsFollowEachReplayClock)
+{
+	SimulationFrameValue<UnsignedInt> duration;
+	SimulationFrameValue<UnsignedInt> oneTick;
+	oneTick.setFixedValue(1);
+	SimulationRateValue<Real> speed;
+	SimulationAccelerationValue<Real> acceleration;
+	duration.setMilliseconds(50.0f);
+	speed.setPerSecond(120.0f);
+	acceleration.setPerSecond(3600.0f);
+
+	for (Int rate : {30, 60, 30})
+	{
+		prepareSimulationRateForGame(rate);
+		EXPECT_EQ(rate, getSimulationRate());
+		EXPECT_EQ(1u, static_cast<UnsignedInt>(oneTick));
+		EXPECT_EQ(rate == 30 ? 2u : 3u, static_cast<UnsignedInt>(duration));
+		EXPECT_FLOAT_EQ(120.0f / rate, static_cast<Real>(speed));
+		EXPECT_FLOAT_EQ(3600.0f / (rate * rate), static_cast<Real>(acceleration));
+		EXPECT_FLOAT_EQ(1000.0f / rate, MSEC_PER_LOGICFRAME_REAL);
+	}
+
+	prepareSimulationRateForGame(DefaultSimulationRate);
+	EXPECT_EQ(DefaultSimulationRate, getSimulationRate());
 }
 
 TEST(FixedSimulationProfile, NetworkNegotiationRespectsTheEffectiveRenderCap)
