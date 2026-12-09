@@ -48,17 +48,7 @@
 #endif
 
 #include "dx8wrapper.h"
-#if defined(SAGE_USE_WEBGPU)
-#include "WebGPUDevice/WebGPUD3D8.h"
-#endif
-// GeneralsX @build BenderAI 10/02/2026 - Need LoadLibrary/GetProcAddress/FreeLibrary for dynamic loading
-#ifndef _WIN32
-#include "module_compat.h"
-#endif
-// GeneralsX @build felipebraz 16/02/2026 - Need dlerror() for dlopen() error reporting on Linux
-#ifndef _WIN32
-#include <dlfcn.h>
-#endif
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "dx8fvf.h"
 #include "dx8vertexbuffer.h"
 #include "dx8indexbuffer.h"
@@ -446,8 +436,6 @@ bool								DX8Wrapper::FogEnable									= false;
 D3DCOLOR							DX8Wrapper::FogColor										= 0;
 
 IDirect3D8 *					DX8Wrapper::D3DInterface								= nullptr;
-DX8Wrapper::Direct3DCreate8Fn	DX8Wrapper::Create8Override							= nullptr;
-const char *						DX8Wrapper::Create8OverrideReason					= nullptr;
 IDirect3DDevice8 *			DX8Wrapper::D3DDevice									= nullptr;
 IDirect3DSurface8 *			DX8Wrapper::CurrentRenderTarget						= nullptr;
 IDirect3DSurface8 *			DX8Wrapper::CurrentDepthBuffer						= nullptr;
@@ -479,11 +467,6 @@ bool								_DX8SingleThreaded										= false;
 static DynamicVectorClass<StringClass>					_RenderDeviceNameTable;
 static DynamicVectorClass<StringClass>					_RenderDeviceShortNameTable;
 static DynamicVectorClass<RenderDeviceDescClass>	_RenderDeviceDescriptionTable;
-
-
-typedef IDirect3D8* (WINAPI *Direct3DCreate8Type) (UINT SDKVersion);
-Direct3DCreate8Type	Direct3DCreate8Ptr = nullptr;
-HINSTANCE D3D8Lib = nullptr;
 
 DX8_CleanupHook	 *DX8Wrapper::m_pCleanupHook=nullptr;
 static std::vector<DX8_CleanupHook*> s_cleanupHooks;
@@ -678,78 +661,16 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 	Invalidate_Cached_Render_States();
 
 	if (!lite) {
-#if defined(SAGE_USE_WEBGPU)
-		// GeneralsX @feature Use the browser-native WebGPU D3D8 implementation.
-		D3DInterface = CreateWebGPUDirect3D8();
-		if (!D3DInterface) {
-			fprintf(stderr, "ERROR: DX8Wrapper::Init() - WebGPU D3D8 initialization failed\n");
-			return false;
-		}
-#else
-#ifndef _WIN32
-		// GeneralsX @bugfix fbraz3 12/10/2026 Set default DXVK configuration fallback for D3D8 device resets
-		// In D3D8, swapchain resets (such as fullscreen transitions and window resizing)
-		// do not require exhaustive destruction of all D3DPOOL_DEFAULT subresources.
-		// Set countLosableResources=False and forceSamplerTypeSpecConstants=False if not explicitly configured.
-		if (!getenv("DXVK_CONFIG")) {
-			setenv("DXVK_CONFIG", "d3d9.countLosableResources = False; d3d9.forceSamplerTypeSpecConstants = False", 0);
-		}
-#endif
-		// GeneralsX @build BenderAI 10/02/2026 - Platform-specific DLL/SO/DYLIB loading (Phase 5: macOS)
-#ifdef _WIN32
-		// GeneralsX @feature Copilot 25/11/2026 Compatibility graphics (d3d8to9 override) skips loading D3D8.DLL.
-		D3D8Lib = Is_Compat_D3D9() ? nullptr : LoadLibrary("D3D8.DLL");
-#elif defined(__APPLE__)
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.dylib (macOS)...\n");
-		D3D8Lib = LoadLibrary("libdxvk_d3d8.dylib");
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
-		if (D3D8Lib == nullptr) {
-			const char* error = dlerror();
-			fprintf(stderr, "ERROR: DX8Wrapper::Init() - dlerror(): %s\n", error ? error : "unknown");
-		}
-#else
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.so (Linux)...\n");
-		D3D8Lib = LoadLibrary("libdxvk_d3d8.so");
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
-		if (D3D8Lib == nullptr) {
-			const char* error = dlerror();
-			fprintf(stderr, "ERROR: DX8Wrapper::Init() - dlerror(): %s\n", error ? error : "unknown");
-		}
-#endif
-
-		if (D3D8Lib == nullptr && !Is_Compat_D3D9()) {
-			fprintf(stderr, "ERROR: DX8Wrapper::Init() - Failed to load D3D8 library\n");
-			return false;	// Return false at this point if init failed
-		}
-
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Getting Direct3DCreate8 function pointer...\n");
-		Direct3DCreate8Ptr = Is_Compat_D3D9() ? Create8Override : (Direct3DCreate8Type) GetProcAddress(D3D8Lib, "Direct3DCreate8");
-		if (Direct3DCreate8Ptr == nullptr) {
-			fprintf(stderr, "ERROR: DX8Wrapper::Init() - Failed to get Direct3DCreate8 function\n");
-			Shutdown();
-			return false;
-		}
-
-		/*
-		** Create the D3D interface object
-		*/
 		WWDEBUG_SAY(("Create Direct3D8"));
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - About to call Direct3DCreate8(D3D_SDK_VERSION=%d)\n", D3D_SDK_VERSION);
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Window handle: %p\n", hwnd);
-		{
-			// TheSuperHackers @bugfix xezon 13/06/2025 Front load the system dbghelp.dll to prevent
-			// the graphics driver from potentially loading the old game dbghelp.dll and then crashing the game process.
-			DbgHelpGuard dbgHelpGuard;
+		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Creating Direct3D8 via graphics driver (%s), window=%p\n",
+			GeneralsX::Graphics::getActiveGraphicsDriverName(), hwnd);
 
-			D3DInterface = Direct3DCreate8Ptr(D3D_SDK_VERSION);		// TODO: handle failure cases...
-		}
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Direct3DCreate8 returned: %p\n", (void*)D3DInterface);
+		D3DInterface = GeneralsX::Graphics::createDirect3D8(D3D_SDK_VERSION);
 		if (D3DInterface == nullptr) {
-			fprintf(stderr, "ERROR: DX8Wrapper::Init() - Direct3DCreate8 returned NULL\n");
+			fprintf(stderr, "ERROR: DX8Wrapper::Init() - Graphics driver failed to create Direct3D8 interface\n");
 			Shutdown();
-			return(false);
+			return false;
 		}
-#endif
 		IsInitted = true;
 
 		/*
@@ -789,10 +710,7 @@ void DX8Wrapper::Shutdown()
 		}
 	}
 
-	if (D3D8Lib) {
-		FreeLibrary(D3D8Lib);
-		D3D8Lib = nullptr;
-	}
+	GeneralsX::Graphics::shutdownActiveGraphicsDriver();
 
 	_RenderDeviceNameTable.Clear();		 // note - Delete_All() resizes the vector, causing a reallocation.  Clear is better. jba.
 	_RenderDeviceShortNameTable.Clear();
@@ -1500,8 +1418,8 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	_PresentParameters.Flags=0;											// We're not going to lock the backbuffer
 
 	_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_DEFAULT;
-	// GeneralsX @feature fbraz 25/11/2026 Compatibility graphics presents immediately without vsync throttling
-	if (Is_Compat_D3D9())
+	// GeneralsX @feature fbraz 25/11/2026 Backends like d3d8to9 present immediately without vsync throttling
+	if (GeneralsX::Graphics::getActiveGraphicsDriverCaps().preferImmediatePresent)
 		_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
 	_PresentParameters.FullScreen_RefreshRateInHz = D3DPRESENT_RATE_DEFAULT;
 
@@ -1584,8 +1502,8 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	/*
 	** Check the devices support for the requested MSAA mode then setup the multi sample type
 	*/
-	// GeneralsX @feature fbraz 25/11/2026 Compatibility graphics (d3d8to9) renders without MSAA
-	if (Is_Compat_D3D9())
+	// GeneralsX @feature fbraz 25/11/2026 Backends without native MSAA render without MSAA
+	if (!GeneralsX::Graphics::getActiveGraphicsDriverCaps().supportsNativeMSAA)
 		MultiSampleAntiAliasing = D3DMULTISAMPLE_NONE;
 	if (MultiSampleAntiAliasing > D3DMULTISAMPLE_NONE) {
 		const D3DMULTISAMPLE_TYPE requestedMode = MultiSampleAntiAliasing;

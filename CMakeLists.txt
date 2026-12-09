@@ -56,8 +56,11 @@ include(cmake/debug_strip.cmake)
 
 include(FetchContent)
 
+# GeneralsX @build Mr. Meeseeks 08/12/2026 Normalize graphics driver options early.
+include(cmake/graphics-options.cmake)
+
 # GeneralsX @feature Configure WebAssembly and WebGPU before backend selection.
-if(SAGE_USE_WEBGPU)
+if(SAGE_GFX_WEBGPU)
     include(cmake/webgpu.cmake)
 endif()
 
@@ -66,25 +69,15 @@ if(MINGW)
     include(cmake/mingw.cmake)
 endif()
 
-# Always include DX8 headers (needed for both Windows and Linux builds)
-# On Windows: min-dx8-sdk headers
-# On Linux: DXVK headers (for D3D8→Vulkan translation)
-include(cmake/dx8.cmake)
+# Always include Direct3D 8 API headers (decoupled from DXVK runtime)
+include(cmake/d3d8-headers.cmake)
+include(cmake/dxvk.cmake)
 
 # GeneralsX @build BenderAI 10/02/2026
-# Linux/macOS port: Make DXVK headers accessible globally so Core libraries
+# Linux/macOS port: Make D3D8/Wine compatibility headers accessible globally so Core libraries
 # (Debug, WWLib, WWMath, etc.) can access platform compatibility and Windows base types
-if(UNIX)
-    if(APPLE)
-        include_directories(
-            ${dxvk_SOURCE_DIR}/include/native
-            ${dxvk_SOURCE_DIR}/include/native/windows
-            ${dxvk_SOURCE_DIR}/include/native/directx
-            ${dxvk_SOURCE_DIR}/include/vulkan
-        )
-    else()
-        include_directories(${dxvk_SOURCE_DIR}/include/dxvk)
-    endif()
+if(UNIX AND SAGE_D3D8_HEADER_INCLUDE_DIRS)
+    include_directories(${SAGE_D3D8_HEADER_INCLUDE_DIRS})
 endif()
 
 # SDL3 windowing/input for Linux builds (Phase 1)
@@ -180,6 +173,9 @@ if(RTS_BUILD_ZEROHOUR)
     if(TARGET sage_patch)
         add_dependencies(z_generals sage_patch)
     endif()
+    if(TARGET dxvk_d3d8_install)
+        add_dependencies(z_generals dxvk_d3d8_install)
+    endif()
     add_dependencies(z_generals generalsx_big)
 endif()
 
@@ -187,6 +183,9 @@ if(RTS_BUILD_GENERALS)
     add_subdirectory(Generals)
     if(TARGET sage_patch)
         add_dependencies(g_generals sage_patch)
+    endif()
+    if(TARGET dxvk_d3d8_install)
+        add_dependencies(g_generals dxvk_d3d8_install)
     endif()
     add_dependencies(g_generals generalsx_big)
 endif()

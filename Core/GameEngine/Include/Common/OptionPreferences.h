@@ -194,4 +194,8 @@ public:
 	// GeneralsX @feature Mr. Meeseeks 12/06/2026 Audio driver selection preference
 	AsciiString getAudioDriver() const;
 	void setAudioDriver(const AsciiString &driver);
+
+	// GeneralsX @feature Mr. Meeseeks 08/12/2026 Graphics driver selection preference
+	AsciiString getGraphicsDriver() const;
+	void setGraphicsDriver(const AsciiString &driver);
 };

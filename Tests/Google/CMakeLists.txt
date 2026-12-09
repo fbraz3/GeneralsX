@@ -22,3 +22,15 @@ if(RTS_BUILD_GENERALS)
     )
     add_test(NAME g_googletest COMMAND g_googletest)
 endif()
+
+# Standalone cross-platform graphics driver factory test (free of Windows-only WWAudio)
+add_executable(graphics_driver_test
+    Core/Drivers/GraphicsDriverFactoryTest.cpp
+)
+target_link_libraries(graphics_driver_test PRIVATE
+    core_config
+    corei_graphics_driver_public
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME graphics_driver_test COMMAND graphics_driver_test)

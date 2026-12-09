@@ -297,5 +297,6 @@ The `**` at applyTo means all files, you MUST load it everytime.
 | [.github/instructions/scripts.instructions.md](.github/instructions/scripts.instructions.md) | `scripts/**` | Script organization and naming |
 | [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
 | [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
+| [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md) | `Core/Drivers/Graphics/**,Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp,Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp,GeneralsMD/Code/Main/SDL3Main.cpp,Generals/Code/Main/SDL3Main.cpp,GeneralsMD/Code/Main/WinMain.cpp,Generals/Code/Main/WinMain.cpp` | Modular graphics driver descriptors, isolation, and factory rules |
 
 Update this table when instruction files are added, removed, or renamed.

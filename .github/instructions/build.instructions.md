@@ -45,6 +45,16 @@ cmake --preset mingw-w64-i686
 cmake --build build/mingw-w64-i686 --target z_generals
 ```
 
+## Graphics Driver Options & D3D8 Header Separation
+
+- `cmake/graphics-options.cmake`: Declares and normalizes per-driver CMake options:
+  - `SAGE_GFX_DXVK` — DXVK (Direct3D 8 → Vulkan) runtime on Linux and macOS (default `ON` on Linux, `${SAGE_USE_MOLTENVK}` on macOS, `OFF` on Windows/Emscripten).
+  - `SAGE_GFX_D3D8TO9` — Embedded `d3d8to9` (Direct3D 8 → Direct3D 9) on Windows x64 (default `ON` on MSVC x64).
+  - `SAGE_GFX_D3D8_NATIVE` — Native Windows Direct3D 8 (`D3D8.DLL`) (default `ON` on Windows).
+  - `SAGE_GFX_WEBGPU` — Emscripten WebGPU backend (synchronized with `SAGE_USE_WEBGPU`).
+- `cmake/d3d8-headers.cmake`: Provides the header-only `d3d8_headers` `INTERFACE` target (`d3d8.h`, `d3d8types.h`, `d3d8caps.h`, and Unix `windows_base.h`) without requiring Meson, Vulkan SDK, or DXVK compilation.
+- `cmake/dxvk.cmake`: Conditionally builds/fetches the DXVK runtime libraries only when `SAGE_GFX_DXVK=ON`. (`cmake/dx8.cmake` remains as a thin compatibility wrapper.)
+
 ## DXVK Source of Truth (macOS)
 
 - DXVK fixes must live in `generalsx-dxvk` and be pushed to the fork branch `generalsx-macos-v2.6`.

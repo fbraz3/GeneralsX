@@ -18,11 +18,6 @@ option(SAGE_USE_SDL3 "Use SDL3 for windowing/input (Linux/macOS)" OFF)
 option(SAGE_USE_OPENAL "Use OpenAL for audio backend (Linux/macOS) [LEGACY/DEPRECATED]" OFF)
 option(SAGE_USE_MINIAUDIO "Use MiniAudio for audio backend (Linux/macOS)" OFF)
 option(SAGE_USE_GAMESPY "Enable legacy GameSpy networking" ON)
-option(SAGE_USE_WEBGPU "Use WebGPU through Emscripten" OFF)
-
-if(SAGE_USE_WEBGPU AND NOT EMSCRIPTEN)
-    message(FATAL_ERROR "SAGE_USE_WEBGPU requires the Emscripten toolchain")
-endif()
 
 # GeneralsX @feature BenderAI 21/04/2026 In-game update checker via GitHub Releases API (SDL3+libcurl builds only)
 # Default ON when SDL3 is enabled, but only if the user has not explicitly set SAGE_UPDATE_CHECK.
@@ -31,8 +26,7 @@ if(NOT DEFINED CACHE{SAGE_UPDATE_CHECK})
     set(SAGE_UPDATE_CHECK "${SAGE_USE_SDL3}" CACHE BOOL "Enable in-game update check via GitHub Releases API")
 endif()
 
-# macOS port option (Phase 5)
-option(SAGE_USE_MOLTENVK "Use MoltenVK for Vulkan on macOS (Phase 5 macOS port)" OFF)
+# Note: SAGE_USE_DX8, SAGE_USE_MOLTENVK, SAGE_USE_WEBGPU, and SAGE_GFX_* are declared in cmake/graphics-options.cmake.
 
 # SagePatch — optional QoL features for casual play (screenshot, cursor lock,
 # brightness, camera/scroll INI overrides). Compiles to a separate shared lib
@@ -61,7 +55,10 @@ add_feature_info(SDL3Windowing SAGE_USE_SDL3 "Using SDL3 for windowing (Linux/ma
 add_feature_info(OpenALAudio SAGE_USE_OPENAL "Using OpenAL for audio (Legacy/Deprecated)")
 add_feature_info(MiniAudioAudio SAGE_USE_MINIAUDIO "Using MiniAudio for audio (Linux/macOS - Primary)")
 add_feature_info(GameSpySupport SAGE_USE_GAMESPY "Using legacy GameSpy networking")
-add_feature_info(WebGPURenderer SAGE_USE_WEBGPU "Using WebGPU renderer through Emscripten")
+add_feature_info(DXVKGraphics SAGE_GFX_DXVK "Using DXVK graphics driver (Direct3D 8 -> Vulkan)")
+add_feature_info(D3D8To9Graphics SAGE_GFX_D3D8TO9 "Using embedded d3d8to9 graphics driver (Direct3D 8 -> Direct3D 9)")
+add_feature_info(D3D8NativeGraphics SAGE_GFX_D3D8_NATIVE "Using native Windows Direct3D 8 (D3D8.DLL) graphics driver")
+add_feature_info(WebGPURenderer SAGE_GFX_WEBGPU "Using WebGPU renderer through Emscripten")
 add_feature_info(UpdateCheck SAGE_UPDATE_CHECK "In-game update check via GitHub Releases API")
 add_feature_info(SagePatch RTS_BUILD_OPTION_SAGE_PATCH "Build SagePatch QoL extras (macOS)")
 add_feature_info(Tests RTS_BUILD_OPTION_TESTS "Building the unit tests")
@@ -172,8 +169,20 @@ if(SAGE_USE_GAMESPY)
     target_compile_definitions(core_config INTERFACE SAGE_USE_GAMESPY)
 endif()
 
-if(SAGE_USE_WEBGPU)
-    target_compile_definitions(core_config INTERFACE SAGE_USE_WEBGPU)
+if(SAGE_GFX_DXVK)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_DXVK)
+endif()
+
+if(SAGE_GFX_D3D8TO9)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D8TO9)
+endif()
+
+if(SAGE_GFX_D3D8_NATIVE)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D8_NATIVE)
+endif()
+
+if(SAGE_GFX_WEBGPU)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_WEBGPU SAGE_USE_WEBGPU)
     target_link_libraries(core_config INTERFACE webgpu_runtime)
 endif()
 
@@ -193,7 +202,7 @@ endif()
 
 # macOS MoltenVK detection (Phase 5)
 # GeneralsX @build BenderAI 24/02/2026 - Phase 5 macOS port
-if(APPLE AND SAGE_USE_MOLTENVK)
+if(APPLE AND SAGE_USE_MOLTENVK AND SAGE_GFX_DXVK)
     find_package(Vulkan REQUIRED COMPONENTS MoltenVK)
     if(NOT Vulkan_FOUND)
         message(FATAL_ERROR "MoltenVK not found. Install from https://vulkan.lunarg.com/sdk/home#mac (LunarG installer to ~/VulkanSDK/<version>/macOS)")

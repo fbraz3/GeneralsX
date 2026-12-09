@@ -24,6 +24,7 @@
 #include "PreRTS.h"
 
 #include "AudioDriver/AudioDriver.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/OptionPreferences.h"
@@ -97,6 +98,7 @@ static NameKeyType checkCommandDragScrollID = NAMEKEY_INVALID;
 static NameKeyType checkUltrawideHorPlusID = NAMEKEY_INVALID;
 static NameKeyType sliderUltrawideMaxFOVID = NAMEKEY_INVALID;
 static NameKeyType checkUltrawideUIID = NAMEKEY_INVALID;
+static NameKeyType comboGraphicsDriverID = NAMEKEY_INVALID;
 static NameKeyType comboAudioDriverID = NAMEKEY_INVALID;
 
 static NameKeyType buttonDefaultsID = NAMEKEY_INVALID;
@@ -112,6 +114,8 @@ static GameWindow *checkCommandDragScroll = nullptr;
 static GameWindow *checkUltrawideHorPlus = nullptr;
 static GameWindow *sliderUltrawideMaxFOV = nullptr;
 static GameWindow *checkUltrawideUI = nullptr;
+static GameWindow *comboGraphicsDriver = nullptr;
+static GameWindow *labelGraphicsDriverActive = nullptr;
 static GameWindow *comboAudioDriver = nullptr;
 static GameWindow *labelAudioDriverActive = nullptr;
 static GameWindow *labelControlsEmpty = nullptr;
@@ -169,6 +173,21 @@ static void updateUltrawideMaxFOVLabel()
 	UnicodeString text;
 	text.format(L"%ls: %d", TheGameText->fetch("GUI:UltrawideMaxFOV").str(), GadgetSliderGetPosition(sliderUltrawideMaxFOV));
 	GadgetStaticTextSetText(label, text);
+}
+
+//-------------------------------------------------------------------------------------------------
+static void updateGraphicsDriverActiveLabel()
+{
+	if (!labelGraphicsDriverActive)
+		return;
+
+	UnicodeString activePrefix = TheGameText->fetch("GUI:GraphicsDriverActive");
+	UnicodeString activeName;
+	activeName.translate(AsciiString(GeneralsX::Graphics::getGraphicsDriverDisplayName(GeneralsX::Graphics::getActiveGraphicsDriverName())));
+
+	UnicodeString text;
+	text.format(L"%ls: %ls", activePrefix.str(), activeName.str());
+	GadgetStaticTextSetText(labelGraphicsDriverActive, text);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -314,6 +333,40 @@ static void selectTab(TabIndex tab)
 }
 
 //-------------------------------------------------------------------------------------------------
+static void populateGraphicsDriverCombo()
+{
+	if (!comboGraphicsDriver)
+		return;
+
+	GadgetComboBoxReset(comboGraphicsDriver);
+
+	const std::vector<const char *> drivers = GeneralsX::Graphics::getAvailableGraphicsDrivers();
+	const AsciiString rawSavedDriver = pref ? pref->getGraphicsDriver() : AsciiString("auto");
+	const AsciiString savedDriver = (stricmp(rawSavedDriver.str(), "none") == 0)
+		? AsciiString("null")
+		: rawSavedDriver;
+	const Color itemColor = GameMakeColor(255, 255, 255, 255);
+
+	Int selectedIndex = 0;
+	for (size_t i = 0; i < drivers.size(); ++i)
+	{
+		const char *driverId = drivers[i];
+		UnicodeString displayLabel;
+		displayLabel.translate(AsciiString(GeneralsX::Graphics::getGraphicsDriverDisplayName(driverId)));
+
+		const Int entryIdx = GadgetComboBoxAddEntry(comboGraphicsDriver, displayLabel, itemColor);
+		if (entryIdx >= 0)
+		{
+			GadgetComboBoxSetItemData(comboGraphicsDriver, entryIdx, const_cast<char *>(driverId));
+			if (stricmp(savedDriver.str(), driverId) == 0)
+				selectedIndex = entryIdx;
+		}
+	}
+
+	GadgetComboBoxSetSelectedPos(comboGraphicsDriver, selectedIndex);
+}
+
+//-------------------------------------------------------------------------------------------------
 static void populateAudioDriverCombo()
 {
 	if (!comboAudioDriver)
@@ -438,6 +491,18 @@ static void saveOptions()
 	if (checkUltrawideUI)
 		pref->setUltrawideUIEnabled(GadgetCheckBoxIsChecked(checkUltrawideUI));
 
+	if (comboGraphicsDriver)
+	{
+		Int selectedIndex = -1;
+		GadgetComboBoxGetSelectedPos(comboGraphicsDriver, &selectedIndex);
+		if (selectedIndex >= 0)
+		{
+			const char *driverId = static_cast<const char *>(GadgetComboBoxGetItemData(comboGraphicsDriver, selectedIndex));
+			if (driverId && driverId[0] != '\0')
+				pref->setGraphicsDriver(AsciiString(driverId));
+		}
+	}
+
 	if (comboAudioDriver)
 	{
 		Int selectedIndex = -1;
@@ -486,6 +551,9 @@ static void setDefaults()
 	if (checkUltrawideUI)
 		GadgetCheckBoxSetChecked(checkUltrawideUI, FALSE);
 
+	if (comboGraphicsDriver)
+		GadgetComboBoxSetSelectedPos(comboGraphicsDriver, 0);
+
 	if (comboAudioDriver)
 		GadgetComboBoxSetSelectedPos(comboAudioDriver, 0);
 }
@@ -523,6 +591,7 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkUltrawideHorPlusID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckUltrawideHorPlus");
 	sliderUltrawideMaxFOVID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderUltrawideMaxFOV");
 	checkUltrawideUIID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckUltrawideUI");
+	comboGraphicsDriverID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ComboGraphicsDriver");
 	comboAudioDriverID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ComboAudioDriver");
 
 	buttonDefaultsID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonDefaults");
@@ -538,6 +607,8 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkUltrawideHorPlus = TheWindowManager->winGetWindowFromId(nullptr, checkUltrawideHorPlusID);
 	sliderUltrawideMaxFOV = TheWindowManager->winGetWindowFromId(nullptr, sliderUltrawideMaxFOVID);
 	checkUltrawideUI = TheWindowManager->winGetWindowFromId(nullptr, checkUltrawideUIID);
+	comboGraphicsDriver = TheWindowManager->winGetWindowFromId(nullptr, comboGraphicsDriverID);
+	labelGraphicsDriverActive = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelGraphicsDriverActive"));
 	comboAudioDriver = TheWindowManager->winGetWindowFromId(nullptr, comboAudioDriverID);
 	labelAudioDriverActive = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelAudioDriverActive"));
 	labelControlsEmpty = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelControlsEmpty"));
@@ -626,6 +697,7 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	if (checkUltrawideUI)
 		GadgetCheckBoxSetChecked(checkUltrawideUI, pref->getUltrawideUIEnabled());
 
+	populateGraphicsDriverCombo();
 	populateAudioDriverCombo();
 
 	// Localized texts
@@ -644,6 +716,9 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckAdvancedShadows", "GUI:AdvancedShadows");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckAdvancedLighting", "GUI:AdvancedLighting");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckEnablePostProcessing", "GUI:EnablePostProcessing");
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsDriver", "GUI:GraphicsDriverLabel");
+	updateGraphicsDriverActiveLabel();
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsDriverNote", "GUI:GraphicsDriverRestartNote");
 
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelAudioTitle", "GUI:AudioDriverOptions");
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelAudioDriver", "GUI:AudioDriverLabel");
@@ -701,6 +776,8 @@ void GeneralsXMenuShutdown(WindowLayout *layout, void *userData)
 	checkUltrawideHorPlus = nullptr;
 	sliderUltrawideMaxFOV = nullptr;
 	checkUltrawideUI = nullptr;
+	comboGraphicsDriver = nullptr;
+	labelGraphicsDriverActive = nullptr;
 	comboAudioDriver = nullptr;
 	labelAudioDriverActive = nullptr;
 	labelControlsEmpty = nullptr;

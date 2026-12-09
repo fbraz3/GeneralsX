@@ -19,7 +19,7 @@
 /*
 ** SDL3Main.cpp
 **
-** Entry point for Linux builds using SDL3 windowing and DXVK graphics.
+** Entry point for POSIX/Emscripten builds using SDL3 windowing and modular graphics drivers.
 **
 ** TheSuperHackers @feature CnC_Generals_Linux 07/02/2026
 ** Entry point replaces WinMain() for Linux builds.
@@ -30,13 +30,11 @@
 
 // SYSTEM INCLUDES
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
 #include <cstdio>
 #include <unistd.h>   // _exit()
-#include <glob.h>     // glob() for Vulkan ICD discovery
 
 // USER INCLUDES (match WinMain.cpp pattern)
 #include "Lib/BaseType.h"
@@ -46,14 +44,12 @@
 #include "Common/GameEngine.h"
 #include "Common/GameMemory.h"
 #include "Common/Debug.h"
+#include "Common/OptionPreferences.h"
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
 #include "SDL3GameEngine.h"
 #include "SDL3Device/SDL3SplashScreen.h"
 #include "AudioDriver/AudioDriver.h"
-
-// DXVK WSI
-#define DXVK_WSI_SDL3 1
-#include <wsi/native_wsi.h>
+#include "GraphicsDriver/GraphicsDriver.h"
 
 // CRITICAL SECTIONS (Linux needs these too)
 static CriticalSection critSec1;
@@ -91,77 +87,6 @@ const Char *g_strFile = "data/Generals.str";     ///< STR file path
 extern Int GameMain();
 
 /**
- * FilterSoftwareVulkanICDs
- *
- * Sets VK_DRIVER_FILES to only hardware Vulkan ICDs, excluding LLVMpipe/lavapipe.
- *
- * Workaround for Mesa/LLVM 20.x bug: libvulkan_lvp.so (LLVMpipe Vulkan ICD) crashes
- * during dlopen() static initialization with a null-ptr deref in llvm::Regex::Regex().
- * The Vulkan loader loads ALL ICDs found in the ICD directories when
- * vkEnumerateInstanceExtensionProperties() is called, which triggers the crash.
- * Filtering hardware-only ICDs via VK_DRIVER_FILES prevents loading libvulkan_lvp.so.
- *
- * Only applied when neither VK_DRIVER_FILES nor VK_ICD_FILENAMES is already set,
- * so the user can always override by setting those variables externally.
- *
- * GeneralsX @bugfix BenderAI 06/03/2026
- */
-static void FilterSoftwareVulkanICDs()
-{
-	if (getenv("VK_DRIVER_FILES") || getenv("VK_ICD_FILENAMES")) {
-		return;
-	}
-
-	auto icd_is_software = [](const char *name) -> bool {
-		char low[256] = "";
-		for (int i = 0; name[i] && i < 255; ++i) {
-			low[i] = (char)tolower((unsigned char)name[i]);
-		}
-		return strstr(low, "lvp") || strstr(low, "lavapipe") || strstr(low, "softpipe") || strstr(low, "llvmpipe");
-	};
-
-	static char hw_icds[4096] = "";
-	const char *patterns[] = {
-		"/usr/share/vulkan/icd.d/*.json",
-		"/etc/vulkan/icd.d/*.json",
-		nullptr
-	};
-
-	glob_t gl = {};
-	int gflags = 0;
-	for (int i = 0; patterns[i]; ++i) {
-		if (glob(patterns[i], gflags, nullptr, &gl) == 0) {
-			gflags = GLOB_APPEND;
-		}
-	}
-
-	bool found_hw = false;
-	for (size_t i = 0; i < gl.gl_pathc; ++i) {
-		const char *path = gl.gl_pathv[i];
-		const char *base = strrchr(path, '/');
-		base = base ? base + 1 : path;
-		if (icd_is_software(base)) {
-			fprintf(stderr, "INFO: Vulkan ICD filter: skipping software ICD '%s'\n", base);
-			continue;
-		}
-		if (found_hw) {
-			strncat(hw_icds, ":", sizeof(hw_icds) - strlen(hw_icds) - 1);
-		}
-		strncat(hw_icds, path, sizeof(hw_icds) - strlen(hw_icds) - 1);
-		found_hw = true;
-	}
-	globfree(&gl);
-
-	if (found_hw) {
-		setenv("VK_DRIVER_FILES", hw_icds, 1);
-		fprintf(stderr, "INFO: Vulkan ICD filter: VK_DRIVER_FILES=%s\n", hw_icds);
-	} else {
-		fprintf(stderr, "WARNING: Vulkan ICD filter: no hardware ICDs found, LLVMpipe exclusion skipped\n");
-		fprintf(stderr, "WARNING: If startup crashes in libvulkan_lvp.so, set VK_DRIVER_FILES manually\n");
-	}
-}
-
-/**
  * CreateGameEngine
  *
  * Factory function for SDL3GameEngine on Linux.
@@ -196,8 +121,8 @@ int main(int argc, char* argv[])
 	__argv = argv;
 
 	fprintf(stderr, "=================================================\n");
-	fprintf(stderr, " Command & Conquer Generals: Zero Hour (Linux)\n");
-	fprintf(stderr, " SDL3 + DXVK Build\n");
+	fprintf(stderr, " Command & Conquer Generals: Zero Hour\n");
+	fprintf(stderr, " SDL3 Modular Graphics & Audio Build\n");
 	fprintf(stderr, "=================================================\n\n");
 
 	try {
@@ -222,61 +147,38 @@ int main(int argc, char* argv[])
 		CommandLine::parseCommandLineForStartup();
 
 		// GeneralsX @bugfix Copilot 17/05/2026 Skip SDL3 window bootstrap for CLI/headless replay execution.
-#if defined(SAGE_USE_WEBGPU)
+#if defined(__EMSCRIPTEN__)
 		setenv("CNC_GENERALS_ZH_PATH", "/GeneralsZH", 0);
 		setenv("CNC_GENERALS_PATH", "/Generals", 0);
 #endif
 		const bool isHeadlessMode = (TheGlobalData != nullptr && TheGlobalData->m_headless);
 		if (isHeadlessMode) {
-			fprintf(stderr, "INFO: Headless mode detected, skipping SDL3 video/Vulkan window initialization\n");
+			fprintf(stderr, "INFO: Headless mode detected, skipping SDL3 video/graphics window initialization\n");
 		} else {
 
-		// GeneralsX @bugfix felipebraz 16/02/2026
-		// Initialize SDL3 and Vulkan BEFORE creating GameEngine (fighter19 pattern)
-		// This prevents LLVM SIGSEGV crash during Vulkan driver enumeration
-		// Must be done here, not in SDL3GameEngine::init() which is too late
+		if (TheGlobalData != nullptr && !TheGlobalData->getPath_UserData().isEmpty()) {
+			OptionPreferences prefs;
+			GeneralsX::Graphics::setConfiguredGraphicsDriver(prefs.getGraphicsDriver().str());
+		}
+
+		// Initialize SDL3 and modular graphics/audio drivers BEFORE creating GameEngine.
 		fprintf(stderr, "INFO: Initializing SDL3 video subsystem...\n");
 		if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
 			fprintf(stderr, "FATAL: Failed to initialize SDL3: %s\n", SDL_GetError());
 			return 1;
 		}
 
-		// Set DXVK WSI driver before loading Vulkan
-#if defined(SAGE_USE_WEBGPU)
-		setenv("CNC_GENERALS_ZH_PATH", "/GeneralsZH", 1);
-		setenv("CNC_GENERALS_PATH", "/Generals", 1);
-#else
-		setenv("DXVK_WSI_DRIVER", "SDL3", 1);
-
-		// GeneralsX @bugfix BenderAI 06/03/2026 - Exclude LLVMpipe Vulkan ICD before loading Vulkan.
-		// libvulkan_lvp.so crashes during static initialization with LLVM 20.x when the Vulkan
-		// loader enumerates all ICDs. Restrict to hardware ICDs first.
-		FilterSoftwareVulkanICDs();
+		GeneralsX::Graphics::preInitGraphicsDriver();
 		GeneralsX::Audio::preInitAudioDriver();
 
-		// Load Vulkan library for DXVK DirectX8→Vulkan translation
-		fprintf(stderr, "INFO: Loading Vulkan library...\n");
-		if (!SDL_Vulkan_LoadLibrary(nullptr)) {
-			fprintf(stderr, "WARNING: Failed to load Vulkan: %s\n", SDL_GetError());
-			fprintf(stderr, "WARNING: Continuing without Vulkan (may use software rendering)\n");
+		// Create SDL3 window using flags provided by the active graphics driver
+		fprintf(stderr, "INFO: Creating SDL3 window (graphics driver: %s)...\n",
+			GeneralsX::Graphics::getActiveGraphicsDriverName());
+		Uint32 windowFlags = GeneralsX::Graphics::getActiveGraphicsWindowFlags();
+		if (windowFlags == 0u) {
+			windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
 		}
-#endif
-
-		// Create SDL3 window
-		fprintf(stderr, "INFO: Creating SDL3 window...\n");
-#if defined(SAGE_USE_WEBGPU)
-		// Browser canvas size is synced by WebGPUContext/W3DDisplay; avoid SDL_WINDOW_RESIZABLE so CSS letterboxing does not skew mouse scaling.
-		Uint32 windowFlags = SDL_WINDOW_HIDDEN;
-#else
-		Uint32 windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
-#endif
-#ifdef __APPLE__
-		// GeneralsX @bugfix macOS HiDPI: request a native-resolution (Retina) Metal drawable so the
-		// DXVK swapchain renders at physical pixels instead of being upscaled by the compositor.
-		// Requires NSHighResolutionCapable=true in the app bundle, the DXVK SDL3 WSI querying pixels
-		// (SDL_GetWindowSizeInPixels), and the density-aware pillarbox/mouse mapping in DX8Wrapper.
-		windowFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#endif
+		const GeneralsX::Graphics::GraphicsDriverCaps &gfxCaps = GeneralsX::Graphics::getActiveGraphicsDriverCaps();
 		TheSDL3Window = SDL_CreateWindow(
 			"Command & Conquer Generals: Zero Hour",
 			1024, 768,  // Default resolution
@@ -289,33 +191,26 @@ int main(int argc, char* argv[])
 			return 1;
 		}
 
-		// GeneralsX @bugfix Claude 11/08/2026 Multi-monitor: SDL_CreateWindow() takes no position and
-		// resolves to SDL_WINDOWPOS_UNDEFINED, which SDL maps to display index 0 of its own enumeration
-		// order — not necessarily the OS primary display. On multi-monitor setups the game could open on
-		// a secondary monitor, and fullscreen then inherited that same wrong display. Pin the initial
-		// placement to the primary display while the window is still hidden, so there is no visible jump.
-#if !defined(SAGE_USE_WEBGPU)
-		{
+		// Pin initial placement to the OS primary display while the window is still hidden.
+		if (gfxCaps.supportsWindowPositioning) {
 			const SDL_DisplayID primaryDisplay = SDL_GetPrimaryDisplay();
 			if (primaryDisplay != 0) {
 				const int centered = SDL_WINDOWPOS_CENTERED_DISPLAY(primaryDisplay);
 				if (!SDL_SetWindowPosition(TheSDL3Window, centered, centered)) {
 					// Wayland refuses programmatic positioning and lets the compositor place the window.
-					// Not fatal — the game is still usable, it just lands wherever the compositor decides.
 					fprintf(stderr, "WARNING: SDL_SetWindowPosition(primary display) failed: %s\n", SDL_GetError());
 				}
 			} else {
 				fprintf(stderr, "WARNING: SDL_GetPrimaryDisplay failed: %s\n", SDL_GetError());
 			}
 		}
-#endif
 
 		// Store window handle globally (cast SDL_Window* to HWND for compatibility)
 		ApplicationHWnd = (HWND)TheSDL3Window;
 		fprintf(stderr, "INFO: SDL3 window created successfully\n");
-#if !defined(SAGE_USE_WEBGPU)
-		gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
-#endif
+		if (gfxCaps.supportsSplashScreen) {
+			gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
+		}
 		}
 
 		// Call cross-platform game entry point

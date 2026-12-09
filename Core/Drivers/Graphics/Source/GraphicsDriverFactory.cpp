@@ -1,0 +1,385 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2026 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+////////////////////////////////////////////////////////////////////////////////
+//
+//  GraphicsDriverFactory.cpp
+//  Descriptor-driven registry and lifecycle dispatch for modular graphics drivers
+//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Static GraphicsDriverDescriptor registry
+//
+////////////////////////////////////////////////////////////////////////////////
+
+#include "GraphicsDriver/GraphicsDriver.h"
+#include "NullGraphicsDriver.h"
+
+#ifdef SAGE_GFX_DXVK
+#include "DXVKGraphicsDriver.h"
+#endif
+
+#ifdef SAGE_GFX_D3D8TO9
+#include "D3D8To9GraphicsDriver.h"
+#endif
+
+#ifdef SAGE_GFX_D3D8_NATIVE
+#include "D3D8NativeGraphicsDriver.h"
+#endif
+
+#ifdef SAGE_GFX_WEBGPU
+#include "WebGPUGraphicsDriver.h"
+#endif
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+namespace GeneralsX
+{
+namespace Graphics
+{
+namespace
+{
+
+bool equalsIgnoreCase(const char *a, const char *b)
+{
+	if (!a || !b) {
+		return false;
+	}
+	while (*a && *b) {
+		if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b))) {
+			return false;
+		}
+		++a;
+		++b;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+bool isDescriptorUsable(const GraphicsDriverDescriptor *desc, bool checkRuntime)
+{
+	if (!desc || !desc->createDirect3D8) {
+		return false;
+	}
+	if (!hasGraphicsPlatform(desc->supportedPlatforms, getCurrentGraphicsPlatform())) {
+		return false;
+	}
+	if (checkRuntime && desc->isAvailableAtRuntime && !desc->isAvailableAtRuntime()) {
+		return false;
+	}
+	return true;
+}
+
+const GraphicsDriverDescriptor *getDefaultDriver(bool checkRuntime)
+{
+	for (const GraphicsDriverDescriptor *desc : getRegisteredGraphicsDrivers()) {
+		if (isDescriptorUsable(desc, checkRuntime)) {
+			return desc;
+		}
+	}
+	return &Null::getDriverDescriptor();
+}
+
+const GraphicsDriverDescriptor *findDescriptorById(const char *id)
+{
+	if (!id || id[0] == '\0') {
+		return nullptr;
+	}
+	for (const GraphicsDriverDescriptor *desc : getRegisteredGraphicsDrivers()) {
+		if (!desc) {
+			continue;
+		}
+		if (equalsIgnoreCase(id, desc->id) || (desc->alias && equalsIgnoreCase(id, desc->alias))) {
+			return desc;
+		}
+	}
+	return nullptr;
+}
+
+std::string s_cliDriver;
+std::string s_configuredDriver;
+const GraphicsDriverDescriptor *s_activeDriver = nullptr;
+const GraphicsDriverDescriptor *s_preInitedDriver = nullptr;
+
+bool runPreInitOnce(const GraphicsDriverDescriptor *desc)
+{
+	if (!desc) {
+		return false;
+	}
+	if (s_preInitedDriver == desc) {
+		return true;
+	}
+	if (desc->preInit && !desc->preInit()) {
+		return false;
+	}
+	s_preInitedDriver = desc;
+	return true;
+}
+
+const char *getEffectiveRequestedDriver(const char *preferredDriver)
+{
+	if (preferredDriver && preferredDriver[0] != '\0') {
+		return preferredDriver;
+	}
+	if (!s_cliDriver.empty()) {
+		return s_cliDriver.c_str();
+	}
+	const char *envDriver = std::getenv("GENERALSX_GRAPHICS_DRIVER");
+	if (envDriver && envDriver[0] != '\0') {
+		return envDriver;
+	}
+	if (!s_configuredDriver.empty()) {
+		return s_configuredDriver.c_str();
+	}
+	return nullptr;
+}
+
+const GraphicsDriverDescriptor *resolveDriverInternal(const char *preferredDriver, bool checkRuntime, bool *outIsAutoMode)
+{
+	const char *requested = getEffectiveRequestedDriver(preferredDriver);
+	const GraphicsDriverDescriptor *fallback = getDefaultDriver(checkRuntime);
+
+	if (requested && requested[0] != '\0' && !equalsIgnoreCase(requested, "auto")) {
+		const GraphicsDriverDescriptor *candidate = findDescriptorById(requested);
+		if (isDescriptorUsable(candidate, checkRuntime)) {
+			if (outIsAutoMode) {
+				*outIsAutoMode = false;
+			}
+			return candidate;
+		}
+
+		fprintf(stderr, "WARNING: Requested graphics driver '%s' is not available in this build; using '%s'\n",
+			requested, fallback->id);
+		if (outIsAutoMode) {
+			*outIsAutoMode = true;
+		}
+		return fallback;
+	}
+
+	if (outIsAutoMode) {
+		*outIsAutoMode = true;
+	}
+	return fallback;
+}
+
+const GraphicsDriverDescriptor *getCurrentOrResolvedDriver()
+{
+	if (s_activeDriver) {
+		return s_activeDriver;
+	}
+	if (s_preInitedDriver) {
+		return s_preInitedDriver;
+	}
+	return resolveDriverInternal(nullptr, true, nullptr);
+}
+
+} // namespace
+
+const std::vector<const GraphicsDriverDescriptor *> &getRegisteredGraphicsDrivers()
+{
+	static const std::vector<const GraphicsDriverDescriptor *> s_drivers = []() {
+		std::vector<const GraphicsDriverDescriptor *> list;
+#ifdef SAGE_GFX_DXVK
+		list.push_back(&DXVK::getDriverDescriptor());
+#endif
+#ifdef SAGE_GFX_D3D8TO9
+		list.push_back(&D3D8To9::getDriverDescriptor());
+#endif
+#ifdef SAGE_GFX_WEBGPU
+		list.push_back(&WebGPU::getDriverDescriptor());
+#endif
+#ifdef SAGE_GFX_D3D8_NATIVE
+		list.push_back(&D3D8Native::getDriverDescriptor());
+#endif
+		list.push_back(&Null::getDriverDescriptor());
+
+		std::stable_sort(list.begin(), list.end(), [](const GraphicsDriverDescriptor *a, const GraphicsDriverDescriptor *b) {
+			return a->defaultPriority > b->defaultPriority;
+		});
+		return list;
+	}();
+	return s_drivers;
+}
+
+void setCommandLineGraphicsDriver(const char *driverId)
+{
+	s_cliDriver = driverId ? driverId : "";
+}
+
+void setConfiguredGraphicsDriver(const char *driverId)
+{
+	s_configuredDriver = driverId ? driverId : "";
+}
+
+const GraphicsDriverDescriptor *resolveGraphicsDriver(const char *preferredDriver)
+{
+	return resolveDriverInternal(preferredDriver, true, nullptr);
+}
+
+bool preInitGraphicsDriver(const char *preferredDriver)
+{
+	bool isAutoMode = true;
+	const GraphicsDriverDescriptor *selected = resolveDriverInternal(preferredDriver, true, &isAutoMode);
+	if (runPreInitOnce(selected)) {
+		return true;
+	}
+
+	if (!isAutoMode) {
+		fprintf(stderr, "ERROR: Graphics driver '%s' failed pre-initialization\n", selected->id);
+		return false;
+	}
+
+	for (const GraphicsDriverDescriptor *candidate : getRegisteredGraphicsDrivers()) {
+		if (!candidate || candidate == selected || candidate == &Null::getDriverDescriptor()) {
+			continue;
+		}
+		if (!isDescriptorUsable(candidate, true)) {
+			continue;
+		}
+		if (runPreInitOnce(candidate)) {
+			fprintf(stderr, "WARNING: Graphics driver '%s' pre-init failed; falling back to '%s'\n",
+				selected->id, candidate->id);
+			return true;
+		}
+	}
+
+	return false;
+}
+
+uint32_t getActiveGraphicsWindowFlags()
+{
+	const GraphicsDriverDescriptor *driver = getCurrentOrResolvedDriver();
+	return (driver && driver->getSDLWindowFlags) ? driver->getSDLWindowFlags() : 0u;
+}
+
+const GraphicsDriverCaps &getActiveGraphicsDriverCaps()
+{
+	const GraphicsDriverDescriptor *driver = getCurrentOrResolvedDriver();
+	return driver ? driver->caps : Null::getDriverDescriptor().caps;
+}
+
+::IDirect3D8 *createDirect3D8(uint32_t sdkVersion, const char *preferredDriver)
+{
+	bool isAutoMode = true;
+	const GraphicsDriverDescriptor *selected = resolveDriverInternal(preferredDriver, true, &isAutoMode);
+
+	auto tryCreate = [sdkVersion](const GraphicsDriverDescriptor *driver) -> ::IDirect3D8 * {
+		if (!driver || !driver->createDirect3D8) {
+			return nullptr;
+		}
+		if (!runPreInitOnce(driver)) {
+			return nullptr;
+		}
+		s_activeDriver = driver;
+		fprintf(stderr, "INFO: Creating %s graphics backend\n", driver->displayName);
+		::IDirect3D8 *iface = driver->createDirect3D8(sdkVersion);
+		if (!iface) {
+			if (driver->shutdown) {
+				driver->shutdown();
+			}
+			s_activeDriver = nullptr;
+			return nullptr;
+		}
+		return iface;
+	};
+
+	if (::IDirect3D8 *iface = tryCreate(selected)) {
+		return iface;
+	}
+
+	if (!isAutoMode) {
+		return nullptr;
+	}
+
+	for (const GraphicsDriverDescriptor *candidate : getRegisteredGraphicsDrivers()) {
+		if (!candidate || candidate == selected || candidate == &Null::getDriverDescriptor()) {
+			continue;
+		}
+		if (!isDescriptorUsable(candidate, true)) {
+			continue;
+		}
+		fprintf(stderr, "WARNING: Graphics driver '%s' failed initialization; trying fallback '%s'\n",
+			selected->id, candidate->id);
+		if (::IDirect3D8 *iface = tryCreate(candidate)) {
+			return iface;
+		}
+	}
+
+	return nullptr;
+}
+
+void shutdownActiveGraphicsDriver()
+{
+	if (s_activeDriver && s_activeDriver->shutdown) {
+		s_activeDriver->shutdown();
+	}
+	s_activeDriver = nullptr;
+}
+
+bool canSubmitFrame()
+{
+	if (s_activeDriver && s_activeDriver->canSubmitFrame) {
+		return s_activeDriver->canSubmitFrame();
+	}
+	return true;
+}
+
+const char *getActiveGraphicsDriverName()
+{
+	if (s_activeDriver) {
+		return s_activeDriver->id;
+	}
+	if (s_preInitedDriver) {
+		return s_preInitedDriver->id;
+	}
+	return resolveDriverInternal(nullptr, true, nullptr)->id;
+}
+
+std::vector<const char *> getAvailableGraphicsDrivers()
+{
+	std::vector<const char *> drivers;
+	drivers.push_back("auto");
+	for (const GraphicsDriverDescriptor *desc : getRegisteredGraphicsDrivers()) {
+		if (desc && desc->selectableInUI && isDescriptorUsable(desc, true)) {
+			drivers.push_back(desc->id);
+		}
+	}
+	return drivers;
+}
+
+const char *getGraphicsDriverDisplayName(const char *driverId)
+{
+	if (!driverId || equalsIgnoreCase(driverId, "auto")) {
+		return "Auto (Default)";
+	}
+	if (const GraphicsDriverDescriptor *desc = findDescriptorById(driverId)) {
+		return desc->displayName;
+	}
+	return driverId;
+}
+
+void resetGraphicsDriverStateForTesting()
+{
+	s_cliDriver.clear();
+	s_configuredDriver.clear();
+	s_activeDriver = nullptr;
+	s_preInitedDriver = nullptr;
+}
+
+} // namespace Graphics
+} // namespace GeneralsX

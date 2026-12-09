@@ -27,11 +27,7 @@ if(WIN32)
     endif()
 endif()
 
-# GeneralsX @feature Copilot 25/11/2026 Static d3d8to9 (Direct3D 9) graphics backend for Windows x64
-if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    target_link_libraries(z_generals PRIVATE gx_d3d8to9)
-    target_compile_definitions(z_generals PRIVATE GX_COMPAT_D3D9=1)
-endif()
+# GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend is wired via Core/Drivers/Graphics/D3D8To9/
 
 # Cross-platform core libraries
 target_link_libraries(z_generals PRIVATE
@@ -49,7 +45,7 @@ if(SAGE_USE_SDL3)
 endif()
 
 # GeneralsX @feature Codex 04/08/2026 Link browser runtime contracts into GeneralsXZH.
-if(SAGE_USE_WEBGPU)
+if(SAGE_GFX_WEBGPU)
     target_link_libraries(z_generals PRIVATE webgpu_context)
     target_link_options(z_generals PRIVATE
         "LINKER:--error-limit=0"

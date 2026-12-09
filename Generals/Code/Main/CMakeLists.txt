@@ -26,11 +26,7 @@ if(WIN32)
     endif()
 endif()
 
-# GeneralsX @feature Copilot 25/11/2026 Static d3d8to9 (Direct3D 9) graphics backend for Windows x64
-if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    target_link_libraries(g_generals PRIVATE gx_d3d8to9)
-    target_compile_definitions(g_generals PRIVATE GX_COMPAT_D3D9=1)
-endif()
+# GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend is wired via Core/Drivers/Graphics/D3D8To9/
 
 # Cross-platform core libraries
 target_link_libraries(g_generals PRIVATE

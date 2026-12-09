@@ -16,8 +16,9 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-// GXD3DWin32.h - Shared Win32 SDL3 HWND/icon helpers and embedded d3d8to9 graphics backend setup.
-// GeneralsX @refactor fbraz3 26/11/2026 Isolate Win32 windowing and d3d8to9 backend wiring in Win32Device.
+// GXD3DWin32.h - Shared Win32 SDL3 HWND/icon helpers.
+// GeneralsX @refactor fbraz3 26/11/2026 Isolate Win32 windowing in Win32Device.
+// GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend moved to Core/Drivers/Graphics/D3D8To9/.
 
 #pragma once
 
@@ -29,11 +30,6 @@
 #ifdef SAGE_USE_SDL3
 #include <SDL3/SDL.h>
 #include "SDL3Device/SDL3SplashScreen.h"
-#endif
-
-#ifdef GX_COMPAT_D3D9
-#include "gx_d3d8to9.h"
-#include "WW3D2/dx8wrapper.h"
 #endif
 
 namespace gxwin32 {
@@ -52,7 +48,7 @@ inline void attachWindowIcon(HWND hWnd, HINSTANCE hInstance, WORD iconResourceId
 
 #ifdef SAGE_USE_SDL3
 // Create the SDL3 window on Windows, extract its native Win32 HWND, and attach the application icon.
-inline bool initializeSDL3Window(HINSTANCE hInstance, const char *title, WORD iconResourceId, SDL_Window *&outWindow, HWND &outHwnd)
+inline bool initializeSDL3Window(HINSTANCE hInstance, const char *title, WORD iconResourceId, SDL_Window *&outWindow, HWND &outHwnd, Uint32 windowFlags = (SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN))
 {
 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
 	{
@@ -60,7 +56,11 @@ inline bool initializeSDL3Window(HINSTANCE hInstance, const char *title, WORD ic
 		return false;
 	}
 
-	outWindow = SDL_CreateWindow(title, 1024, 768, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+	if (windowFlags == 0)
+	{
+		windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
+	}
+	outWindow = SDL_CreateWindow(title, 1024, 768, windowFlags);
 	if (!outWindow)
 	{
 		fprintf(stderr, "FATAL: SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -110,27 +110,6 @@ inline void shutdownSDL3Window(SDL_Window *&window, HWND &hwnd)
 	SDL_Quit();
 }
 #endif
-
-#ifdef GX_COMPAT_D3D9
-inline IDirect3D8 *WINAPI compatDirect3DCreate8(UINT sdk)
-{
-	char why[256] = "";
-	IDirect3D8 *const d = static_cast<IDirect3D8 *>(gx_d3d8to9_Direct3DCreate8(sdk, why, sizeof(why)));
-	fprintf(stderr, "[GXGFX] d3d9=%ls%s%s\n", gx_d3d8to9_LoadedD3D9Path(), d != nullptr ? "" : " FAILED: ", d != nullptr ? "" : why);
-	fflush(stderr);
-	return d;
-}
-#endif
-
-// Install embedded d3d8to9 (Direct3D 9) graphics translation on Windows x64.
-inline void installD3D8To9Backend()
-{
-#ifdef GX_COMPAT_D3D9
-	DX8Wrapper::Set_Direct3DCreate8_Override(compatDirect3DCreate8, "d3d8to9");
-	fprintf(stderr, "[GXGFX] backend=d3d8to9\n");
-	fflush(stderr);
-#endif
-}
 
 } // namespace gxwin32
 
