@@ -106,6 +106,9 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(BufferData);
 	GX_LOAD_GL_PROC(BufferSubData);
 	GX_LOAD_GL_PROC(BindBufferBase);
+	GX_LOAD_GL_PROC(BindBufferRange);
+	GX_LOAD_GL_PROC(MapBufferRange);
+	GX_LOAD_GL_PROC(UnmapBuffer);
 
 	GX_LOAD_GL_PROC(GenVertexArrays);
 	GX_LOAD_GL_PROC(DeleteVertexArrays);
@@ -242,6 +245,13 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 	if (maxTex > 0)
 	{
 		caps.maxTextureSize = maxTex;
+	}
+
+	GLint uboAlign = 0;
+	gl.GetIntegerv(kGL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uboAlign);
+	if (uboAlign > 0)
+	{
+		caps.uniformBufferOffsetAlignment = uboAlign < 16 ? 16 : uboAlign;
 	}
 
 	GLint numExtensions = 0;

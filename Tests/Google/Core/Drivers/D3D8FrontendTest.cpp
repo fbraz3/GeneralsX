@@ -67,6 +67,7 @@ struct MockState
 {
 	bool initSuccess = true;
 	bool supportsBCCompression = false;
+	bool enableBCInCreateDevice = false;
 	bool supportsGpuFixedFunction = false;
 	bool adapterInitialized = false;
 	bool deviceCreated = false;
@@ -117,6 +118,10 @@ public:
 
 	bool createDevice(const GfxSwapchainDesc &) override
 	{
+		if (m_state->enableBCInCreateDevice)
+		{
+			m_state->supportsBCCompression = true;
+		}
 		m_state->deviceCreated = true;
 		return true;
 	}
@@ -482,6 +487,42 @@ TEST(D3D8FrontendTest, GpuFixedFunctionFastPathBuffersAndUniforms)
 	device->Release();
 	EXPECT_TRUE(state->deviceDestroyed);
 	EXPECT_TRUE(state->liveBuffers.empty());
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, RefreshesAdapterCapabilitiesAfterCreateDeviceForS3TC)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsBCCompression = false;
+	state->enableBCInCreateDevice = true;
+
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 800;
+	pp.BackBufferHeight = 600;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	IDirect3DTexture8 *tex = nullptr;
+	ASSERT_EQ(device->CreateTexture(4, 4, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED, &tex), D3D_OK);
+	D3DLOCKED_RECT locked = {};
+	ASSERT_EQ(tex->LockRect(0, &locked, nullptr, 0), D3D_OK);
+	std::memset(locked.pBits, 0xAB, 8);
+	ASSERT_EQ(tex->UnlockRect(0), D3D_OK);
+	tex->PreLoad();
+
+	ASSERT_EQ(state->liveTextures.size(), 1U);
+	const MockTextureRecord &record = state->liveTextures.begin()->second;
+	EXPECT_EQ(record.desc.format, GfxPixelFormat::BC1RGBAUnorm);
+
+	tex->Release();
+	device->Release();
 	d3d8->Release();
 }
 

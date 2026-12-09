@@ -171,11 +171,17 @@ inline constexpr GLenum kGL_FRAMEBUFFER_COMPLETE      = 0x8CD5;
 inline constexpr GLenum kGL_FRAMEBUFFER               = 0x8D40;
 inline constexpr GLenum kGL_RENDERBUFFER              = 0x8D41;
 
-inline constexpr GLenum kGL_ARRAY_BUFFER         = 0x8892;
-inline constexpr GLenum kGL_ELEMENT_ARRAY_BUFFER = 0x8893;
-inline constexpr GLenum kGL_UNIFORM_BUFFER       = 0x8A11;
-inline constexpr GLenum kGL_STREAM_DRAW          = 0x88E0;
-inline constexpr GLenum kGL_STATIC_DRAW          = 0x88E4;
+inline constexpr GLenum kGL_ARRAY_BUFFER                  = 0x8892;
+inline constexpr GLenum kGL_ELEMENT_ARRAY_BUFFER          = 0x8893;
+inline constexpr GLenum kGL_UNIFORM_BUFFER                = 0x8A11;
+inline constexpr GLenum kGL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34;
+inline constexpr GLenum kGL_STREAM_DRAW                   = 0x88E0;
+inline constexpr GLenum kGL_STATIC_DRAW                   = 0x88E4;
+
+inline constexpr GLbitfield kGL_MAP_WRITE_BIT             = 0x0002u;
+inline constexpr GLbitfield kGL_MAP_INVALIDATE_RANGE_BIT  = 0x0004u;
+inline constexpr GLbitfield kGL_MAP_INVALIDATE_BUFFER_BIT = 0x0008u;
+inline constexpr GLbitfield kGL_MAP_UNSYNCHRONIZED_BIT    = 0x0020u;
 
 inline constexpr GLenum kGL_FRAGMENT_SHADER  = 0x8B30;
 inline constexpr GLenum kGL_VERTEX_SHADER    = 0x8B31;
@@ -224,6 +230,9 @@ struct GLFunctionTable
 	void (GX_GLAPIENTRY *BufferData)(GLenum target, GLsizeiptr size, const void *data, GLenum usage) = nullptr;
 	void (GX_GLAPIENTRY *BufferSubData)(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) = nullptr;
 	void (GX_GLAPIENTRY *BindBufferBase)(GLenum target, GLuint index, GLuint buffer) = nullptr;
+	void (GX_GLAPIENTRY *BindBufferRange)(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) = nullptr;
+	void *(GX_GLAPIENTRY *MapBufferRange)(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) = nullptr;
+	GLboolean (GX_GLAPIENTRY *UnmapBuffer)(GLenum target) = nullptr;
 
 	// Vertex Arrays
 	void (GX_GLAPIENTRY *GenVertexArrays)(GLsizei n, GLuint *arrays) = nullptr;
@@ -292,8 +301,9 @@ struct GLCapabilities
 {
 	int majorVersion     = 0;
 	int minorVersion     = 0;
-	int maxTextureSize   = 4096;
-	float maxAnisotropy  = 1.0f;
+	int maxTextureSize              = 4096;
+	int uniformBufferOffsetAlignment = 256;
+	float maxAnisotropy             = 1.0f;
 	bool hasS3TC         = false;
 	bool hasAnisotropy   = false;
 	std::string renderer;

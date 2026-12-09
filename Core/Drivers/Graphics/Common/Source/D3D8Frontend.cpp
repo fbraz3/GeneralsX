@@ -492,6 +492,7 @@ private:
 	RHI::GfxPipelineState buildPipelineState(D3DPRIMITIVETYPE type, bool preserveStripTopology) const;
 	RHI::GfxDrawBindings buildDrawBindings() const;
 	RHI::GfxSamplerState buildSamplerState(UINT stage) const;
+	const RHI::GfxVertexUniforms &getVertexUniforms() const;
 	RHI::GfxVertexUniforms buildVertexUniforms() const;
 	bool canUseGpuFixedFunctionDraw(D3DPRIMITIVETYPE type) const;
 	RHI::GfxSwapchainDesc buildSwapchainDesc(const D3DPRESENT_PARAMETERS &params, HWND window) const;
@@ -530,6 +531,8 @@ private:
 	D3D8Surface *m_depthTarget = nullptr;
 	std::vector<RHI::GfxCanonicalVertex> m_scratchVertices;
 	std::vector<uint32_t> m_scratchIndices;
+	mutable RHI::GfxVertexUniforms m_cachedVertexUniforms;
+	mutable bool m_vertexUniformsDirty = true;
 };
 
 class D3D8Direct3D final : public IDirect3D8
@@ -832,6 +835,7 @@ HRESULT D3D8Device::Reset(D3DPRESENT_PARAMETERS *parameters)
 	m_backBuffer = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.BackBufferFormat, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, false);
 	m_depthSurface = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.AutoDepthStencilFormat, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, false);
 	m_viewport = { 0, 0, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, 0.0f, 1.0f };
+	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
 
@@ -1108,6 +1112,7 @@ HRESULT D3D8Device::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *m
 		return D3DERR_INVALIDCALL;
 	}
 	m_transforms[state] = *matrix;
+	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
 
@@ -1142,6 +1147,7 @@ HRESULT D3D8Device::MultiplyTransform(D3DTRANSFORMSTATETYPE state, const D3DMATR
 		}
 	}
 	m_transforms[state] = result;
+	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
 
@@ -1152,6 +1158,7 @@ HRESULT D3D8Device::SetViewport(const D3DVIEWPORT8 *viewport)
 		return D3DERR_INVALIDCALL;
 	}
 	m_viewport = *viewport;
+	m_vertexUniformsDirty = true;
 	m_backend->setViewport(buildViewport());
 	return D3D_OK;
 }
@@ -1173,6 +1180,7 @@ HRESULT D3D8Device::SetMaterial(const D3DMATERIAL8 *material)
 		return D3DERR_INVALIDCALL;
 	}
 	m_material = *material;
+	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
 
@@ -1193,6 +1201,7 @@ HRESULT D3D8Device::SetLight(DWORD index, const D3DLIGHT8 *light)
 		return D3DERR_INVALIDCALL;
 	}
 	m_lights[index] = *light;
+	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
 
@@ -1209,6 +1218,7 @@ HRESULT D3D8Device::GetLight(DWORD index, D3DLIGHT8 *light)
 HRESULT D3D8Device::LightEnable(DWORD index, D3D8Bool enable)
 {
 	m_lightEnabled[index] = enable;
+	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
 
@@ -1229,6 +1239,7 @@ HRESULT D3D8Device::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 		return D3DERR_INVALIDCALL;
 	}
 	m_renderStates[state] = value;
+	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
 
@@ -1295,6 +1306,10 @@ HRESULT D3D8Device::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE t
 		return D3DERR_INVALIDCALL;
 	}
 	m_textureStates[stage][type] = value;
+	if (type == D3DTSS_TEXCOORDINDEX || type == D3DTSS_TEXTURETRANSFORMFLAGS)
+	{
+		m_vertexUniformsDirty = true;
+	}
 	return D3D_OK;
 }
 
@@ -1661,6 +1676,16 @@ RHI::GfxDrawBindings D3D8Device::buildDrawBindings() const
 		0U,
 	};
 	return bindings;
+}
+
+const RHI::GfxVertexUniforms &D3D8Device::getVertexUniforms() const
+{
+	if (m_vertexUniformsDirty)
+	{
+		m_cachedVertexUniforms = buildVertexUniforms();
+		m_vertexUniformsDirty = false;
+	}
+	return m_cachedVertexUniforms;
 }
 
 RHI::GfxVertexUniforms D3D8Device::buildVertexUniforms() const
@@ -2289,7 +2314,7 @@ HRESULT D3D8Device::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 				drawDesc.pipeline = buildPipelineState(type, true);
 				drawDesc.bindings = buildDrawBindings();
 				drawDesc.vertexLayout = layout;
-				drawDesc.vertexUniforms = buildVertexUniforms();
+				drawDesc.vertexUniforms = getVertexUniforms();
 				drawDesc.vertexBuffer = vbHandle;
 				drawDesc.vertexOffsetBytes = static_cast<uint32_t>(offset);
 				drawDesc.vertexCount = count;
@@ -2335,7 +2360,7 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 				drawDesc.pipeline = buildPipelineState(type, true);
 				drawDesc.bindings = buildDrawBindings();
 				drawDesc.vertexLayout = layout;
-				drawDesc.vertexUniforms = buildVertexUniforms();
+				drawDesc.vertexUniforms = getVertexUniforms();
 				drawDesc.vertexBuffer = vbHandle;
 				drawDesc.vertexOffsetBytes = 0u;
 				drawDesc.vertexCount = vertexCount;
@@ -3247,6 +3272,7 @@ HRESULT D3D8Direct3D::CreateDevice(UINT adapter, D3DDEVTYPE type, HWND window, D
 		created->Release();
 		return D3DERR_NOTAVAILABLE;
 	}
+	m_adapterInfo = m_backend->queryAdapterInfo();
 	*device = created;
 	return D3D_OK;
 }

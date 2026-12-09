@@ -30,6 +30,7 @@
 #include "GLShaders.h"
 #include "GraphicsDriver/IGfxBackend.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -113,8 +114,11 @@ private:
 		RHI::GfxBufferDesc desc;
 	};
 
+	void refreshFramebufferPixelSize();
+	void resetStateCache();
 	void applyViewport(const RHI::GfxViewport &viewport);
 	void applyPipelineAndBindings(const RHI::GfxPipelineState &pipeline, const RHI::GfxDrawBindings &bindings);
+	void uploadRingUbo(GLuint ubo, uint32_t bindingIndex, size_t ringSize, size_t &offset, const void *data, size_t size);
 	GLuint getOrCreateSampler(const RHI::GfxSamplerState &state);
 	bool ensureOffscreenDepthRBO(uint32_t width, uint32_t height);
 
@@ -127,15 +131,20 @@ private:
 	RHI::GfxAdapterInfo m_cachedAdapterInfo;
 	std::string m_lastError;
 
-	GLuint m_canonicalVAO    = 0;
-	GLuint m_canonicalVBO    = 0;
-	GLuint m_canonicalIBO    = 0;
-	size_t m_canonicalVBOSize = 0;
-	size_t m_canonicalIBOSize = 0;
+	GLuint m_canonicalVAO       = 0;
+	GLuint m_canonicalVBO       = 0;
+	GLuint m_canonicalIBO       = 0;
+	size_t m_canonicalVBOSize   = 0;
+	size_t m_canonicalIBOSize   = 0;
+	size_t m_canonicalVertexCursor = 0;
+	size_t m_canonicalIndexCursor  = 0;
 
 	GLuint m_ffpVAO          = 0;
 	GLuint m_vertexUBO       = 0;
 	GLuint m_combinerUBO     = 0;
+	size_t m_uboAlignment    = 256u;
+	size_t m_vertexUboOffset = 0u;
+	size_t m_combinerUboOffset = 0u;
 	GLuint m_whiteTexture    = 0;
 
 	GLuint m_offscreenFBO    = 0;
@@ -144,9 +153,38 @@ private:
 	uint32_t m_offscreenDepthH = 0;
 
 	bool m_activeOffscreen   = false;
+	bool m_passInitialized   = false;
+	RHI::TextureHandle m_boundColorTarget = RHI::kInvalidTexture;
+	uint32_t m_boundColorMip = 0u;
+	RHI::TextureHandle m_boundDepthTarget = RHI::kInvalidTexture;
+	uint32_t m_boundDepthMip = 0u;
+	bool m_viewportValid     = false;
+	int m_cachedFbWidth      = 0;
+	int m_cachedFbHeight     = 0;
 	uint32_t m_targetWidth   = 1024u;
 	uint32_t m_targetHeight  = 768u;
 	RHI::GfxViewport m_currentViewport;
+
+	bool m_stateCacheValid             = false;
+	RHI::GfxPipelineState m_cachedPipeline;
+	GLenum m_cachedFrontFace           = 0u;
+	GLuint m_boundProgram              = 0u;
+	GLuint m_boundVAO                  = 0u;
+	uint32_t m_activeTexUnit           = 0xFFFFFFFFu;
+	std::array<GLuint, 4> m_boundTextures = {};
+	std::array<GLuint, 4> m_boundSamplers = {};
+
+	bool m_ffpAttribsValid             = false;
+	GLuint m_boundFfpVB                = 0u;
+	GLuint m_boundFfpIB                = 0u;
+	uint32_t m_boundFfpOffset          = 0u;
+	RHI::GfxVertexLayout m_boundFfpLayout;
+
+	float m_lastCanonicalFlipY         = 0.0f;
+	bool m_hasLastCombinerUniforms     = false;
+	RHI::GfxCombinerUniforms m_lastCombinerUniforms = {};
+	bool m_hasLastVertexBlock          = false;
+	GLVertexUniformBlock m_lastVertexBlock = {};
 
 	std::unordered_map<RHI::TextureHandle, GLTextureResource> m_textures;
 	std::unordered_map<RHI::BufferHandle, GLBufferResource> m_buffers;
