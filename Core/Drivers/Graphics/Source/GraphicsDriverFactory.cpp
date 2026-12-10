@@ -43,6 +43,10 @@
 #include "OpenGLGraphicsDriver.h"
 #endif
 
+#ifdef SAGE_GFX_METAL
+#include "MetalGraphicsDriver.h"
+#endif
+
 #ifdef SAGE_GFX_WEBGPU
 #include "WebGPUGraphicsDriver.h"
 #endif
@@ -247,6 +251,9 @@ const std::vector<const GraphicsDriverDescriptor *> &getRegisteredGraphicsDriver
 #endif
 #ifdef SAGE_GFX_OPENGL
 		list.push_back(&OpenGL::getDriverDescriptor());
+#endif
+#ifdef SAGE_GFX_METAL
+		list.push_back(&Metal::getDriverDescriptor());
 #endif
 		list.push_back(&Null::getDriverDescriptor());
 

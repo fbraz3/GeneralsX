@@ -45,6 +45,10 @@ Core/Drivers/Graphics/
 │   ├── CMakeLists.txt               # Links core_gfx_d3d8_frontend onto core_graphics_driver
 │   ├── Include/                     # OpenGLGraphicsDriver.h, OpenGLBackend.h, GLFunctions.h, GLShaders.h
 │   └── Source/                      # OpenGLGraphicsDriver.cpp, OpenGLBackend.cpp, GLFunctions.cpp, GLShaders.cpp
+├── Metal/
+│   ├── CMakeLists.txt               # Compiles MetalBackend.mm (-x objective-c++ -fobjc-arc) & links Metal/QuartzCore/Foundation
+│   ├── Include/                     # MetalGraphicsDriver.h, MetalBackend.h, MetalShaders.h
+│   └── Source/                      # MetalGraphicsDriver.cpp, MetalBackend.mm, MetalShaders.cpp
 └── WebGPU/
     ├── CMakeLists.txt               # Defines webgpu_context + webgpu_context_probe and links core_gfx_d3d8_frontend
     ├── Include/
@@ -76,7 +80,7 @@ Core/Drivers/Graphics/
 2. CLI flag `-graphicsDriver <id>` (`setCommandLineGraphicsDriver()`).
 3. `GENERALSX_GRAPHICS_DRIVER` environment variable.
 4. `OptionPreferences::getGraphicsDriver()` (`GraphicsDriver` key in `Options.ini`, pushed via `setConfiguredGraphicsDriver()`).
-5. Highest-priority usable compiled driver (`DXVK`/`D3D8To9`/`WebGPU` `100` -> `D3D8Native` `50` -> `OpenGL` `40` -> `Null` `0`).
+5. Highest-priority usable compiled driver (`DXVK`/`D3D8To9`/`WebGPU` `100` -> `Metal` `80` -> `D3D8Native` `50` -> `OpenGL` `40` -> `Null` `0`).
 
 Setting the winning source to `"auto"` (or requesting an unavailable driver) selects the highest-priority usable driver. In `"auto"` mode, if `preInit()` or `createDirect3D8()` fails, `GraphicsDriverFactory.cpp` automatically cascades through remaining non-headless drivers in priority order.
 
