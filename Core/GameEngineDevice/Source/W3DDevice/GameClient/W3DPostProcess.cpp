@@ -280,6 +280,14 @@ bool W3DPostProcess::beginScene()
 	if (!TheGlobalData || !TheGlobalData->isEnablePostProcessing())
 		return false;
 
+	// GeneralsX @bugfix Mr. Meeseeks 10/12/2026 Skip offscreen post-processing pass when no enabled effect shader is available.
+	const bool canBloom = TheGlobalData->isPostProcessBloom() && m_psBloomExtract != 0 && m_psBloomBlur4Tap != 0 &&
+		(m_psBloomComposite != 0 || m_psBloomCompositeHDR != 0);
+	const bool canHDR = TheGlobalData->isPostProcessHDR() && (m_psToneMapOnly != 0 || m_psBloomCompositeHDR != 0);
+	const bool canFXAA = TheGlobalData->isPostProcessFXAA() && m_psFXAA != 0;
+	if (!canBloom && !canHDR && !canFXAA)
+		return false;
+
 	if (!TheDisplay || !TheDisplay->getFirstView())
 		return false;
 
@@ -437,9 +445,10 @@ bool W3DPostProcess::endSceneAndApply()
 	D3DVIEWPORT8 vpScene = {0, 0, (DWORD)m_sceneWidth, (DWORD)m_sceneHeight, 0.0f, 1.0f};
 
 	// 2. Pass: Composite / Tone-Mapping / FXAA
+	const bool canRunFXAA = doFXAA && m_psFXAA != 0 && m_compositeSurface != nullptr && m_compositeTexture != nullptr;
 	if (doBloom || doHDR)
 	{
-		IDirect3DSurface8 *destSurface = doFXAA ? m_compositeSurface : m_savedRenderTarget;
+		IDirect3DSurface8 *destSurface = canRunFXAA ? m_compositeSurface : m_savedRenderTarget;
 		pDev->SetRenderTarget(destSurface, nullptr);
 		pDev->SetViewport(&vpScene);
 
@@ -461,7 +470,7 @@ bool W3DPostProcess::endSceneAndApply()
 		}
 
 		// 3. Pass: FXAA Anti-Aliasing (if enabled after composite)
-		if (doFXAA && m_psFXAA && m_compositeTexture)
+		if (canRunFXAA)
 		{
 			pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 			pDev->SetViewport(&vpScene);
