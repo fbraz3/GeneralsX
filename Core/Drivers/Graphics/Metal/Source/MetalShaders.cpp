@@ -37,17 +37,6 @@ namespace Metal
 namespace
 {
 
-void copyTransposed4x4(const float (&src)[16], float (&dst)[16])
-{
-	for (int r = 0; r < 4; ++r)
-	{
-		for (int c = 0; c < 4; ++c)
-		{
-			dst[c * 4 + r] = src[r * 4 + c];
-		}
-	}
-}
-
 const char *kMetalShaderSource = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
@@ -198,7 +187,7 @@ static float2 computeStageUV(
     }
     if (transformFlags != 0u)
     {
-        coords = coords * u_vs.textureMatrices[stage];
+        coords = u_vs.textureMatrices[stage] * coords;
     }
     return coords.xy;
 }
@@ -226,8 +215,8 @@ vertex VertexOut ffp_vs(
     else
     {
         float4 worldPos = float4(in.position.xyz, 1.0);
-        cameraPos = worldPos * u_vs.worldView;
-        clipPos   = cameraPos * u_vs.projection;
+        cameraPos = u_vs.worldView * worldPos;
+        clipPos   = u_vs.projection * cameraPos;
     }
 
     if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0)
@@ -281,7 +270,7 @@ vertex VertexOut ffp_vs(
             u_vs.normalMatrix[0].xyz,
             u_vs.normalMatrix[1].xyz,
             u_vs.normalMatrix[2].xyz);
-        float3 camNormal = in.normal * normalMat3;
+        float3 camNormal = normalMat3 * in.normal;
         if (u_vs.lightFlags.z != 0u)
         {
             float nLen = length(camNormal);
@@ -300,8 +289,8 @@ vertex VertexOut ffp_vs(
                 continue;
             }
             uint lType = u_vs.lights[i].meta.x;
-            float3 lightPos = (float4(u_vs.lights[i].position.xyz, 1.0) * u_vs.view).xyz;
-            float3 lightDir = (float4(u_vs.lights[i].direction.xyz, 0.0) * u_vs.view).xyz;
+            float3 lightPos = (u_vs.view * float4(u_vs.lights[i].position.xyz, 1.0)).xyz;
+            float3 lightDir = (u_vs.view * float4(u_vs.lights[i].direction.xyz, 0.0)).xyz;
             float dirLen = length(lightDir);
             if (dirLen > 0.0)
             {
@@ -550,16 +539,13 @@ fragment float4 combiner_fs(
 MetalVertexUniformBlock packMetalVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
 {
 	MetalVertexUniformBlock dst;
-	copyTransposed4x4(src.world, dst.world);
-	copyTransposed4x4(src.view, dst.view);
-	copyTransposed4x4(src.projection, dst.projection);
-	copyTransposed4x4(src.worldView, dst.worldView);
-	copyTransposed4x4(src.worldViewProj, dst.worldViewProj);
-	copyTransposed4x4(src.normalMatrix, dst.normalMatrix);
-	for (size_t stage = 0; stage < 4; ++stage)
-	{
-		copyTransposed4x4(src.textureMatrices[stage], dst.textureMatrices[stage]);
-	}
+	std::memcpy(dst.world, src.world, sizeof(dst.world));
+	std::memcpy(dst.view, src.view, sizeof(dst.view));
+	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
+	std::memcpy(dst.worldView, src.worldView, sizeof(dst.worldView));
+	std::memcpy(dst.worldViewProj, src.worldViewProj, sizeof(dst.worldViewProj));
+	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
+	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
 
 	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
 	std::memcpy(dst.texTransformFlags, src.texTransformFlags, sizeof(dst.texTransformFlags));

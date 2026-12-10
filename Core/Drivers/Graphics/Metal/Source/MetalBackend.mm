@@ -47,10 +47,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfloat>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -369,10 +371,18 @@ struct MTLTextureResource
 	MTLPixelFormat mtlFormat = MTLPixelFormatInvalid;
 };
 
+struct PooledBuffer
+{
+	id<MTLBuffer> buffer = nil;
+	uint64_t lastUsedFrame = 0u;
+};
+
 struct MTLBufferResource
 {
 	id<MTLBuffer> buffer = nil;
 	RHI::GfxBufferDesc desc;
+	std::vector<PooledBuffer> pool;
+	size_t activePoolIndex = 0u;
 };
 
 struct FrameRingResources
@@ -413,6 +423,8 @@ struct MetalBackend::Impl
 	dispatch_semaphore_t inFlightSemaphore = nil;
 	std::array<FrameRingResources, kFramesInFlight> frameRings = {};
 	uint32_t frameIndex = 0u;
+	uint64_t currentFrameId = 1u;
+	std::shared_ptr<std::atomic<uint64_t>> completedFrameId = std::make_shared<std::atomic<uint64_t>>(0u);
 
 	id<MTLCommandBuffer> currentCommandBuffer = nil;
 	id<MTLCommandBuffer> lastSubmittedCommandBuffer = nil;
@@ -430,18 +442,25 @@ struct MetalBackend::Impl
 	uint32_t targetHeight = 768u;
 	uint32_t drawablePixW = 1024u;
 	uint32_t drawablePixH = 768u;
+	bool drawableSizeInitialized = false;
 	RHI::GfxViewport currentViewport = {};
 	bool viewportValid = false;
 
 	// Per-encoder cached bindings
 	id<MTLRenderPipelineState> boundPipeline = nil;
+	PipelineKey lastPipelineKey = {};
+	bool hasLastPipelineKey = false;
 	id<MTLDepthStencilState> boundDepthStencil = nil;
+	DepthStencilKey lastDepthStencilKey = {};
+	bool hasLastDepthStencilKey = false;
 	MTLCullMode boundCullMode = static_cast<MTLCullMode>(0xff);
 	bool cullInitialized = false;
 	uint32_t boundStencilRef = 0u;
 	bool stencilRefInitialized = false;
 	std::array<id<MTLTexture>, 4> boundTextures = {};
 	std::array<id<MTLSamplerState>, 4> boundSamplers = {};
+	std::array<uint64_t, 4> lastSamplerKeys = {};
+	std::array<bool, 4> hasLastSamplerKey = {};
 	id<MTLBuffer> boundVertexBuffer = nil;
 	uint32_t boundVertexOffset = 0u;
 	bool defaultAttrBound = false;
@@ -466,11 +485,14 @@ struct MetalBackend::Impl
 	void resetEncoderCaches()
 	{
 		boundPipeline = nil;
+		hasLastPipelineKey = false;
 		boundDepthStencil = nil;
+		hasLastDepthStencilKey = false;
 		cullInitialized = false;
 		stencilRefInitialized = false;
 		boundTextures.fill(nil);
 		boundSamplers.fill(nil);
+		hasLastSamplerKey.fill(false);
 		boundVertexBuffer = nil;
 		boundVertexOffset = 0u;
 		defaultAttrBound = false;
@@ -499,11 +521,17 @@ struct MetalBackend::Impl
 			SDL_GetWindowSizeInPixels(window, &pixW, &pixH);
 			if (pixW > 0 && pixH > 0)
 			{
-				drawablePixW = static_cast<uint32_t>(pixW);
-				drawablePixH = static_cast<uint32_t>(pixH);
-				if (metalLayer)
+				const uint32_t newW = static_cast<uint32_t>(pixW);
+				const uint32_t newH = static_cast<uint32_t>(pixH);
+				if (!drawableSizeInitialized || newW != drawablePixW || newH != drawablePixH)
 				{
-					metalLayer.drawableSize = CGSizeMake(drawablePixW, drawablePixH);
+					drawablePixW = newW;
+					drawablePixH = newH;
+					drawableSizeInitialized = true;
+					if (metalLayer)
+					{
+						metalLayer.drawableSize = CGSizeMake(drawablePixW, drawablePixH);
+					}
 				}
 			}
 		}
@@ -543,9 +571,9 @@ struct MetalBackend::Impl
 		return offscreenDepthTexture;
 	}
 
-	id<MTLSamplerState> getOrCreateSampler(const RHI::GfxSamplerState &state)
+	id<MTLSamplerState> getOrCreateSampler(const RHI::GfxSamplerState &state, uint64_t &outKey)
 	{
-		const uint64_t key = static_cast<uint64_t>(state.addressU) |
+		outKey = static_cast<uint64_t>(state.addressU) |
 			(static_cast<uint64_t>(state.addressV) << 3) |
 			(static_cast<uint64_t>(state.magFilter) << 6) |
 			(static_cast<uint64_t>(state.minFilter) << 8) |
@@ -555,94 +583,226 @@ struct MetalBackend::Impl
 			(static_cast<uint64_t>(state.maxMipLevel & 15u) << 14) |
 			(static_cast<uint64_t>(state.maxAnisotropy & 31u) << 18);
 
-		const auto it = samplerCache.find(key);
+		const auto it = samplerCache.find(outKey);
 		if (it != samplerCache.end())
 		{
 			return it->second;
 		}
 
-		MTLSamplerDescriptor *desc = [[MTLSamplerDescriptor alloc] init];
-		desc.sAddressMode = toMTLAddressMode(state.addressU);
-		desc.tAddressMode = toMTLAddressMode(state.addressV);
-		desc.rAddressMode = MTLSamplerAddressModeClampToEdge;
-
-		const bool linearMag = state.anisotropic || state.magFilter == RHI::GfxFilterMode::Linear;
-		const bool linearMin = state.anisotropic || state.minFilter == RHI::GfxFilterMode::Linear;
-		desc.magFilter = linearMag ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-		desc.minFilter = linearMin ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-
-		if (state.mipDisable)
+		@autoreleasepool
 		{
-			desc.mipFilter = MTLSamplerMipFilterNotMipmapped;
-			desc.lodMinClamp = static_cast<float>(state.maxMipLevel);
-			desc.lodMaxClamp = static_cast<float>(state.maxMipLevel);
-		}
-		else
-		{
-			desc.mipFilter = (state.mipFilter == RHI::GfxFilterMode::Linear)
-				? MTLSamplerMipFilterLinear
-				: MTLSamplerMipFilterNearest;
-			desc.lodMinClamp = static_cast<float>(state.maxMipLevel);
-			desc.lodMaxClamp = FLT_MAX;
-		}
-		desc.maxAnisotropy = state.anisotropic ? std::clamp(static_cast<NSUInteger>(state.maxAnisotropy), NSUInteger{ 1 }, NSUInteger{ 16 }) : 1;
+			MTLSamplerDescriptor *desc = [[MTLSamplerDescriptor alloc] init];
+			desc.sAddressMode = toMTLAddressMode(state.addressU);
+			desc.tAddressMode = toMTLAddressMode(state.addressV);
+			desc.rAddressMode = MTLSamplerAddressModeClampToEdge;
 
-		id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:desc];
-		if (sampler)
-		{
-			samplerCache.emplace(key, sampler);
+			const bool linearMag = state.anisotropic || state.magFilter == RHI::GfxFilterMode::Linear;
+			const bool linearMin = state.anisotropic || state.minFilter == RHI::GfxFilterMode::Linear;
+			desc.magFilter = linearMag ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+			desc.minFilter = linearMin ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+
+			if (state.mipDisable)
+			{
+				desc.mipFilter = MTLSamplerMipFilterNotMipmapped;
+				desc.lodMinClamp = static_cast<float>(state.maxMipLevel);
+				desc.lodMaxClamp = static_cast<float>(state.maxMipLevel);
+			}
+			else
+			{
+				desc.mipFilter = (state.mipFilter == RHI::GfxFilterMode::Linear)
+					? MTLSamplerMipFilterLinear
+					: MTLSamplerMipFilterNearest;
+				desc.lodMinClamp = static_cast<float>(state.maxMipLevel);
+				desc.lodMaxClamp = FLT_MAX;
+			}
+			desc.maxAnisotropy = state.anisotropic ? std::clamp(static_cast<NSUInteger>(state.maxAnisotropy), NSUInteger{ 1 }, NSUInteger{ 16 }) : 1;
+
+			id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:desc];
+			if (sampler)
+			{
+				samplerCache.emplace(outKey, sampler);
+			}
+			return sampler;
 		}
-		return sampler;
 	}
 
-	id<MTLDepthStencilState> getOrCreateDepthStencil(const RHI::GfxPipelineState &pipeline)
+	id<MTLDepthStencilState> getOrCreateDepthStencil(const DepthStencilKey &key)
 	{
-		DepthStencilKey key;
-		key.depthTestEnable = pipeline.depthTestEnable;
-		key.depthWriteEnable = pipeline.depthWriteEnable;
-		key.depthFunc = static_cast<uint8_t>(pipeline.depthTestEnable ? pipeline.depthFunc : RHI::GfxCompareFunc::Always);
-		key.stencilEnable = pipeline.stencilEnable;
-		key.stencilFunc = static_cast<uint8_t>(pipeline.stencilFunc);
-		key.stencilFail = static_cast<uint8_t>(pipeline.stencilFail);
-		key.stencilDepthFail = static_cast<uint8_t>(pipeline.stencilDepthFail);
-		key.stencilPass = static_cast<uint8_t>(pipeline.stencilPass);
-		key.stencilReadMask = static_cast<uint8_t>(pipeline.stencilReadMask & 0xffu);
-		key.stencilWriteMask = static_cast<uint8_t>(pipeline.stencilWriteMask & 0xffu);
-
 		const auto it = depthStencilCache.find(key);
 		if (it != depthStencilCache.end())
 		{
 			return it->second;
 		}
 
-		MTLDepthStencilDescriptor *desc = [[MTLDepthStencilDescriptor alloc] init];
-		desc.depthCompareFunction = pipeline.depthTestEnable ? toMTLCompareFunc(pipeline.depthFunc) : MTLCompareFunctionAlways;
-		desc.depthWriteEnabled = pipeline.depthWriteEnable ? YES : NO;
-		if (pipeline.stencilEnable)
+		@autoreleasepool
 		{
-			MTLStencilDescriptor *stencil = [[MTLStencilDescriptor alloc] init];
-			stencil.stencilCompareFunction = toMTLCompareFunc(pipeline.stencilFunc);
-			stencil.stencilFailureOperation = toMTLStencilOp(pipeline.stencilFail);
-			stencil.depthFailureOperation = toMTLStencilOp(pipeline.stencilDepthFail);
-			stencil.depthStencilPassOperation = toMTLStencilOp(pipeline.stencilPass);
-			stencil.readMask = pipeline.stencilReadMask & 0xffu;
-			stencil.writeMask = pipeline.stencilWriteMask & 0xffu;
-			desc.frontFaceStencil = stencil;
-			desc.backFaceStencil = stencil;
-		}
+			MTLDepthStencilDescriptor *desc = [[MTLDepthStencilDescriptor alloc] init];
+			desc.depthCompareFunction = key.depthTestEnable ? toMTLCompareFunc(static_cast<RHI::GfxCompareFunc>(key.depthFunc)) : MTLCompareFunctionAlways;
+			desc.depthWriteEnabled = key.depthWriteEnable ? YES : NO;
+			if (key.stencilEnable)
+			{
+				MTLStencilDescriptor *stencil = [[MTLStencilDescriptor alloc] init];
+				stencil.stencilCompareFunction = toMTLCompareFunc(static_cast<RHI::GfxCompareFunc>(key.stencilFunc));
+				stencil.stencilFailureOperation = toMTLStencilOp(static_cast<RHI::GfxStencilOp>(key.stencilFail));
+				stencil.depthFailureOperation = toMTLStencilOp(static_cast<RHI::GfxStencilOp>(key.stencilDepthFail));
+				stencil.depthStencilPassOperation = toMTLStencilOp(static_cast<RHI::GfxStencilOp>(key.stencilPass));
+				stencil.readMask = key.stencilReadMask;
+				stencil.writeMask = key.stencilWriteMask;
+				desc.frontFaceStencil = stencil;
+				desc.backFaceStencil = stencil;
+			}
 
-		id<MTLDepthStencilState> state = [device newDepthStencilStateWithDescriptor:desc];
-		if (state)
-		{
-			depthStencilCache.emplace(key, state);
+			id<MTLDepthStencilState> state = [device newDepthStencilStateWithDescriptor:desc];
+			if (state)
+			{
+				depthStencilCache.emplace(key, state);
+			}
+			return state;
 		}
-		return state;
 	}
 
-	id<MTLRenderPipelineState> getOrCreatePipeline(
+	id<MTLRenderPipelineState> getOrCreatePipeline(const PipelineKey &key)
+	{
+		const auto it = pipelineCache.find(key);
+		if (it != pipelineCache.end())
+		{
+			return it->second;
+		}
+
+		@autoreleasepool
+		{
+			MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+			desc.vertexFunction = key.isFfp ? ffpVS : canonicalVS;
+			desc.fragmentFunction = combinerFS;
+
+			MTLVertexDescriptor *vdesc = [MTLVertexDescriptor vertexDescriptor];
+			if (!key.isFfp)
+			{
+				const NSUInteger stride = sizeof(RHI::GfxCanonicalVertex);
+				vdesc.attributes[0].format = MTLVertexFormatFloat4;
+				vdesc.attributes[0].offset = offsetof(RHI::GfxCanonicalVertex, position);
+				vdesc.attributes[0].bufferIndex = 0;
+
+				vdesc.attributes[1].format = MTLVertexFormatFloat4;
+				vdesc.attributes[1].offset = offsetof(RHI::GfxCanonicalVertex, color);
+				vdesc.attributes[1].bufferIndex = 0;
+
+				vdesc.attributes[2].format = MTLVertexFormatFloat2;
+				vdesc.attributes[2].offset = offsetof(RHI::GfxCanonicalVertex, uv);
+				vdesc.attributes[2].bufferIndex = 0;
+
+				vdesc.attributes[3].format = MTLVertexFormatFloat2;
+				vdesc.attributes[3].offset = offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 2;
+				vdesc.attributes[3].bufferIndex = 0;
+
+				vdesc.attributes[4].format = MTLVertexFormatFloat2;
+				vdesc.attributes[4].offset = offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 4;
+				vdesc.attributes[4].bufferIndex = 0;
+
+				vdesc.attributes[5].format = MTLVertexFormatFloat2;
+				vdesc.attributes[5].offset = offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 6;
+				vdesc.attributes[5].bufferIndex = 0;
+
+				vdesc.attributes[6].format = MTLVertexFormatFloat;
+				vdesc.attributes[6].offset = offsetof(RHI::GfxCanonicalVertex, fog);
+				vdesc.attributes[6].bufferIndex = 0;
+
+				vdesc.layouts[0].stride = stride;
+				vdesc.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
+				vdesc.layouts[0].stepRate = 1;
+			}
+			else
+			{
+				std::array<bool, 8> activeLocs = {};
+				for (uint32_t i = 0u; i < key.layout.attributeCount; ++i)
+				{
+					const RHI::GfxVertexAttribute &attr = key.layout.attributes[i];
+					const uint32_t loc = attribLocationForSemantic(attr.semantic);
+					if (loc >= activeLocs.size())
+					{
+						continue;
+					}
+					activeLocs[loc] = true;
+					vdesc.attributes[loc].format = toMTLVertexFormat(attr.format);
+					vdesc.attributes[loc].offset = attr.offset;
+					vdesc.attributes[loc].bufferIndex = 0;
+				}
+
+				for (uint32_t loc = 0u; loc < activeLocs.size(); ++loc)
+				{
+					if (activeLocs[loc])
+					{
+						continue;
+					}
+					vdesc.attributes[loc].bufferIndex = 1;
+					if (loc == 1u)
+					{
+						vdesc.attributes[loc].format = MTLVertexFormatFloat3;
+						vdesc.attributes[loc].offset = 0;
+					}
+					else if (loc == 2u)
+					{
+						vdesc.attributes[loc].format = MTLVertexFormatFloat4;
+						vdesc.attributes[loc].offset = 16;
+					}
+					else
+					{
+						vdesc.attributes[loc].format = MTLVertexFormatFloat4;
+						vdesc.attributes[loc].offset = 32;
+					}
+				}
+
+				vdesc.layouts[0].stride = key.layout.stride > 0u ? key.layout.stride : 16u;
+				vdesc.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
+				vdesc.layouts[0].stepRate = 1;
+
+				vdesc.layouts[1].stride = kDefaultAttrBufferSize;
+				vdesc.layouts[1].stepFunction = MTLVertexStepFunctionConstant;
+				vdesc.layouts[1].stepRate = 0;
+			}
+			desc.vertexDescriptor = vdesc;
+
+			MTLRenderPipelineColorAttachmentDescriptor *color0 = desc.colorAttachments[0];
+			color0.pixelFormat = static_cast<MTLPixelFormat>(key.colorFormat);
+			color0.blendingEnabled = key.alphaBlendEnable ? YES : NO;
+			if (key.alphaBlendEnable)
+			{
+				color0.rgbBlendOperation = MTLBlendOperationAdd;
+				color0.alphaBlendOperation = MTLBlendOperationAdd;
+				color0.sourceRGBBlendFactor = toMTLBlendFactor(static_cast<RHI::GfxBlendFactor>(key.srcBlend));
+				color0.sourceAlphaBlendFactor = toMTLBlendFactor(static_cast<RHI::GfxBlendFactor>(key.srcBlend));
+				color0.destinationRGBBlendFactor = toMTLBlendFactor(static_cast<RHI::GfxBlendFactor>(key.dstBlend));
+				color0.destinationAlphaBlendFactor = toMTLBlendFactor(static_cast<RHI::GfxBlendFactor>(key.dstBlend));
+			}
+			MTLColorWriteMask writeMask = MTLColorWriteMaskNone;
+			if (key.colorWriteMask & RHI::GfxColorWrite_Red)   writeMask |= MTLColorWriteMaskRed;
+			if (key.colorWriteMask & RHI::GfxColorWrite_Green) writeMask |= MTLColorWriteMaskGreen;
+			if (key.colorWriteMask & RHI::GfxColorWrite_Blue)  writeMask |= MTLColorWriteMaskBlue;
+			if (key.colorWriteMask & RHI::GfxColorWrite_Alpha) writeMask |= MTLColorWriteMaskAlpha;
+			color0.writeMask = writeMask;
+
+			desc.depthAttachmentPixelFormat = static_cast<MTLPixelFormat>(key.depthFormat);
+			desc.stencilAttachmentPixelFormat = static_cast<MTLPixelFormat>(key.depthFormat);
+
+			NSError *error = nil;
+			id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+			if (!pso)
+			{
+				lastError = error
+					? std::string("Failed to create Metal render pipeline: ") + [[error localizedDescription] UTF8String]
+					: "Failed to create Metal render pipeline";
+				fprintf(stderr, "ERROR: MetalBackend - %s\n", lastError.c_str());
+				return nil;
+			}
+			pipelineCache.emplace(key, pso);
+			return pso;
+		}
+	}
+
+	PipelineKey makePipelineKey(
 		bool isFfp,
 		const RHI::GfxPipelineState &pipeline,
-		const RHI::GfxVertexLayout *vertexLayout)
+		const RHI::GfxVertexLayout *vertexLayout) const
 	{
 		PipelineKey key;
 		key.isFfp = isFfp;
@@ -656,141 +816,30 @@ struct MetalBackend::Impl
 		{
 			key.layout = *vertexLayout;
 		}
+		return key;
+	}
 
-		const auto it = pipelineCache.find(key);
-		if (it != pipelineCache.end())
+	void bindPipelineForDraw(
+		bool isFfp,
+		const RHI::GfxPipelineState &pipeline,
+		const RHI::GfxVertexLayout *vertexLayout)
+	{
+		const PipelineKey key = makePipelineKey(isFfp, pipeline, vertexLayout);
+		if (hasLastPipelineKey && boundPipeline && key == lastPipelineKey)
 		{
-			return it->second;
+			return;
 		}
-
-		MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
-		desc.vertexFunction = isFfp ? ffpVS : canonicalVS;
-		desc.fragmentFunction = combinerFS;
-
-		MTLVertexDescriptor *vdesc = [MTLVertexDescriptor vertexDescriptor];
-		if (!isFfp)
+		id<MTLRenderPipelineState> pso = getOrCreatePipeline(key);
+		if (pso)
 		{
-			const NSUInteger stride = sizeof(RHI::GfxCanonicalVertex);
-			vdesc.attributes[0].format = MTLVertexFormatFloat4;
-			vdesc.attributes[0].offset = offsetof(RHI::GfxCanonicalVertex, position);
-			vdesc.attributes[0].bufferIndex = 0;
-
-			vdesc.attributes[1].format = MTLVertexFormatFloat4;
-			vdesc.attributes[1].offset = offsetof(RHI::GfxCanonicalVertex, color);
-			vdesc.attributes[1].bufferIndex = 0;
-
-			vdesc.attributes[2].format = MTLVertexFormatFloat2;
-			vdesc.attributes[2].offset = offsetof(RHI::GfxCanonicalVertex, uv);
-			vdesc.attributes[2].bufferIndex = 0;
-
-			vdesc.attributes[3].format = MTLVertexFormatFloat2;
-			vdesc.attributes[3].offset = offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 2;
-			vdesc.attributes[3].bufferIndex = 0;
-
-			vdesc.attributes[4].format = MTLVertexFormatFloat2;
-			vdesc.attributes[4].offset = offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 4;
-			vdesc.attributes[4].bufferIndex = 0;
-
-			vdesc.attributes[5].format = MTLVertexFormatFloat2;
-			vdesc.attributes[5].offset = offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 6;
-			vdesc.attributes[5].bufferIndex = 0;
-
-			vdesc.attributes[6].format = MTLVertexFormatFloat;
-			vdesc.attributes[6].offset = offsetof(RHI::GfxCanonicalVertex, fog);
-			vdesc.attributes[6].bufferIndex = 0;
-
-			vdesc.layouts[0].stride = stride;
-			vdesc.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
-			vdesc.layouts[0].stepRate = 1;
-		}
-		else
-		{
-			std::array<bool, 8> activeLocs = {};
-			if (vertexLayout)
+			if (pso != boundPipeline)
 			{
-				for (uint32_t i = 0u; i < vertexLayout->attributeCount; ++i)
-				{
-					const RHI::GfxVertexAttribute &attr = vertexLayout->attributes[i];
-					const uint32_t loc = attribLocationForSemantic(attr.semantic);
-					if (loc >= activeLocs.size())
-					{
-						continue;
-					}
-					activeLocs[loc] = true;
-					vdesc.attributes[loc].format = toMTLVertexFormat(attr.format);
-					vdesc.attributes[loc].offset = attr.offset;
-					vdesc.attributes[loc].bufferIndex = 0;
-				}
+				[currentEncoder setRenderPipelineState:pso];
+				boundPipeline = pso;
 			}
-
-			for (uint32_t loc = 0u; loc < activeLocs.size(); ++loc)
-			{
-				if (activeLocs[loc])
-				{
-					continue;
-				}
-				vdesc.attributes[loc].bufferIndex = 1;
-				if (loc == 1u)
-				{
-					vdesc.attributes[loc].format = MTLVertexFormatFloat3;
-					vdesc.attributes[loc].offset = 0;
-				}
-				else if (loc == 2u)
-				{
-					vdesc.attributes[loc].format = MTLVertexFormatFloat4;
-					vdesc.attributes[loc].offset = 16;
-				}
-				else
-				{
-					vdesc.attributes[loc].format = MTLVertexFormatFloat4;
-					vdesc.attributes[loc].offset = 32;
-				}
-			}
-
-			vdesc.layouts[0].stride = (vertexLayout && vertexLayout->stride > 0u) ? vertexLayout->stride : 16u;
-			vdesc.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
-			vdesc.layouts[0].stepRate = 1;
-
-			vdesc.layouts[1].stride = kDefaultAttrBufferSize;
-			vdesc.layouts[1].stepFunction = MTLVertexStepFunctionConstant;
-			vdesc.layouts[1].stepRate = 0;
+			lastPipelineKey = key;
+			hasLastPipelineKey = true;
 		}
-		desc.vertexDescriptor = vdesc;
-
-		MTLRenderPipelineColorAttachmentDescriptor *color0 = desc.colorAttachments[0];
-		color0.pixelFormat = activeColorFormat;
-		color0.blendingEnabled = pipeline.alphaBlendEnable ? YES : NO;
-		if (pipeline.alphaBlendEnable)
-		{
-			color0.rgbBlendOperation = MTLBlendOperationAdd;
-			color0.alphaBlendOperation = MTLBlendOperationAdd;
-			color0.sourceRGBBlendFactor = toMTLBlendFactor(pipeline.srcBlend);
-			color0.sourceAlphaBlendFactor = toMTLBlendFactor(pipeline.srcBlend);
-			color0.destinationRGBBlendFactor = toMTLBlendFactor(pipeline.dstBlend);
-			color0.destinationAlphaBlendFactor = toMTLBlendFactor(pipeline.dstBlend);
-		}
-		MTLColorWriteMask writeMask = MTLColorWriteMaskNone;
-		if (pipeline.colorWriteMask & RHI::GfxColorWrite_Red)   writeMask |= MTLColorWriteMaskRed;
-		if (pipeline.colorWriteMask & RHI::GfxColorWrite_Green) writeMask |= MTLColorWriteMaskGreen;
-		if (pipeline.colorWriteMask & RHI::GfxColorWrite_Blue)  writeMask |= MTLColorWriteMaskBlue;
-		if (pipeline.colorWriteMask & RHI::GfxColorWrite_Alpha) writeMask |= MTLColorWriteMaskAlpha;
-		color0.writeMask = writeMask;
-
-		desc.depthAttachmentPixelFormat = activeDepthFormat;
-		desc.stencilAttachmentPixelFormat = activeDepthFormat;
-
-		NSError *error = nil;
-		id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:desc error:&error];
-		if (!pso)
-		{
-			lastError = error
-				? std::string("Failed to create Metal render pipeline: ") + [[error localizedDescription] UTF8String]
-				: "Failed to create Metal render pipeline";
-			fprintf(stderr, "ERROR: MetalBackend - %s\n", lastError.c_str());
-			return nil;
-		}
-		pipelineCache.emplace(key, pso);
-		return pso;
 	}
 
 	bool ensureUniformCapacity(FrameRingResources &ring, size_t bytes, size_t &outOffset)
@@ -871,11 +920,31 @@ struct MetalBackend::Impl
 		const RHI::GfxPipelineState &pipeline,
 		const RHI::GfxDrawBindings &bindings)
 	{
-		id<MTLDepthStencilState> dss = getOrCreateDepthStencil(pipeline);
-		if (dss && dss != boundDepthStencil)
+		DepthStencilKey dsKey;
+		dsKey.depthTestEnable = pipeline.depthTestEnable;
+		dsKey.depthWriteEnable = pipeline.depthWriteEnable;
+		dsKey.depthFunc = static_cast<uint8_t>(pipeline.depthTestEnable ? pipeline.depthFunc : RHI::GfxCompareFunc::Always);
+		dsKey.stencilEnable = pipeline.stencilEnable;
+		dsKey.stencilFunc = static_cast<uint8_t>(pipeline.stencilFunc);
+		dsKey.stencilFail = static_cast<uint8_t>(pipeline.stencilFail);
+		dsKey.stencilDepthFail = static_cast<uint8_t>(pipeline.stencilDepthFail);
+		dsKey.stencilPass = static_cast<uint8_t>(pipeline.stencilPass);
+		dsKey.stencilReadMask = static_cast<uint8_t>(pipeline.stencilReadMask & 0xffu);
+		dsKey.stencilWriteMask = static_cast<uint8_t>(pipeline.stencilWriteMask & 0xffu);
+
+		if (!hasLastDepthStencilKey || !(dsKey == lastDepthStencilKey))
 		{
-			[currentEncoder setDepthStencilState:dss];
-			boundDepthStencil = dss;
+			id<MTLDepthStencilState> dss = getOrCreateDepthStencil(dsKey);
+			if (dss)
+			{
+				if (dss != boundDepthStencil)
+				{
+					[currentEncoder setDepthStencilState:dss];
+					boundDepthStencil = dss;
+				}
+				lastDepthStencilKey = dsKey;
+				hasLastDepthStencilKey = true;
+			}
 		}
 
 		MTLCullMode cull = MTLCullModeNone;
@@ -926,11 +995,31 @@ struct MetalBackend::Impl
 				boundTextures[stage] = tex;
 			}
 
-			id<MTLSamplerState> samp = getOrCreateSampler(bindings.samplers[stage]);
-			if (samp && samp != boundSamplers[stage])
+			const RHI::GfxSamplerState &sState = bindings.samplers[stage];
+			const uint64_t sKey = static_cast<uint64_t>(sState.addressU) |
+				(static_cast<uint64_t>(sState.addressV) << 3) |
+				(static_cast<uint64_t>(sState.magFilter) << 6) |
+				(static_cast<uint64_t>(sState.minFilter) << 8) |
+				(static_cast<uint64_t>(sState.mipFilter) << 10) |
+				(static_cast<uint64_t>(sState.mipDisable) << 12) |
+				(static_cast<uint64_t>(sState.anisotropic) << 13) |
+				(static_cast<uint64_t>(sState.maxMipLevel & 15u) << 14) |
+				(static_cast<uint64_t>(sState.maxAnisotropy & 31u) << 18);
+
+			if (!hasLastSamplerKey[stage] || sKey != lastSamplerKeys[stage])
 			{
-				[currentEncoder setFragmentSamplerState:samp atIndex:stage];
-				boundSamplers[stage] = samp;
+				uint64_t resolvedKey = 0u;
+				id<MTLSamplerState> samp = getOrCreateSampler(sState, resolvedKey);
+				if (samp)
+				{
+					if (samp != boundSamplers[stage])
+					{
+						[currentEncoder setFragmentSamplerState:samp atIndex:stage];
+						boundSamplers[stage] = samp;
+					}
+					lastSamplerKeys[stage] = sKey;
+					hasLastSamplerKey[stage] = true;
+				}
 			}
 		}
 
@@ -1136,6 +1225,9 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		m_impl->metalLayer.displaySyncEnabled = NO;
 		m_impl->drawablePixW = m_impl->swapchain.width;
 		m_impl->drawablePixH = m_impl->swapchain.height;
+		m_impl->drawableSizeInitialized = false;
+		m_impl->currentFrameId = 1u;
+		m_impl->completedFrameId = std::make_shared<std::atomic<uint64_t>>(0u);
 		m_impl->refreshDrawableSize();
 
 		m_impl->commandQueue = [m_impl->device newCommandQueue];
@@ -1300,6 +1392,7 @@ void MetalBackend::destroyDevice()
 		}
 #endif
 		m_impl->window = nullptr;
+		m_impl->drawableSizeInitialized = false;
 		m_impl->deviceReady = false;
 	}
 }
@@ -1473,7 +1566,12 @@ RHI::BufferHandle MetalBackend::createBuffer(const RHI::GfxBufferDesc &desc)
 			return RHI::kInvalidBuffer;
 		}
 		const RHI::BufferHandle handle = m_impl->nextBufferHandle++;
-		m_impl->buffers.emplace(handle, MTLBufferResource{ buf, desc });
+		MTLBufferResource res;
+		res.buffer = buf;
+		res.desc = desc;
+		res.pool.push_back(PooledBuffer{ buf, 0u });
+		res.activePoolIndex = 0u;
+		m_impl->buffers.emplace(handle, std::move(res));
 		return handle;
 	}
 }
@@ -1487,9 +1585,13 @@ void MetalBackend::destroyBuffer(RHI::BufferHandle handle)
 		{
 			return;
 		}
-		if (m_impl->boundVertexBuffer == it->second.buffer)
+		for (const PooledBuffer &entry : it->second.pool)
 		{
-			m_impl->boundVertexBuffer = nil;
+			if (m_impl->boundVertexBuffer == entry.buffer)
+			{
+				m_impl->boundVertexBuffer = nil;
+				break;
+			}
 		}
 		m_impl->buffers.erase(it);
 	}
@@ -1502,39 +1604,66 @@ bool MetalBackend::updateBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	@autoreleasepool
+	const auto it = m_impl->buffers.find(handle);
+	if (it == m_impl->buffers.end() || !it->second.buffer || !data || !sizeBytes)
 	{
-		const auto it = m_impl->buffers.find(handle);
-		if (it == m_impl->buffers.end() || !it->second.buffer || !data || !sizeBytes)
+		return false;
+	}
+	MTLBufferResource &res = it->second;
+	if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
+	{
+		return false;
+	}
+
+	if (mode == RHI::GfxBufferUpdateMode::Discard)
+	{
+		const uint64_t done = m_impl->completedFrameId->load(std::memory_order_acquire);
+		size_t chosenIdx = res.pool.size();
+		for (size_t i = 0u; i < res.pool.size(); ++i)
 		{
-			return false;
-		}
-		MTLBufferResource &res = it->second;
-		if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
-		{
-			return false;
+			if (res.pool[i].lastUsedFrame <= done)
+			{
+				chosenIdx = i;
+				break;
+			}
 		}
 
-		if (mode == RHI::GfxBufferUpdateMode::Discard)
+		id<MTLBuffer> chosen = nil;
+		if (chosenIdx < res.pool.size())
 		{
-			// Allocate a fresh GPU buffer so in-flight draws keep reading the old allocation without stalls.
-			id<MTLBuffer> fresh = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
-			if (!fresh)
+			chosen = res.pool[chosenIdx].buffer;
+		}
+		else
+		{
+			@autoreleasepool
+			{
+				chosen = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
+			}
+			if (!chosen)
 			{
 				return false;
 			}
-			std::memcpy(static_cast<uint8_t *>([fresh contents]) + offsetBytes, data, sizeBytes);
-			if (m_impl->boundVertexBuffer == res.buffer)
-			{
-				m_impl->boundVertexBuffer = nil;
-			}
-			res.buffer = fresh;
-			return true;
+			res.pool.push_back(PooledBuffer{ chosen, 0u });
+			chosenIdx = res.pool.size() - 1u;
 		}
 
-		std::memcpy(static_cast<uint8_t *>([res.buffer contents]) + offsetBytes, data, sizeBytes);
+		std::memcpy(static_cast<uint8_t *>([chosen contents]) + offsetBytes, data, sizeBytes);
+		res.pool[chosenIdx].lastUsedFrame = m_impl->currentFrameId;
+		if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
+		{
+			m_impl->boundVertexBuffer = nil;
+		}
+		res.buffer = chosen;
+		res.activePoolIndex = chosenIdx;
 		return true;
 	}
+
+	std::memcpy(static_cast<uint8_t *>([res.buffer contents]) + offsetBytes, data, sizeBytes);
+	if (res.activePoolIndex < res.pool.size())
+	{
+		res.pool[res.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+	}
+	return true;
 }
 
 bool MetalBackend::beginPass(
@@ -1542,13 +1671,31 @@ bool MetalBackend::beginPass(
 	const RHI::GfxViewport &viewport,
 	const RHI::GfxClearParams &clear)
 {
+	if (!m_impl->deviceReady)
+	{
+		return false;
+	}
+
+	if (m_impl->frameStarted && m_impl->hasActiveTarget && clear.flags == RHI::GfxClear_None && m_impl->currentEncoder)
+	{
+		const bool sameTarget =
+			target.colorTexture == m_impl->activeTarget.colorTexture &&
+			target.colorMipLevel == m_impl->activeTarget.colorMipLevel &&
+			target.depthTexture == m_impl->activeTarget.depthTexture &&
+			target.depthMipLevel == m_impl->activeTarget.depthMipLevel &&
+			target.useDefaultDepth == m_impl->activeTarget.useDefaultDepth;
+		if (sameTarget)
+		{
+			if (!m_impl->viewportValid || !viewportsEqual(viewport, m_impl->currentViewport))
+			{
+				m_impl->applyViewportScaled(viewport);
+			}
+			return true;
+		}
+	}
+
 	@autoreleasepool
 	{
-		if (!m_impl->deviceReady)
-		{
-			return false;
-		}
-
 		if (!m_impl->frameStarted)
 		{
 			dispatch_semaphore_wait(m_impl->inFlightSemaphore, DISPATCH_TIME_FOREVER);
@@ -1747,14 +1894,11 @@ void MetalBackend::endPass()
 
 void MetalBackend::setViewport(const RHI::GfxViewport &viewport)
 {
-	@autoreleasepool
+	if (!m_impl->deviceReady)
 	{
-		if (!m_impl->deviceReady)
-		{
-			return;
-		}
-		m_impl->applyViewportScaled(viewport);
+		return;
 	}
+	m_impl->applyViewportScaled(viewport);
 }
 
 bool MetalBackend::drawVertices(
@@ -1765,159 +1909,151 @@ bool MetalBackend::drawVertices(
 	const uint32_t *indices,
 	uint32_t indexCount)
 {
-	@autoreleasepool
+	if (!m_impl->deviceReady || !m_impl->currentEncoder || !vertices || !vertexCount)
 	{
-		if (!m_impl->deviceReady || !m_impl->currentEncoder || !vertices || !vertexCount)
-		{
-			return false;
-		}
-
-		id<MTLRenderPipelineState> pso = m_impl->getOrCreatePipeline(false, pipeline, nullptr);
-		if (!pso)
-		{
-			return false;
-		}
-		if (pso != m_impl->boundPipeline)
-		{
-			[m_impl->currentEncoder setRenderPipelineState:pso];
-			m_impl->boundPipeline = pso;
-		}
-
-		m_impl->applyCommonDrawState(pipeline, bindings);
-
-		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-		const size_t vertexBytes = static_cast<size_t>(vertexCount) * sizeof(RHI::GfxCanonicalVertex);
-		size_t vertexOffset = 0u;
-		if (!m_impl->ensureCanonicalCapacity(ring, vertexBytes, 16u, vertexOffset))
-		{
-			return false;
-		}
-		std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + vertexOffset, vertices, vertexBytes);
-
-		[m_impl->currentEncoder setVertexBuffer:ring.canonicalBuffer offset:vertexOffset atIndex:0];
-		m_impl->boundVertexBuffer = ring.canonicalBuffer;
-		m_impl->boundVertexOffset = static_cast<uint32_t>(vertexOffset);
-
-		const MTLPrimitiveType prim = toMTLPrimitiveType(pipeline.topology);
-		if (indices && indexCount)
-		{
-			const size_t indexBytes = static_cast<size_t>(indexCount) * sizeof(uint32_t);
-			size_t indexOffset = 0u;
-			if (!m_impl->ensureCanonicalCapacity(ring, indexBytes, 4u, indexOffset))
-			{
-				return false;
-			}
-			std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + indexOffset, indices, indexBytes);
-			[m_impl->currentEncoder drawIndexedPrimitives:prim
-				indexCount:indexCount
-				indexType:MTLIndexTypeUInt32
-				indexBuffer:ring.canonicalBuffer
-				indexBufferOffset:indexOffset];
-		}
-		else
-		{
-			[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:vertexCount];
-		}
-
-		return true;
+		return false;
 	}
+
+	m_impl->bindPipelineForDraw(false, pipeline, nullptr);
+	if (!m_impl->boundPipeline)
+	{
+		return false;
+	}
+
+	m_impl->applyCommonDrawState(pipeline, bindings);
+
+	FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+	const size_t vertexBytes = static_cast<size_t>(vertexCount) * sizeof(RHI::GfxCanonicalVertex);
+	size_t vertexOffset = 0u;
+	if (!m_impl->ensureCanonicalCapacity(ring, vertexBytes, 16u, vertexOffset))
+	{
+		return false;
+	}
+	std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + vertexOffset, vertices, vertexBytes);
+
+	[m_impl->currentEncoder setVertexBuffer:ring.canonicalBuffer offset:vertexOffset atIndex:0];
+	m_impl->boundVertexBuffer = ring.canonicalBuffer;
+	m_impl->boundVertexOffset = static_cast<uint32_t>(vertexOffset);
+
+	const MTLPrimitiveType prim = toMTLPrimitiveType(pipeline.topology);
+	if (indices && indexCount)
+	{
+		const size_t indexBytes = static_cast<size_t>(indexCount) * sizeof(uint32_t);
+		size_t indexOffset = 0u;
+		if (!m_impl->ensureCanonicalCapacity(ring, indexBytes, 4u, indexOffset))
+		{
+			return false;
+		}
+		std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + indexOffset, indices, indexBytes);
+		[m_impl->currentEncoder drawIndexedPrimitives:prim
+			indexCount:indexCount
+			indexType:MTLIndexTypeUInt32
+			indexBuffer:ring.canonicalBuffer
+			indexBufferOffset:indexOffset];
+	}
+	else
+	{
+		[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:vertexCount];
+	}
+
+	return true;
 }
 
 bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 {
-	@autoreleasepool
+	if (!m_impl->deviceReady || !m_impl->currentEncoder || draw.vertexBuffer == RHI::kInvalidBuffer)
 	{
-		if (!m_impl->deviceReady || !m_impl->currentEncoder || draw.vertexBuffer == RHI::kInvalidBuffer)
-		{
-			return false;
-		}
-
-		const auto vbIt = m_impl->buffers.find(draw.vertexBuffer);
-		if (vbIt == m_impl->buffers.end() || !vbIt->second.buffer)
-		{
-			return false;
-		}
-
-		const bool indexed = (draw.indexBuffer != RHI::kInvalidBuffer && draw.indexCount > 0u);
-		id<MTLBuffer> indexBuffer = nil;
-		if (indexed)
-		{
-			const auto ibIt = m_impl->buffers.find(draw.indexBuffer);
-			if (ibIt == m_impl->buffers.end() || !ibIt->second.buffer)
-			{
-				return false;
-			}
-			indexBuffer = ibIt->second.buffer;
-		}
-
-		id<MTLRenderPipelineState> pso = m_impl->getOrCreatePipeline(true, draw.pipeline, &draw.vertexLayout);
-		if (!pso)
-		{
-			return false;
-		}
-		if (pso != m_impl->boundPipeline)
-		{
-			[m_impl->currentEncoder setRenderPipelineState:pso];
-			m_impl->boundPipeline = pso;
-		}
-
-		m_impl->applyCommonDrawState(draw.pipeline, draw.bindings);
-
-		const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
-		const MetalVertexUniformBlock vsBlock = packMetalVertexUniformBlock(draw.vertexUniforms, fvfFlags);
-		if (!m_impl->hasLastVertexBlock || std::memcmp(&vsBlock, &m_impl->lastVertexBlock, sizeof(vsBlock)) != 0)
-		{
-			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-			size_t uboOffset = 0u;
-			if (!m_impl->ensureUniformCapacity(ring, sizeof(MetalVertexUniformBlock), uboOffset))
-			{
-				return false;
-			}
-			std::memcpy(static_cast<uint8_t *>([ring.uniformBuffer contents]) + uboOffset,
-				&vsBlock, sizeof(MetalVertexUniformBlock));
-			[m_impl->currentEncoder setVertexBuffer:ring.uniformBuffer offset:uboOffset atIndex:2];
-			m_impl->lastVertexBlock = vsBlock;
-			m_impl->hasLastVertexBlock = true;
-		}
-
-		if (!m_impl->defaultAttrBound)
-		{
-			[m_impl->currentEncoder setVertexBuffer:m_impl->defaultAttrBuffer offset:0 atIndex:1];
-			m_impl->defaultAttrBound = true;
-		}
-
-		id<MTLBuffer> vb = vbIt->second.buffer;
-		if (m_impl->boundVertexBuffer != vb || m_impl->boundVertexOffset != draw.vertexOffsetBytes)
-		{
-			[m_impl->currentEncoder setVertexBuffer:vb offset:draw.vertexOffsetBytes atIndex:0];
-			m_impl->boundVertexBuffer = vb;
-			m_impl->boundVertexOffset = draw.vertexOffsetBytes;
-		}
-
-		const MTLPrimitiveType prim = toMTLPrimitiveType(draw.pipeline.topology);
-		if (indexed)
-		{
-			const MTLIndexType idxType = (draw.indexFormat == RHI::GfxIndexFormat::UInt32)
-				? MTLIndexTypeUInt32
-				: MTLIndexTypeUInt16;
-			const size_t idxSize = (draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? 4u : 2u;
-			const NSUInteger idxOffset = static_cast<NSUInteger>(draw.indexStart) * idxSize;
-			[m_impl->currentEncoder drawIndexedPrimitives:prim
-				indexCount:draw.indexCount
-				indexType:idxType
-				indexBuffer:indexBuffer
-				indexBufferOffset:idxOffset
-				instanceCount:1
-				baseVertex:static_cast<NSInteger>(draw.baseVertex)
-				baseInstance:0];
-		}
-		else
-		{
-			[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:draw.vertexCount];
-		}
-
-		return true;
+		return false;
 	}
+
+	auto vbIt = m_impl->buffers.find(draw.vertexBuffer);
+	if (vbIt == m_impl->buffers.end() || !vbIt->second.buffer)
+	{
+		return false;
+	}
+
+	const bool indexed = (draw.indexBuffer != RHI::kInvalidBuffer && draw.indexCount > 0u);
+	id<MTLBuffer> indexBuffer = nil;
+	if (indexed)
+	{
+		auto ibIt = m_impl->buffers.find(draw.indexBuffer);
+		if (ibIt == m_impl->buffers.end() || !ibIt->second.buffer)
+		{
+			return false;
+		}
+		indexBuffer = ibIt->second.buffer;
+		if (ibIt->second.activePoolIndex < ibIt->second.pool.size())
+		{
+			ibIt->second.pool[ibIt->second.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+		}
+	}
+
+	m_impl->bindPipelineForDraw(true, draw.pipeline, &draw.vertexLayout);
+	if (!m_impl->boundPipeline)
+	{
+		return false;
+	}
+
+	m_impl->applyCommonDrawState(draw.pipeline, draw.bindings);
+
+	const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
+	const MetalVertexUniformBlock vsBlock = packMetalVertexUniformBlock(draw.vertexUniforms, fvfFlags);
+	if (!m_impl->hasLastVertexBlock || std::memcmp(&vsBlock, &m_impl->lastVertexBlock, sizeof(vsBlock)) != 0)
+	{
+		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+		size_t uboOffset = 0u;
+		if (!m_impl->ensureUniformCapacity(ring, sizeof(MetalVertexUniformBlock), uboOffset))
+		{
+			return false;
+		}
+		std::memcpy(static_cast<uint8_t *>([ring.uniformBuffer contents]) + uboOffset,
+			&vsBlock, sizeof(MetalVertexUniformBlock));
+		[m_impl->currentEncoder setVertexBuffer:ring.uniformBuffer offset:uboOffset atIndex:2];
+		m_impl->lastVertexBlock = vsBlock;
+		m_impl->hasLastVertexBlock = true;
+	}
+
+	if (!m_impl->defaultAttrBound)
+	{
+		[m_impl->currentEncoder setVertexBuffer:m_impl->defaultAttrBuffer offset:0 atIndex:1];
+		m_impl->defaultAttrBound = true;
+	}
+
+	if (vbIt->second.activePoolIndex < vbIt->second.pool.size())
+	{
+		vbIt->second.pool[vbIt->second.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+	}
+	id<MTLBuffer> vb = vbIt->second.buffer;
+	if (m_impl->boundVertexBuffer != vb || m_impl->boundVertexOffset != draw.vertexOffsetBytes)
+	{
+		[m_impl->currentEncoder setVertexBuffer:vb offset:draw.vertexOffsetBytes atIndex:0];
+		m_impl->boundVertexBuffer = vb;
+		m_impl->boundVertexOffset = draw.vertexOffsetBytes;
+	}
+
+	const MTLPrimitiveType prim = toMTLPrimitiveType(draw.pipeline.topology);
+	if (indexed)
+	{
+		const MTLIndexType idxType = (draw.indexFormat == RHI::GfxIndexFormat::UInt32)
+			? MTLIndexTypeUInt32
+			: MTLIndexTypeUInt16;
+		const size_t idxSize = (draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? 4u : 2u;
+		const NSUInteger idxOffset = static_cast<NSUInteger>(draw.indexStart) * idxSize;
+		[m_impl->currentEncoder drawIndexedPrimitives:prim
+			indexCount:draw.indexCount
+			indexType:idxType
+			indexBuffer:indexBuffer
+			indexBufferOffset:idxOffset
+			instanceCount:1
+			baseVertex:static_cast<NSInteger>(draw.baseVertex)
+			baseInstance:0];
+	}
+	else
+	{
+		[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:draw.vertexCount];
+	}
+
+	return true;
 }
 
 bool MetalBackend::present()
@@ -1936,8 +2072,19 @@ bool MetalBackend::present()
 			{
 				[m_impl->currentCommandBuffer presentDrawable:m_impl->currentDrawable];
 			}
+			std::shared_ptr<std::atomic<uint64_t>> completedPtr = m_impl->completedFrameId;
+			const uint64_t submittedFrame = m_impl->currentFrameId;
 			__block dispatch_semaphore_t sem = m_impl->inFlightSemaphore;
 			[m_impl->currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+				if (completedPtr)
+				{
+					uint64_t prev = completedPtr->load(std::memory_order_acquire);
+					while (prev < submittedFrame &&
+						!completedPtr->compare_exchange_weak(prev, submittedFrame,
+							std::memory_order_release, std::memory_order_acquire))
+					{
+					}
+				}
 				if (sem)
 				{
 					dispatch_semaphore_signal(sem);
@@ -1949,6 +2096,7 @@ bool MetalBackend::present()
 			m_impl->currentDrawable = nil;
 			m_impl->frameStarted = false;
 			m_impl->frameIndex = (m_impl->frameIndex + 1u) % kFramesInFlight;
+			++m_impl->currentFrameId;
 		}
 		m_impl->refreshDrawableSize();
 		return true;

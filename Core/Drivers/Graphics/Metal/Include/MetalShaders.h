@@ -84,7 +84,7 @@ struct alignas(16) MetalVertexUniformBlock
 static_assert(sizeof(MetalVertexUniformBlock) % 16 == 0, "MetalVertexUniformBlock must be 16-byte aligned");
 
 /**
- * Pack RHI::GfxVertexUniforms into MetalVertexUniformBlock with transposed 4x4 matrices.
+ * Pack RHI::GfxVertexUniforms into MetalVertexUniformBlock (column-major layout, zero-transpose memcpy).
  */
 MetalVertexUniformBlock packMetalVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
 

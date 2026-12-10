@@ -53,7 +53,7 @@ TEST(MetalDriverTest, DescriptorRegisteredWithPriorityAliasAndUI)
 	EXPECT_TRUE(GeneralsX::Graphics::probeGraphicsDriver("metal", reason, sizeof(reason))) << reason;
 }
 
-TEST(MetalDriverTest, PacksVertexUniformBlockWithTransposedMatricesAndFlags)
+TEST(MetalDriverTest, PacksVertexUniformBlockInColumnMajorLayout)
 {
 	GeneralsX::Graphics::RHI::GfxVertexUniforms src;
 	src.worldViewProj[0] = 2.0f;
@@ -79,8 +79,8 @@ TEST(MetalDriverTest, PacksVertexUniformBlockWithTransposedMatricesAndFlags)
 			GeneralsX::Graphics::Metal::kMetalFvfFlag_HasDiffuse);
 
 	EXPECT_FLOAT_EQ(block.worldViewProj[0], 2.0f);
-	EXPECT_FLOAT_EQ(block.worldViewProj[3], -3.5f);
-	EXPECT_FLOAT_EQ(block.world[3], 7.0f);
+	EXPECT_FLOAT_EQ(block.worldViewProj[12], -3.5f);
+	EXPECT_FLOAT_EQ(block.world[12], 7.0f);
 	EXPECT_FLOAT_EQ(block.world[15], 1.0f);
 	EXPECT_EQ(block.lightFlags[0], 1u);
 	EXPECT_EQ(block.lightFlags[3], 1u);
