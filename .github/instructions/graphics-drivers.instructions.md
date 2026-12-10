@@ -98,6 +98,20 @@ Setting the winning source to `"auto"` (or requesting an unavailable driver) sel
 - **Unload after `Release()`**: `DX8Wrapper::Shutdown()` must release `D3DInterface` before calling `shutdownActiveGraphicsDriver()`.
 - **Determinism**: Rendering backends must never mutate `GameLogic` state or leak hardware FPU/MXCSR flags (`ScopedFPUGuard` protects `GameLogic::update()`).
 
+## Backend Implementation Invariants & Pitfalls
+
+- **CMake `TARGET_DIRECTORY core_graphics_driver`**: Any `set_source_files_properties(...)` inside driver subdirectories (`Metal/CMakeLists.txt`, `Vulkan/CMakeLists.txt`) for sources compiled into `core_graphics_driver` MUST specify `TARGET_DIRECTORY core_graphics_driver`; otherwise CMake scopes the properties to the subdirectory and silently drops flags such as `-x objective-c++ -fobjc-arc` or `VK_NO_PROTOTYPES`.
+- **Vulkan SPIR-V Regeneration**: `Core/Drivers/Graphics/Vulkan/Shaders/{canonical.vert,ffp.vert,combiner.frag}` are precompiled into embedded SPIR-V word arrays in `Core/Drivers/Graphics/Vulkan/Source/VulkanShaders.cpp` (not compiled by CMake at build time). Whenever those GLSL files change, recompile with `glslc -O --target-env=vulkan1.1` and update `VulkanShaders.cpp`.
+- **Vulkan Native Invariants**:
+  - Never link `Vulkan::Vulkan` statically into `core_graphics_driver` — compile with `VK_NO_PROTOTYPES` and resolve entry points dynamically via `SDL_Vulkan_LoadLibrary` + `SDL_Vulkan_GetVkGetInstanceProcAddr`.
+  - Keep `raster.frontFace = VK_FRONT_FACE_CLOCKWISE`: shaders negate `clipPos.y` to map D3D8 Y-up clip space into Vulkan's Y-down framebuffer space, so D3D8 clockwise front faces remain clockwise.
+  - Declare the 4 fragment samplers in `VkDescriptorSetLayout` / `VkWriteDescriptorSet` as separate bindings `2..5` (`descriptorCount = 1` each) matching `combiner.frag` for MoltenVK/SPIRV-Cross compatibility.
+- **S3TC/BC Capability Refresh & `Discard` Buffer Pooling**:
+  - `D3D8Direct3D::CreateDevice` refreshes `m_adapterInfo = m_backend->queryAdapterInfo()` after device creation so hardware BC1–BC3 support is advertised instead of triggering CPU DXT decoding.
+  - Multi-frame backends (Metal, Vulkan) must allocate dynamic `GfxBufferUsage::Discard` uploads from frame-fenced buffer pools rather than overwriting GPU memory still in flight.
+- **Optional Pixel Shaders (`W3DPostProcess` / `W3DShaderManager`)**: Any pass depending on optional `CreatePixelShader` handles must guard offscreen RT redirection and intermediate targets (e.g., `m_compositeSurface`) on compiled shader handles (`!= 0`), never solely on `Options.ini` flags.
+- **Unit Test Verification**: Build and run the `graphics_driver_test` target (`Tests/Google/Core/Drivers/`, currently 27 tests across 9 suites) whenever modifying `Core/Drivers/Graphics/`.
+
 ## Checklist: Adding a New Graphics Driver
 
 1. Create `Core/Drivers/Graphics/<NewDriver>/{CMakeLists.txt,Include/,Source/}`.
