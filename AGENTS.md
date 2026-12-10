@@ -1,7 +1,7 @@
 # GeneralsX: Instructions for AI Coding Agents
 
 ## What I Am
-GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for **Linux and macOS**, porting legacy Windows DirectX 8 + Miles Sound code to a modern stack (SDL3 + DXVK + MiniAudio + 64-bit). This is a **massive C++ game engine** (~500k LOC) preserving retail gameplay while modernizing the platform layer.
+GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for **Linux and macOS**, porting legacy Windows DirectX 8 + Miles Sound code to a modern stack (SDL3 + modular Graphics & Audio drivers + 64-bit). This is a **massive C++ game engine** (~500k LOC) preserving retail gameplay while modernizing the platform layer.
 
 ## Key Entry Points
 - `GeneralsMD/Code/Main/WinMain.cpp`
@@ -16,19 +16,19 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 ## Architecture
 | Layer   | Technology          | Replaces                     |
 |---------|---------------------|------------------------------|
-| Graphics| DXVK (WebGPU on WASM) | DirectX 8 (d3d8.dll)       |
+| Graphics| Modular `Core/Drivers/Graphics/` (DXVK, Metal, Vulkan, OpenGL 3.3, d3d8to9, WebGPU, Null) | DirectX 8 (d3d8.dll) |
 | Windowing| SDL3               | Win32 API                    |
 | Audio   | MiniAudio (modular `Core/Drivers/Audio/`) | Miles Sound System |
 | Video   | FFmpeg              | Bink Video (intro/videos)    |
 | Platform| SDL3 + libc / Emscripten | Win32 POSIX calls       |
 
 **CRITICAL**: Platform code must be isolated to `Core/GameEngineDevice/` and `Core/Libraries/Source/Platform/`. No native Win32/Cocoa/X11 calls in game logic.
-**Web/WASM Exception**: The Emscripten WebAssembly target (`webgpu` preset) is an explicit exception to "DXVK everywhere" and "everything in `Core/`": it translates DirectX 8 via `Core/GameEngineDevice/Source/WebGPUDevice/` (using browser WebGPU instead of DXVK/Vulkan) and hosts the browser Vite/TypeScript frontend + static server config under `web/`.
+**Web/WASM Exception**: The Emscripten WebAssembly target (`webgpu` preset) is an explicit exception to "everything in `Core/`": it implements `IGfxBackend` via `Core/Drivers/Graphics/WebGPU/` (and `Core/GameEngineDevice/Source/WebGPUDevice/`, using browser WebGPU instead of DXVK/Vulkan) and hosts the browser Vite/TypeScript frontend + static server config under `web/`.
 
 ## Golden Rules
 1. **Single codebase** – Linux, macOS, and WebAssembly/WebGPU build from same source
 2. **SDL3 everywhere** – No native platform calls in game code
-3. **DXVK everywhere (desktop)** – DX8 → Vulkan translation on Linux/macOS (WebGPU via `WebGPUDevice` on Emscripten `webgpu` builds)
+3. **Modular Graphics Drivers (`Core/Drivers/Graphics/`)** – Cross-platform graphics stack isolated behind `GraphicsDriverDescriptor`, `IGfxBackend`, and `core_gfx_d3d8_frontend` under `Core/Drivers/Graphics/` (`DXVK` primary on Linux/macOS, `Metal` native on macOS, `Vulkan` 1.1+ native on Linux/Windows/macOS, `OpenGL` 3.3 Core fallback, `D3D8To9` on Windows x64, `D3D8Native`, `WebGPU` on Emscripten, and `Null`), selectable at runtime via `-graphicsDriver <id>`, `GENERALSX_GRAPHICS_DRIVER`, `Options.ini`, or the Options UI (`GeneralsXMenu`). Game code and `WW3D2` must never include backend headers or branch on `#ifdef SAGE_GFX_*` — see [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md).
 4. **MiniAudio backend (modular `Core/Drivers/Audio/`)** – Cross-platform audio stack isolated behind `AudioManager`, `GeneralsX::Audio::IAudioStream`, and `AudioDriver` factory interfaces under `Core/Drivers/Audio/` (`Miniaudio`, `OpenAL`, `Null`). MiniAudio is the primary and stable audio backend for all platforms; OpenAL is legacy/deprecated. Game code must never include backend headers directly — see [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md).
 5. **64-bit native** – x86_64 only (32-bit via VC6 upstream)
 6. **Retail compatibility** – Original replays and mods must work
@@ -134,7 +134,7 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
 
 ## Backport Rules
 **Backport to Generals when:**
-- Change is platform/backend code (SDL3, DXVK, MiniAudio) or a general bugfix/improvement
+- Change is platform/backend code (SDL3, `Core/Drivers/Graphics/`, `Core/Drivers/Audio/`) or a general bugfix/improvement
 - Change is in shared Core libraries
 - Change is low-risk and clearly applicable
 
@@ -150,7 +150,7 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
 
 ## Common Pitfalls
 - **Linux case sensitivity**: Include paths must match exact case. Use `scripts/tooling/cpp/fixIncludesCase.sh`.
-- **DXVK needs Vulkan**: Install `vulkan-tools`, `mesa-vulkan-drivers` or GPU drivers.
+- **DXVK / Vulkan need Vulkan runtime**: Install `vulkan-tools`, `mesa-vulkan-drivers` or GPU drivers on Linux (or LunarG Vulkan SDK / MoltenVK on macOS).
 - **-logToCon only in debug**: Available only with `RTS_BUILD_OPTION_DEBUG=ON`.
 - **SDL3 from source**: Fetched via CMake FetchContent. No system package needed.
 - **Manual memory**: Always delete/delete[]. Use STLPort for VC6 legacy builds.

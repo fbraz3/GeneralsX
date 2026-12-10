@@ -1,6 +1,6 @@
 ---
 name: sync-thesuperhackers-upstream
-description: Sync the repository with TheSuperHackers upstream by creating a dated sync branch, merging thesuperhackers/main, carefully resolving conflicts (preserving SDL3/DXVK/MiniAudio/NGMP, preventing Core duplicates, and following upstream determinism as the golden pattern), validating builds, and reporting deliverables.
+description: Sync the repository with TheSuperHackers upstream by creating a dated sync branch, merging thesuperhackers/main, carefully resolving conflicts (preserving SDL3/Modular Graphics/MiniAudio/NGMP, preventing Core duplicates, and following upstream determinism as the golden pattern), validating builds, and reporting deliverables.
 ---
 
 # Sync TheSuperHackers Upstream
@@ -14,7 +14,7 @@ Perform a full upstream sync from the `thesuperhackers` remote into `GeneralsX` 
 `TheSuperHackers` and `GeneralsX` have complementary goals with distinct platform targets that must drive every merge decision:
 
 - **`TheSuperHackers`**: Focuses on bug fixes, stability, optimizations, unifying `Generals/` and `GeneralsMD/` into `Core/`, cross-platform deterministic math (the golden pattern), and preserving compatibility with original Windows binaries and legacy GameSpy.
-- **`GeneralsX`**: Focuses on native cross-platform execution (macOS ARM64, Linux x86_64, Windows) using **SDL3 + DXVK + MiniAudio + FFmpeg**, replacing the discontinued GameSpy service with **Next-Gen Multiplayer Protocol (NGMP / GeneralsOnline)** via WebSocket, REST, and GameNetworkingSockets (ICE/STUN/TURN).
+- **`GeneralsX`**: Focuses on native cross-platform execution (macOS ARM64, Linux x86_64, Windows) using **SDL3 + Modular Graphics (`Core/Drivers/Graphics/`: DXVK, Metal, Vulkan, OpenGL, d3d8to9, WebGPU) + MiniAudio + FFmpeg**, replacing the discontinued GameSpy service with **Next-Gen Multiplayer Protocol (NGMP / GeneralsOnline)** via WebSocket, REST, and GameNetworkingSockets (ICE/STUN/TURN).
 
 ---
 
@@ -30,7 +30,8 @@ Perform a full upstream sync from the `thesuperhackers` remote into `GeneralsX` 
    Before editing conflicted files, analyze the conflict list and structure a resolution plan by subsystem:
    - Build system & CMake presets
    - `Core/` unification & `UD`/`DU` (modify/delete) conflicts
-   - Platform abstraction layers (SDL3, DXVK, MiniAudio, FFmpeg)
+   - Platform abstraction layers (SDL3, `Core/Drivers/Graphics/`, MiniAudio, FFmpeg)
+   - Upstream `WW3D2/Renderer.h` & `IRenderBackend` refactoring vs `GeneralsX` graphics driver lifecycle hooks
    - Cross-platform determinism (`WWMath` / `gamemath` / `ScopedFPUGuard`)
    - NGMP / GeneralsOnline & shared WOL multiplayer UI
    - INI parsing & file load order
@@ -60,7 +61,7 @@ Never use blanket conflict strategies (`--ours` / `--theirs`) across large areas
 - Upstream actively moves shared files from `Generals/` and `GeneralsMD/` into `Core/`.
 - For modify/delete (`UD` / `DU`) conflicts where a file moved to `Core/`:
   - Follow the unified `Core/` layout.
-  - Ensure all `GeneralsX` cross-platform improvements (SDL3 windowing, DXVK rendering, 64-bit integer casts, `WWMath` determinism) are ported into the `Core/` file.
+   - Ensure all `GeneralsX` cross-platform improvements (SDL3 windowing, modular graphics lifecycle hooks, 64-bit integer casts, `WWMath` determinism) are ported into the `Core/` file.
   - Delete the obsolete duplicate in `Generals/` or `GeneralsMD/` with `git rm` and verify `CMakeLists.txt` references the `Core/` file.
 
 ### Cross-Platform Determinism (Golden Pattern)
@@ -73,7 +74,11 @@ Never use blanket conflict strategies (`--ours` / `--theirs`) across large areas
   - Reconcile any `GeneralsX`-specific fixes (e.g. ARM64/Apple Silicon quirks) cleanly with upstream's updates.
 
 ### Platform Stack & Isolation
-- Preserve **SDL3** (windowing/input), **DXVK** (graphics), **MiniAudio** (primary audio; OpenAL is deprecated), and **FFmpeg** (video).
+- Preserve **SDL3** (windowing/input), **Modular Graphics (`Core/Drivers/Graphics/`: DXVK, Metal, Vulkan, OpenGL, D3D8To9, D3D8Native, WebGPU, Null)**, **MiniAudio** (primary audio; OpenAL is deprecated), and **FFmpeg** (video).
+- **Modular Graphics & `WW3D2/Renderer.h` Convergence**:
+  - Upstream is actively abstracting DirectX 8 out of `WW3D2` into `Core/Libraries/Source/WWVegas/WW3D2/Renderer.h`, `Backend/RenderBackend.h`, and `Backend/DX8Backend.cpp` (and progressively textures, buffers, and shaders).
+  - When upstream touches `Renderer.h`, `DX8Backend.cpp`, `dx8wrapper.cpp`, `W3DDisplay.cpp`, `SDL3Main.cpp`, or `WinMain.cpp`, **preserve** the `GeneralsX::Graphics` lifecycle hooks (`setCommandLineGraphicsDriver()`, `setConfiguredGraphicsDriver()`, `preInitGraphicsDriver()`, `getActiveGraphicsWindowFlags()`, `getActiveGraphicsDriverCaps()`, `setSDLWindow()`, `createDirect3D8()`, `shutdownActiveGraphicsDriver()`), and keep `#ifdef SAGE_GFX_*` and backend headers out of `WW3D2/` and `GameEngine/` (see `.github/instructions/graphics-drivers.instructions.md`).
+  - Preserve `cmake/graphics-options.cmake`, `cmake/d3d8-headers.cmake`, and `Core/Drivers/Graphics/` free of `Generals`/`GeneralsMD` headers.
 - Enforce strict platform isolation: no Win32, Cocoa, or X11 calls in game logic (`GameEngine/`).
 - Treat INI parser changes as high risk on macOS (check Apple deployment target compatibility for numeric parsing).
 - **POSIX Path & Map Cache Preservation**: Do not let upstream Windows-only `\\` path assumptions overwrite `GeneralsX` POSIX path handling (e.g., in `MapUtil.cpp`). When upstream introduces a portable helper (like `MapCache::getCachePath()`), adopt it while preserving `GeneralsX` POSIX `findMap()` key normalization, separator-aware `map.str` paths, custom map folder scanning, and custom-map listbox growth.
@@ -107,5 +112,6 @@ After completing the sync, provide:
    - Campaign flow
    - NGMP online multiplayer (login, lobby roster, staging sync, P2P ICE match start)
    - Audio playback (MiniAudio) & Video playback (FFmpeg)
-   - Renderer stability (DXVK/Vulkan) & Input handling (SDL3)
+   - Renderer stability (DXVK / Metal / Vulkan / OpenGL) & Input handling (SDL3)
+   - GoogleTest suite (`graphics_driver_test`, etc.) passing
    - Mod loading & any areas touched by conflicts
