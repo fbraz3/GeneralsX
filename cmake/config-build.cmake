@@ -60,6 +60,7 @@ add_feature_info(D3D8To9Graphics SAGE_GFX_D3D8TO9 "Using embedded d3d8to9 graphi
 add_feature_info(D3D8NativeGraphics SAGE_GFX_D3D8_NATIVE "Using native Windows Direct3D 8 (D3D8.DLL) graphics driver")
 add_feature_info(OpenGLGraphics SAGE_GFX_OPENGL "Using native OpenGL 3.3 Core graphics driver")
 add_feature_info(MetalGraphics SAGE_GFX_METAL "Native macOS Metal graphics driver")
+add_feature_info(VulkanGraphics SAGE_GFX_VULKAN "Native Vulkan 1.1+ graphics driver")
 add_feature_info(WebGPURenderer SAGE_GFX_WEBGPU "Using WebGPU renderer through Emscripten")
 add_feature_info(UpdateCheck SAGE_UPDATE_CHECK "In-game update check via GitHub Releases API")
 add_feature_info(SagePatch RTS_BUILD_OPTION_SAGE_PATCH "Build SagePatch QoL extras (macOS)")
@@ -189,6 +190,10 @@ endif()
 
 if(SAGE_GFX_METAL)
     target_compile_definitions(core_config INTERFACE SAGE_GFX_METAL)
+endif()
+
+if(SAGE_GFX_VULKAN)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_VULKAN)
 endif()
 
 if(SAGE_GFX_WEBGPU)

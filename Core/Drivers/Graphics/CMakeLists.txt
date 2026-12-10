@@ -55,6 +55,10 @@ if(SAGE_GFX_METAL)
     add_subdirectory(Metal)
 endif()
 
+if(SAGE_GFX_VULKAN)
+    add_subdirectory(Vulkan)
+endif()
+
 if(SAGE_GFX_WEBGPU)
     add_subdirectory(WebGPU)
 endif()

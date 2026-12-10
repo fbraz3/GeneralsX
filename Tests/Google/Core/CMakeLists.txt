@@ -9,6 +9,7 @@ set(COREI_GOOGLETEST_SRC
     Drivers/GraphicsDriverFactoryTest.cpp
     Drivers/MetalDriverTest.cpp
     Drivers/OpenGLDriverTest.cpp
+    Drivers/VulkanDriverTest.cpp
     GameEngine/Common/AsciiStringTest.cpp
     GameEngine/Common/BIGFileSystemTest.cpp
     GameEngine/Common/FileSystemTest.cpp
@@ -56,6 +57,12 @@ endif()
 if(SAGE_GFX_OPENGL)
     target_include_directories(corei_googletest INTERFACE
         ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include
+    )
+endif()
+
+if(SAGE_GFX_VULKAN)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Vulkan/Include
     )
 endif()
 

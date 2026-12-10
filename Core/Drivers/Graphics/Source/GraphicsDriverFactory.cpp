@@ -47,6 +47,10 @@
 #include "MetalGraphicsDriver.h"
 #endif
 
+#ifdef SAGE_GFX_VULKAN
+#include "VulkanGraphicsDriver.h"
+#endif
+
 #ifdef SAGE_GFX_WEBGPU
 #include "WebGPUGraphicsDriver.h"
 #endif
@@ -254,6 +258,9 @@ const std::vector<const GraphicsDriverDescriptor *> &getRegisteredGraphicsDriver
 #endif
 #ifdef SAGE_GFX_METAL
 		list.push_back(&Metal::getDriverDescriptor());
+#endif
+#ifdef SAGE_GFX_VULKAN
+		list.push_back(&Vulkan::getDriverDescriptor());
 #endif
 		list.push_back(&Null::getDriverDescriptor());
 
