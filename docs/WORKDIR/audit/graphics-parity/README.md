@@ -46,21 +46,21 @@ Legend: **Full** = 1:1 with DXVK/D3D8 · **Staged (Compile/Runtime Pending)** = 
 
 | Capability / Feature | `DXVK` | `D3D8To9` | `D3D8Native` | `D3D11` | `Vulkan` | `OpenGL` | `Metal` | `WebGPU` | `WebGL2` (Proposed) |
 |---|---|---|---|---|---|---|---|---|---|
-| **GPU FFP T&L (`supportsGpuFixedFunction`)** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | **No** (`false`, CPU T&L) | **Planned (Yes)** |
-| **Terrain/Road `ps_1_1` (Modes 1–4)** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | Yes (no sat) | Planned |
-| **`ps_1_0`–`ps_1_4` & `W3DPostProcess` (Bloom/HDR/FXAA)** | **Full** | **Full** (`gx_shader_tokens.cpp`) | **Full** | **Full** | **Pending SPIR-V (`glslc`)** | **Staged** | **Staged** | **Broken** | Broken until backend fixed |
-| **`vs_1_0`/`vs_1_1` Full Opcodes + GPU Path** | **Full** | **Full** | **Full** | **Full** | **Pending SPIR-V (`glslc`)** | **Staged** | **Staged** | **Partial** (CPU-only) | Partial until backend fixed |
-| **2D UV Transform Translation (`coords.zw = (1,0)`)** | Full | Full | Full | **Full** | **Pending SPIR-V (`ffp.vert`)** | **Staged** | **Staged** | **Broken** (`(0,1)`) | Fix at day 1 (`(1,0)`) |
-| **TexGen `CAMERASPACEPOSITION`** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | Yes | Planned |
-| **TexGen `NORMAL` & `REFLECTIONVECTOR`** | Full | Full | Full | **Full** | **Pending SPIR-V (`ffp.vert`)** | **Staged** | **Staged** | **No** | Implemented in shared IR |
-| **Projective Texturing (`D3DTTFF_PROJECTED`)** | Full | Full | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Needs `vec3/4` UV varying |
-| **Specular Lighting (`D3DRS_SPECULARENABLE`)** | Full | Full | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Needs shared wiring |
-| **Combiner 4 Stages + `DOTPRODUCT3` (op 24)** | Full | Full | Full | **Full** | Yes (caps fixed) | **Staged** | **Staged** | **No op 24** | Planned (w/ op 24) |
+| **GPU FFP T&L (`supportsGpuFixedFunction`)** | Full | Full | Full | **Full** | Yes (w/ `*UP` & `Fan`) | **Staged** (w/ `*UP` & `Fan`) | **Staged** (w/ `*UP` & `Fan`) | **Staged** (`drawGpuBuffers`) | **Planned (Yes)** |
+| **Terrain/Road `ps_1_1` (Modes 1–4)** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | **Staged** (clamped) | Planned |
+| **`ps_1_0`–`ps_1_4` & `W3DPostProcess` (Bloom/HDR/FXAA)** | **Full** | **Full** (`gx_shader_tokens.cpp`) | **Full** | **Full** | **Staged (`shaderc`)** / Pending `glslc` | **Staged** | **Staged** | **Broken** | Broken until backend fixed |
+| **`vs_1_0`/`vs_1_1` Full Opcodes + GPU Path** | **Full** | **Full** | **Full** | **Full** | **Staged (`shaderc`)** / Pending `glslc` | **Staged** | **Staged** | **Partial** (CPU-only) | Partial until backend fixed |
+| **2D UV Transform Translation (`coords.zw = (1,0)`)** | Full | Full | Full | **Full** | **Pending SPIR-V (`ffp.vert`)** | **Staged** | **Staged** | **Staged** (FFP GPU) | Fix at day 1 (`(1,0)`) |
+| **TexGen `CAMERASPACEPOSITION`** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | **Staged** | Planned |
+| **TexGen `NORMAL` & `REFLECTIONVECTOR`** | Full | Full | Full | **Full** | **Pending SPIR-V (`ffp.vert`)** | **Staged** | **Staged** | **Staged** | Implemented in shared IR |
+| **Projective Texturing (`D3DTTFF_PROJECTED`)** | Full | Full | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **Staged** | Needs `vec3/4` UV varying |
+| **Specular Lighting (`D3DRS_SPECULARENABLE`)** | Full | Full | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **Staged** | Needs shared wiring |
+| **Combiner 4 Stages + `DOTPRODUCT3` (op 24)** | Full | Full | Full | **Full** | Yes (caps fixed) | **Staged** | **Staged** | **Staged** (op 24 added) | Planned (w/ op 24) |
 | **Combiner Stages 4–7 & 3-Arg (`COLORARG0`/`TEMP`)** | Full | Full | Full | **Full** (IR / stages 0–3) | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Needs per-backend wiring |
-| **`D3DRS_ZENABLE == FALSE` Respects Depth Write** | Full | Full | Full | **Full** (`DepthEnable=FALSE`) | **Staged** | **Staged** | **Staged** | Yes | Fix at day 1 |
+| **`D3DRS_ZENABLE == FALSE` Respects Depth Write** | Full | Full | Full | **Full** (`DepthEnable=FALSE`) | **Staged** | **Staged** | **Staged** | **Staged** (`depthTestEnable && depthWriteEnable`) | Fix at day 1 |
 | **`D3DRS_ZBIAS` (Direct Render State)** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **No** | Supported (`glPolygonOffset`) |
 | **`D3DRS_FILLMODE` (Wireframe / Point)** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **No** (no core API) | **No** (no core API) |
-| **`D3DRS_BLENDOP` (`REVSUBTRACT`, etc.)** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **No** | Needs per-backend wiring |
+| **`D3DRS_BLENDOP` (`REVSUBTRACT`, etc.)** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **Staged** (`toWGPUBlendOp`) | Needs per-backend wiring |
 | **User Clip Planes (`SetClipPlane`)** | Full | Full (6 planes) | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Emulatable via FS `discard` |
 | **Samplers: `MAXMIPLEVEL` / `LODBias` / `BORDER`** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **Spec bug** (`aniso` + `Nearest`) | Planned |
 | **Anisotropic Filtering Enabled in Engine** | Full | Full | Full | **Full** | **Full** (caps fixed) | **Staged** | **Staged** | **Full** (caps fixed) | Ready once caps wired |
@@ -124,7 +124,7 @@ A full scan of `WW3D2` and `W3DDevice` reveals every shader file, inline shader 
 ## 5. Shared Layer Audit (`D3D8Frontend`, `D3D8ShaderIR`, `D3D8FormatUtils`, `IGfxBackend`)
 
 > [!NOTE]
-> **Shared + Native Implementation Progress**: `D3D11` (`8983750ab`) achieves full 1:1 parity and is Windows-verified. `OpenGL` (`8230d8f77`, MSVC `/W3 /WX` compile-checked) and `Metal` (`d164bec7b`, `MetalShaders.cpp` MSVC `/W3 /WX` compile-checked; `MetalBackend.mm` awaits macOS Xcode build) now consume the full shared `IGfxBackend` / `D3D8ShaderIR` contract. `Vulkan` (`f06606f84`) now includes the C++ P0/P1/P2 backend upgrades (memory safety, deferred retirement, VSync/WSI, MSAA 4x, copy/readback, `vkCmdClearAttachments`, `ZBIAS`/`FILLMODE`/`BLENDOP`/`BORDER`/`MipLODBias`, `VkPipelineCache`, compatibility `PipelineKey`, `mapBuffer`), while its SPIR-V shader pass (`Vulkan/Shaders/*.{vert,frag}` + `VulkanShaders.{h,cpp}`) awaits Linux `glslc` regeneration. `WebGPU` and the proposed `WebGL2` fallback remain on the browser roadmap.
+> **Shared + Native Implementation Progress**: `D3D11` (`8983750ab`) achieves full 1:1 parity and is Windows-verified. `D3D8Frontend` (`1c0b0cfba`) now routes `DrawPrimitiveUP`, `DrawIndexedPrimitiveUP`, and `D3DPT_TRIANGLEFAN` onto `drawGpuBuffers()` for all GPU-FFP backends (33/33 `graphics_driver_test` passing). `OpenGL` (`8230d8f77`) and `Metal` (`d164bec7b`) consume the full shared `IGfxBackend` / `D3D8ShaderIR` contract. `Vulkan` (`f06606f84` + `96e6723d1`) includes hardened C++ infrastructure plus GLSL 450 `ps_1_x`/`vs_1_x` translators (`SAGE_VULKAN_HAS_SHADERC` + `Shaders/compile_shaders.sh`), while base SPIR-V shader regeneration (`ffp.vert` / `combiner.frag`) awaits Linux `glslc`. `WebGPU` (`5eaa04daf`) now stages GPU FFP `drawGpuBuffers()`, native `BGRA8` textures, `DOTPRODUCT3`, `Tex*Is2D`, `TCI_*`, `D3DTTFF_PROJECTED`, specular lighting, and `GfxBlendOp` (awaiting `emcc`/browser testing), while WSI/screenshot polish and `WebGL2` fallback remain on the browser roadmap.
 
 ### 5.1 Critical Bugs in `Core/Drivers/Graphics/Common/Source/`
 

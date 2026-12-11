@@ -129,17 +129,23 @@ Key lessons learned from the D3D11 1:1 implementation to apply to `WebGPU` and `
 
 ## PART D: Prioritized Roadmap (WebGPU + WebGL2)
 
+> [!NOTE]
+> **Implementation Status (`5eaa04daf` — Staged for Emscripten Build & Browser Validation)**: `WebGPUBackend` now implements the GPU fixed-function draw fast path (`supportsGpuFixedFunction = true`, `createBuffer`/`destroyBuffer`/`updateBuffer`/`drawGpuBuffers` with `m_ffpShader` + WGSL FFP vertex pipeline cache + versioned uniform skips), native `BGRA8` uploads (`supportsBgraTextures = true`), `D3DTOP_DOTPRODUCT3`, `Tex*Is2D` `(1,0)` UV padding, `TCI_*`, `D3DTTFF_PROJECTED`, specular lighting, `GfxBlendOp`, custom target formats, `depthTestEnable && depthWriteEnable`, and anisotropic `mipmapFilter = Linear`. Requires an Emscripten (`emcc`) build & browser verification; custom `ps_1_x`/`vs_1_x` WGSL translators, WSI/device-lost handling, and `WebGL2` fallback remain open below.
+
 ### P0 — Fix Active WebGPU Spec Violations & Regressions (`WebGPUBackend.cpp`, `WebGPUContext.cpp`)
-- [ ] Block-align BC1–BC3 `writeTexture` extents (`(w+3)&~3`) and remove redundant 256-byte row-padding heap allocs (`WebGPUBackend.cpp:858-878`).
-- [ ] Enforce `mipmapFilter = Linear` whenever `maxAnisotropy > 1` (or clamp `maxAnisotropy = 1` when `mipmapFilter == Nearest`) (`:1089-1093`).
-- [ ] Fix MSAA 4x depth + 1x custom color RT mismatch (`:944-960`) and check `m_multisampleTexture` allocation (`:542, 638`).
-- [ ] Separate swapchain `m_swapchainLoaded` from custom RT clear tracking (`:977-979, 1015`), honor custom RT color formats (`:973`), and fix sampled `Depth24PlusStencil8` bind group layout (`:450-455, 794-805`).
-- [ ] Add `case 24u` (`D3DTOP_DOTPRODUCT3`) to WGSL `combine_color` (`:298-322`).
-- [ ] Register `deviceLostCallbackInfo`, set `powerPreference = HighPerformance`, select non-sRGB `surfaceFormat`, and reconfigure surfaces on `Outdated`/`Lost` (`WebGPUContext.cpp:65, 118, 190, 226`, `WebGPUBackend.cpp:928-933`).
+- [ ] Block-align BC1–BC3 `writeTexture` extents (`(w+3)&~3`) and remove redundant 256-byte row-padding heap allocs (`WebGPUBackend.cpp`).
+- [x] Enforce `mipmapFilter = Linear` when `anisotropic` is enabled and fix `depthWriteEnabled = state.depthTestEnable && state.depthWriteEnable`.
+- [ ] Fix MSAA 4x depth + 1x custom color RT mismatch and check `m_multisampleTexture` allocation.
+- [x] Honor custom RT color formats in `beginPass()`.
+- [ ] Separate swapchain `m_swapchainLoaded` from custom RT clear tracking and fix sampled `Depth24PlusStencil8` bind group layout.
+- [x] Add `case 24u` (`D3DTOP_DOTPRODUCT3`) to WGSL `combine_color`.
+- [ ] Register `deviceLostCallbackInfo`, set `powerPreference = HighPerformance`, select non-sRGB `surfaceFormat`, and reconfigure surfaces on `Outdated`/`Lost` (`WebGPUContext.cpp`, `WebGPUBackend.cpp`).
 
 ### P1 — Browser Performance & Universal WebGL2 Coverage
-- [ ] Implement **GPU FFP fast path on WebGPU** (`supportsGpuFixedFunction = true`, WGSL `ffp_vertex_main`, struct `PipelineKey` + `stripIndexFormat`, draw-state caching, persistent bind groups, shrink 114 MiB WASM rings to ~16 MiB).
+- [x] Implement **GPU FFP fast path on WebGPU** (`supportsGpuFixedFunction = true`, `supportsBgraTextures = true`, WGSL `vertex_ffp_main`, vertex/index buffer pool w/ deferred retirement, FFP pipeline cache, and versioned VS uniform skip).
+- [ ] Shrink remaining 114 MiB canonical WASM rings (canonical fallback now handles custom `vs_1_x` only), convert `PipelineKey` to full struct hash + `stripIndexFormat`, and add `draw` state caching.
 - [ ] Decouple `cmake/emscripten.cmake` + `core_emscripten_bridge`, fix `WW3D2` `SAGE_USE_WEBGPU` guards, and implement **`Core/Drivers/Graphics/WebGL/` (`WebGL2`, priority 60)** with non-destructive `WebGPU::probe()` -> `WebGL::probe()` auto-cascade.
 
 ### P2/P3 — Cross-Backend 1:1 Parity & Base Game Emscripten Build
-- [ ] Inherit shared `D3D8Frontend`/`D3D8ShaderIR` upgrades: `(u, v, 1, 0)` 2D UVs, `W3DPostProcess` (`ps_1_x`), specular highlights, `TCI_*` & `D3DTTFF_PROJECTED`, `depthBias`, wireframe emulation, `readbackTexture` (plus `CopySrc` on WebGPU surface), gamma LUT, hidden-tab gating, `devicePixelRatio` HiDPI support, and Emscripten CMake/`web/` support for `Generals` (`g_generals`).
+- [x] Inherit FFP GPU upgrades (`Tex*Is2D` 2D UVs, specular highlights, `TCI_*` & `D3DTTFF_PROJECTED`, `GfxBlendOp`, plus shared `D3D8Frontend` `*UP` & `TriangleFan` GPU routing).
+- [ ] Add `ps_1_x` / `vs_1_x` WGSL translators (`W3DPostProcess`), `depthBias`, wireframe emulation, `readbackTexture` (plus `CopySrc` on WebGPU surface), gamma LUT, hidden-tab gating, `devicePixelRatio` HiDPI support, and Emscripten CMake/`web/` support for `Generals` (`g_generals`).
