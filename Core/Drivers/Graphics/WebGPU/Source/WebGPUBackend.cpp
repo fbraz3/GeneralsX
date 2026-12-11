@@ -46,7 +46,185 @@ constexpr uint32_t kDefaultHeight = 768;
 constexpr size_t kVertexUploadCapacity = 32 * 1024 * 1024;
 constexpr size_t kIndexUploadCapacity = 4 * 1024 * 1024;
 constexpr size_t kUniformUploadCapacity = 2 * 1024 * 1024;
+constexpr size_t kVertexUniformUploadCapacity = 4 * 1024 * 1024;
 constexpr size_t kUniformOffsetAlignment = 256;
+
+struct WebGPULightBlock
+{
+	uint32_t meta[4]      = {};
+	float position[4]     = {};
+	float direction[4]    = {};
+	float diffuse[4]      = {};
+	float ambient[4]      = {};
+	float specular[4]     = {};
+	float attenuation[4]  = { 1.0f, 0.0f, 0.0f, 0.0f };
+	float spotAngles[4]   = {};
+};
+
+struct alignas(16) WebGPUVertexUniformBlock
+{
+	float world[16]              = {};
+	float view[16]               = {};
+	float projection[16]         = {};
+	float worldView[16]          = {};
+	float worldViewProj[16]      = {};
+	float normalMatrix[16]       = {};
+	float textureMatrices[4][16] = {};
+	uint32_t texCoordIndex[4]    = {};
+	uint32_t texTransformFlags[4] = {};
+	float viewport[4]            = {};
+	float materialDiffuse[4]     = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float materialAmbient[4]     = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float materialSpecular[4]    = {};
+	float materialEmissive[4]    = {};
+	float globalAmbient[4]       = {};
+	uint32_t lightFlags[4]       = {}; // lightingEnable, colorVertex, normalizeNormals, specularEnable
+	uint32_t materialSources[4]  = {}; // diffuseSource, ambientSource, emissiveSource, specularSource
+	uint32_t fogFlags[4]         = {}; // fogEnable, fogVertexMode, rangeFogEnable, fvfFlags
+	float fogParams[4]           = {}; // fogStart, fogEnd, fogDensity, materialPower
+	WebGPULightBlock lights[8]   = {};
+};
+
+static_assert(sizeof(WebGPUVertexUniformBlock) == 1856u, "WebGPUVertexUniformBlock must match WGSL std140 layout");
+
+WebGPUVertexUniformBlock packWebGPUVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
+{
+	WebGPUVertexUniformBlock dst;
+	std::memcpy(dst.world, src.world, sizeof(dst.world));
+	std::memcpy(dst.view, src.view, sizeof(dst.view));
+	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
+	std::memcpy(dst.worldView, src.worldView, sizeof(dst.worldView));
+	std::memcpy(dst.worldViewProj, src.worldViewProj, sizeof(dst.worldViewProj));
+	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
+	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
+	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
+	std::memcpy(dst.texTransformFlags, src.texTransformFlags, sizeof(dst.texTransformFlags));
+	std::memcpy(dst.viewport, src.viewport, sizeof(dst.viewport));
+	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
+	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
+	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
+	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
+	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
+
+	dst.lightFlags[0] = src.lightingEnable;
+	dst.lightFlags[1] = src.colorVertex;
+	dst.lightFlags[2] = src.normalizeNormals;
+	dst.lightFlags[3] = src.specularEnable;
+
+	dst.materialSources[0] = src.diffuseSource;
+	dst.materialSources[1] = src.ambientSource;
+	dst.materialSources[2] = src.emissiveSource;
+	dst.materialSources[3] = src.specularSource;
+
+	dst.fogFlags[0] = src.fogEnable;
+	dst.fogFlags[1] = src.fogVertexMode;
+	dst.fogFlags[2] = src.rangeFogEnable;
+	dst.fogFlags[3] = fvfFlags | (src.localViewer ? (1u << 8) : 0u);
+
+	dst.fogParams[0] = src.fogStart;
+	dst.fogParams[1] = src.fogEnd;
+	dst.fogParams[2] = src.fogDensity;
+	dst.fogParams[3] = src.materialPower;
+
+	for (size_t i = 0; i < 8; ++i)
+	{
+		const RHI::GfxLightData &lightSrc = src.lights[i];
+		WebGPULightBlock &lightDst = dst.lights[i];
+		lightDst.meta[0] = lightSrc.type;
+		lightDst.meta[1] = lightSrc.enabled;
+		std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
+		std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
+		std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
+		std::memcpy(lightDst.ambient, lightSrc.ambient, sizeof(lightDst.ambient));
+		std::memcpy(lightDst.specular, lightSrc.specular, sizeof(lightDst.specular));
+		lightDst.attenuation[0] = lightSrc.attenuation[0];
+		lightDst.attenuation[1] = lightSrc.attenuation[1];
+		lightDst.attenuation[2] = lightSrc.attenuation[2];
+		lightDst.attenuation[3] = lightSrc.range;
+		lightDst.spotAngles[0] = lightSrc.spotAngles[0];
+		lightDst.spotAngles[1] = lightSrc.spotAngles[1];
+		lightDst.spotAngles[2] = lightSrc.falloff;
+		lightDst.spotAngles[3] = 0.0f;
+	}
+	return dst;
+}
+
+uint32_t buildFvfFlagsForLayout(const RHI::GfxVertexLayout &layout)
+{
+	uint32_t flags = layout.preTransformed ? (1u << 0) : 0u;
+	for (uint32_t i = 0; i < layout.attributeCount; ++i)
+	{
+		const RHI::GfxVertexAttribute &attr = layout.attributes[i];
+		switch (attr.semantic)
+		{
+			case RHI::GfxVertexAttrSemantic::Normal:
+				flags |= (1u << 1);
+				break;
+			case RHI::GfxVertexAttrSemantic::Diffuse:
+				flags |= (1u << 2);
+				break;
+			case RHI::GfxVertexAttrSemantic::Specular:
+				flags |= (1u << 3);
+				break;
+			case RHI::GfxVertexAttrSemantic::TexCoord0:
+			case RHI::GfxVertexAttrSemantic::TexCoord1:
+			case RHI::GfxVertexAttrSemantic::TexCoord2:
+			case RHI::GfxVertexAttrSemantic::TexCoord3:
+			{
+				if (attr.format == RHI::GfxVertexAttrFormat::Float1 || attr.format == RHI::GfxVertexAttrFormat::Float2)
+				{
+					const uint32_t stage = static_cast<uint32_t>(attr.semantic) - static_cast<uint32_t>(RHI::GfxVertexAttrSemantic::TexCoord0);
+					flags |= (1u << (4u + stage));
+				}
+				break;
+			}
+			default:
+				break;
+		}
+	}
+	return flags;
+}
+
+uint64_t hashFnv1a64(const void *data, size_t bytes, uint64_t seed = 14695981039346656037ULL)
+{
+	uint64_t h = seed;
+	const uint8_t *ptr = static_cast<const uint8_t *>(data);
+	for (size_t i = 0; i < bytes; ++i)
+	{
+		h ^= ptr[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+WGPUBlendOperation toWGPUBlendOp(RHI::GfxBlendOp op)
+{
+	switch (op)
+	{
+		case RHI::GfxBlendOp::Subtract:    return WGPUBlendOperation_Subtract;
+		case RHI::GfxBlendOp::RevSubtract: return WGPUBlendOperation_ReverseSubtract;
+		case RHI::GfxBlendOp::Min:         return WGPUBlendOperation_Min;
+		case RHI::GfxBlendOp::Max:         return WGPUBlendOperation_Max;
+		default:                           return WGPUBlendOperation_Add;
+	}
+}
+
+void writeBufferAligned4(WGPUQueue queue, WGPUBuffer dst, uint32_t offsetBytes, const void *data, uint32_t sizeBytes)
+{
+	if (!sizeBytes)
+	{
+		return;
+	}
+	if ((sizeBytes & 3u) == 0u)
+	{
+		wgpuQueueWriteBuffer(queue, dst, offsetBytes, data, sizeBytes);
+		return;
+	}
+	const size_t paddedSize = (static_cast<size_t>(sizeBytes) + 3u) & ~size_t(3u);
+	std::vector<uint8_t> padded(paddedSize, 0u);
+	std::memcpy(padded.data(), data, sizeBytes);
+	wgpuQueueWriteBuffer(queue, dst, offsetBytes, padded.data(), paddedSize);
+}
 
 WebGPUBackend *g_activeWebGPUBackend = nullptr;
 
@@ -167,6 +345,11 @@ RHI::GfxAdapterInfo WebGPUBackend::queryAdapterInfo() const
 		? (wgpuDeviceHasFeature(m_context.device(), WGPUFeatureName_TextureCompressionBC) != 0)
 		: false;
 	info.supportsMSAA4x = true;
+	info.supportsGpuFixedFunction = true;
+	info.supportsBlendOp = true;
+	info.supportsDot3 = true;
+	info.supportsSpecular = true;
+	info.supportsBgraTextures = true;
 	info.defaultDisplayMode = { kDefaultWidth, kDefaultHeight, 60U };
 	info.displayModes = {
 		{ 800U, 600U, 60U },
@@ -210,11 +393,12 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    @location(1) uv0: vec2<f32>,
-    @location(2) uv1: vec2<f32>,
-    @location(3) uv2: vec2<f32>,
-    @location(4) uv3: vec2<f32>,
+    @location(1) uv0: vec4<f32>,
+    @location(2) uv1: vec4<f32>,
+    @location(3) uv2: vec4<f32>,
+    @location(4) uv3: vec4<f32>,
     @location(5) fog: f32,
+    @location(6) specular: vec4<f32>,
 };
 
 @vertex
@@ -222,11 +406,12 @@ fn vertex_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = input.position;
     output.color = input.color;
-    output.uv0 = input.uv0;
-    output.uv1 = input.uv1;
-    output.uv2 = input.uv2;
-    output.uv3 = input.uv3;
+    output.uv0 = vec4<f32>(input.uv0, 0.0, 1.0);
+    output.uv1 = vec4<f32>(input.uv1, 0.0, 1.0);
+    output.uv2 = vec4<f32>(input.uv2, 0.0, 1.0);
+    output.uv3 = vec4<f32>(input.uv3, 0.0, 1.0);
     output.fog = input.fog;
+    output.specular = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     return output;
 }
 
@@ -272,7 +457,7 @@ struct TextureCombiner {
     padding: u32,
     pixel_shader_mode: u32,
     pixel_shader_texture_count: u32,
-    shader_padding0: u32,
+    specular_enable: u32,
     shader_padding1: u32,
 };
 
@@ -315,6 +500,10 @@ fn combine_color(op: u32, first: vec4<f32>, second: vec4<f32>, texture_color: ve
         case 19u: { return first.rgb * second.a + second.rgb; }
         case 20u: { return (1.0 - first.a) * second.rgb + first.rgb; }
         case 21u: { return (1.0 - second.a) * first.rgb + second.rgb; }
+        case 24u: {
+            let d = 4.0 * dot(first.rgb - vec3<f32>(0.5), second.rgb - vec3<f32>(0.5));
+            return vec3<f32>(d);
+        }
         case 25u: { return first.rgb * second.rgb + current.rgb; }
         case 26u: { return mix(second.rgb, first.rgb, current.rgb); }
         default: { return first.rgb * second.rgb; }
@@ -368,12 +557,19 @@ fn alpha_compare(value: f32) -> bool {
     }
 }
 
+fn resolve_uv(uv: vec4<f32>) -> vec2<f32> {
+    if (uv.z > 0.5 && abs(uv.w) > 1e-6) {
+        return uv.xy / uv.w;
+    }
+    return uv.xy;
+}
+
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let texture0 = textureSample(color_texture0, texture_sampler0, input.uv0);
-    let texture1 = textureSample(color_texture1, texture_sampler1, input.uv1);
-    let texture2 = textureSample(color_texture2, texture_sampler2, input.uv2);
-    let texture3 = textureSample(color_texture3, texture_sampler3, input.uv3);
+    let texture0 = textureSample(color_texture0, texture_sampler0, resolve_uv(input.uv0));
+    let texture1 = textureSample(color_texture1, texture_sampler1, resolve_uv(input.uv1));
+    let texture2 = textureSample(color_texture2, texture_sampler2, resolve_uv(input.uv2));
+    let texture3 = textureSample(color_texture3, texture_sampler3, resolve_uv(input.uv3));
     var color: vec4<f32>;
     if (combiner.pixel_shader_mode == 1u) {
         color = ((texture1 - texture0) * input.color.a + texture0) * input.color;
@@ -383,6 +579,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         if (combiner.pixel_shader_texture_count > 3u) {
             color *= texture3;
         }
+        color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else if (combiner.pixel_shader_mode == 2u) {
         color = texture0 * texture1 * input.color;
         if (combiner.pixel_shader_texture_count > 2u) {
@@ -391,6 +588,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         if (combiner.pixel_shader_texture_count > 3u) {
             color *= texture3;
         }
+        color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else if (combiner.pixel_shader_mode == 3u) {
         color = texture1 * input.color;
         if (combiner.pixel_shader_texture_count > 2u) {
@@ -399,10 +597,12 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         if (combiner.pixel_shader_texture_count > 3u) {
             color *= texture3;
         }
+        color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else if (combiner.pixel_shader_mode == 4u) {
         color = texture0 * texture1;
         color *= texture2;
         color *= input.color;
+        color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else {
         color = apply_stage(input.color, input.color, texture0, combiner.color_op0, combiner.color_arg10, combiner.color_arg20, combiner.alpha_op0, combiner.alpha_arg10, combiner.alpha_arg20);
         if (combiner.color_op1 != 1u) {
@@ -414,6 +614,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
                 }
             }
         }
+    }
+    if (combiner.specular_enable != 0u) {
+        color = vec4<f32>(min(color.rgb + input.specular.rgb, vec3<f32>(1.0)), color.a);
     }
     if (combiner.alpha_test_enable != 0u && !alpha_compare(color.a)) {
         discard;
@@ -491,6 +694,334 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 		return false;
 	}
 
+	static constexpr const char *ffpVertexShaderSource = R"(
+struct FfpLight {
+    meta: vec4<u32>,
+    position: vec4<f32>,
+    direction: vec4<f32>,
+    diffuse: vec4<f32>,
+    ambient: vec4<f32>,
+    specular: vec4<f32>,
+    attenuation: vec4<f32>,
+    spotAngles: vec4<f32>,
+};
+
+struct VertexUniforms {
+    world: mat4x4<f32>,
+    view: mat4x4<f32>,
+    projection: mat4x4<f32>,
+    worldView: mat4x4<f32>,
+    worldViewProj: mat4x4<f32>,
+    normalMatrix: mat4x4<f32>,
+    textureMatrices: array<mat4x4<f32>, 4>,
+    texCoordIndex: vec4<u32>,
+    texTransformFlags: vec4<u32>,
+    viewport: vec4<f32>,
+    materialDiffuse: vec4<f32>,
+    materialAmbient: vec4<f32>,
+    materialSpecular: vec4<f32>,
+    materialEmissive: vec4<f32>,
+    globalAmbient: vec4<f32>,
+    lightFlags: vec4<u32>,
+    materialSources: vec4<u32>,
+    fogFlags: vec4<u32>,
+    fogParams: vec4<f32>,
+    lights: array<FfpLight, 8>,
+};
+
+@group(1) @binding(0) var<uniform> u_vs: VertexUniforms;
+
+struct FfpVertexInput {
+    @location(0) a_position: vec4<f32>,
+    @location(1) a_normal: vec3<f32>,
+    @location(2) a_diffuse: vec4<f32>,
+    @location(3) a_specular: vec4<f32>,
+    @location(4) a_uv0: vec4<f32>,
+    @location(5) a_uv1: vec4<f32>,
+    @location(6) a_uv2: vec4<f32>,
+    @location(7) a_uv3: vec4<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) uv0: vec4<f32>,
+    @location(2) uv1: vec4<f32>,
+    @location(3) uv2: vec4<f32>,
+    @location(4) uv3: vec4<f32>,
+    @location(5) fog: f32,
+    @location(6) specular: vec4<f32>,
+};
+
+fn safe_normalize(v: vec3<f32>) -> vec3<f32> {
+    let lenSq = dot(v, v);
+    if (lenSq > 1e-12) {
+        return v * inverseSqrt(lenSq);
+    }
+    return vec3<f32>(0.0, 0.0, 1.0);
+}
+
+fn pick_material_source(sourceMode: u32, materialColor: vec4<f32>, diffuseColor: vec4<f32>, specularColor: vec4<f32>, fvfFlags: u32) -> vec4<f32> {
+    if (u_vs.lightFlags.y != 0u) {
+        if (sourceMode == 1u && (fvfFlags & 4u) != 0u) {
+            return diffuseColor;
+        }
+        if (sourceMode == 2u && (fvfFlags & 8u) != 0u) {
+            return specularColor;
+        }
+    }
+    return materialColor;
+}
+
+fn fetch_tex_coord(input: FfpVertexInput, index: u32) -> vec4<f32> {
+    switch index {
+        case 0u: { return input.a_uv0; }
+        case 1u: { return input.a_uv1; }
+        case 2u: { return input.a_uv2; }
+        case 3u: { return input.a_uv3; }
+        default: { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    }
+}
+
+fn compute_stage_uv(input: FfpVertexInput, stage: u32, preTransformed: bool, cameraPos: vec4<f32>, camNormal: vec3<f32>, coordIndex: u32, transformFlags: u32, fvfFlags: u32) -> vec4<f32> {
+    let genMode = coordIndex & 0xffff0000u;
+    var coords: vec4<f32>;
+    if (!preTransformed && genMode == 0x00010000u) {
+        coords = vec4<f32>(camNormal, 1.0);
+    } else if (!preTransformed && genMode == 0x00020000u) {
+        coords = cameraPos;
+    } else if (!preTransformed && genMode == 0x00030000u) {
+        let eye = safe_normalize(cameraPos.xyz);
+        coords = vec4<f32>(reflect(eye, camNormal), 1.0);
+    } else {
+        let srcStage = coordIndex & 0xffffu;
+        coords = fetch_tex_coord(input, srcStage);
+        let is2D = (srcStage < 4u) && ((fvfFlags & (1u << (4u + srcStage))) != 0u);
+        if (is2D) {
+            coords = vec4<f32>(coords.x, coords.y, 1.0, 0.0);
+        }
+    }
+    if (transformFlags != 0u) {
+        coords = u_vs.textureMatrices[stage] * coords;
+    }
+    let projected = ((transformFlags & 256u) != 0u);
+    if (projected) {
+        let elemCount = transformFlags & 0xffu;
+        let denom = select(coords.w, coords.z, elemCount == 3u);
+        return vec4<f32>(coords.x, coords.y, 1.0, denom);
+    }
+    return vec4<f32>(coords.x, coords.y, 0.0, 1.0);
+}
+
+@vertex
+fn vertex_ffp_main(input: FfpVertexInput) -> VertexOutput {
+    let fvfFlags = u_vs.fogFlags.w;
+    let preTransformed = (fvfFlags & 1u) != 0u;
+    let hasNormal = (fvfFlags & 2u) != 0u;
+    let hasDiffuse = (fvfFlags & 4u) != 0u;
+    let hasSpecular = (fvfFlags & 8u) != 0u;
+    let localViewer = (fvfFlags & 256u) != 0u;
+
+    var clipPos: vec4<f32>;
+    var cameraPos = vec4<f32>(0.0);
+    if (preTransformed) {
+        let vpW = max(u_vs.viewport.z, 1.0);
+        let vpH = max(u_vs.viewport.w, 1.0);
+        let xNdc = ((input.a_position.x - u_vs.viewport.x) / vpW) * 2.0 - 1.0;
+        let yNdc = 1.0 - ((input.a_position.y - u_vs.viewport.y) / vpH) * 2.0;
+        let invRhw = select(1.0, 1.0 / input.a_position.w, abs(input.a_position.w) > 1e-6);
+        clipPos = vec4<f32>(xNdc * invRhw, yNdc * invRhw, input.a_position.z * invRhw, invRhw);
+    } else {
+        let worldPos = vec4<f32>(input.a_position.xyz, 1.0);
+        cameraPos = u_vs.worldView * worldPos;
+        clipPos = u_vs.projection * cameraPos;
+    }
+
+    if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0) {
+        clipPos.x += clipPos.w / u_vs.viewport.z;
+        clipPos.y -= clipPos.w / u_vs.viewport.w;
+    }
+
+    var camNormal = vec3<f32>(0.0, 0.0, 1.0);
+    if (!preTransformed && hasNormal) {
+        let m = mat3x3<f32>(u_vs.normalMatrix[0].xyz, u_vs.normalMatrix[1].xyz, u_vs.normalMatrix[2].xyz);
+        let transformedNormal = m * input.a_normal;
+        camNormal = select(transformedNormal, safe_normalize(transformedNormal), u_vs.lightFlags.z != 0u);
+    }
+
+    let diffuseColor = select(vec4<f32>(1.0), input.a_diffuse.bgra, hasDiffuse);
+    let specularColor = select(vec4<f32>(0.0), input.a_specular.bgra, hasSpecular);
+
+    var fogFactor = 1.0;
+    if (!preTransformed && u_vs.fogFlags.x != 0u) {
+        let dist = select(abs(cameraPos.z), length(cameraPos.xyz), u_vs.fogFlags.z != 0u);
+        let fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u) {
+            let fogStart = u_vs.fogParams.x;
+            let fogEnd = u_vs.fogParams.y;
+            if (fogEnd == fogStart) {
+                fogFactor = select(0.0, 1.0, dist <= fogEnd);
+            } else {
+                fogFactor = (fogEnd - dist) / (fogEnd - fogStart);
+            }
+        } else if (fogMode == 1u) {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        } else if (fogMode == 2u) {
+            let dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        } else if (fogMode == 0u && hasSpecular) {
+            fogFactor = specularColor.a;
+        }
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+    } else if (u_vs.fogFlags.x != 0u && hasSpecular && u_vs.fogFlags.y == 0u) {
+        fogFactor = specularColor.a;
+    }
+
+    var outColor = diffuseColor;
+    var outSpecular = specularColor;
+    if (!preTransformed && u_vs.lightFlags.x != 0u) {
+        let matDiff = pick_material_source(u_vs.materialSources.x, u_vs.materialDiffuse, diffuseColor, specularColor, fvfFlags);
+        let matAmb = pick_material_source(u_vs.materialSources.y, u_vs.materialAmbient, diffuseColor, specularColor, fvfFlags);
+        let matEmiss = pick_material_source(u_vs.materialSources.z, u_vs.materialEmissive, diffuseColor, specularColor, fvfFlags);
+        let matSpec = pick_material_source(u_vs.materialSources.w, u_vs.materialSpecular, diffuseColor, specularColor, fvfFlags);
+
+        var lightAmbient = vec4<f32>(0.0);
+        var lightDiffuse = vec4<f32>(0.0);
+        var lightSpecular = vec4<f32>(0.0);
+        let viewDir = select(vec3<f32>(0.0, 0.0, -1.0), safe_normalize(-cameraPos.xyz), localViewer);
+        let specEnable = (u_vs.lightFlags.w != 0u);
+        let specPower = max(u_vs.fogParams.w, 0.0);
+
+        for (var i = 0; i < 8; i = i + 1) {
+            let light = u_vs.lights[i];
+            if (light.meta.y == 0u) {
+                continue;
+            }
+            let lType = light.meta.x;
+            let lightPos = (u_vs.view * vec4<f32>(light.position.xyz, 1.0)).xyz;
+            let lightDir = safe_normalize((u_vs.view * vec4<f32>(light.direction.xyz, 0.0)).xyz);
+
+            var lVec = vec3<f32>(0.0, 0.0, 1.0);
+            var atten = 1.0;
+            var spot = 1.0;
+            var skip = false;
+
+            if (lType == 3u) {
+                lVec = -lightDir;
+            } else {
+                let delta = lightPos - cameraPos.xyz;
+                let d = length(delta);
+                if (light.attenuation.w > 0.0 && d > light.attenuation.w) {
+                    skip = true;
+                } else {
+                    lVec = select(vec3<f32>(0.0, 0.0, 1.0), delta / d, d > 1e-6);
+                    let denom = light.attenuation.x + light.attenuation.y * d + light.attenuation.z * d * d;
+                    atten = select(1.0, 1.0 / denom, denom > 1e-6);
+                    if (lType == 2u) {
+                        let rho = dot(lightDir, -lVec);
+                        let cosHalfTheta = light.spotAngles.x;
+                        let cosHalfPhi = light.spotAngles.y;
+                        if (rho <= cosHalfPhi) {
+                            skip = true;
+                        } else if (rho < cosHalfTheta) {
+                            let span = max(cosHalfTheta - cosHalfPhi, 1e-6);
+                            spot = pow(clamp((rho - cosHalfPhi) / span, 0.0, 1.0), max(light.spotAngles.z, 0.0));
+                        }
+                    }
+                }
+            }
+
+            if (!skip) {
+                let w = atten * spot;
+                lightAmbient += light.ambient * w;
+                if (hasNormal) {
+                    let nDotL = max(dot(camNormal, lVec), 0.0);
+                    if (nDotL > 0.0) {
+                        lightDiffuse += light.diffuse * (nDotL * w);
+                        if (specEnable) {
+                            let halfVec = safe_normalize(lVec + viewDir);
+                            let nDotH = max(dot(camNormal, halfVec), 0.0);
+                            if (nDotH > 0.0) {
+                                let sf = select(1.0, pow(nDotH, specPower), specPower > 0.0);
+                                lightSpecular += light.specular * (sf * w);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let shaded = matEmiss.rgb + matAmb.rgb * (u_vs.globalAmbient.rgb + lightAmbient.rgb) + matDiff.rgb * lightDiffuse.rgb;
+        outColor = clamp(vec4<f32>(shaded, matDiff.a), vec4<f32>(0.0), vec4<f32>(1.0));
+        if (specEnable) {
+            outSpecular = clamp(vec4<f32>(matSpec.rgb * lightSpecular.rgb, outSpecular.a), vec4<f32>(0.0), vec4<f32>(1.0));
+        }
+    }
+
+    var output: VertexOutput;
+    output.position = clipPos;
+    output.color = outColor;
+    output.uv0 = compute_stage_uv(input, 0u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.x, u_vs.texTransformFlags.x, fvfFlags);
+    output.uv1 = compute_stage_uv(input, 1u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.y, u_vs.texTransformFlags.y, fvfFlags);
+    output.uv2 = compute_stage_uv(input, 2u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.z, u_vs.texTransformFlags.z, fvfFlags);
+    output.uv3 = compute_stage_uv(input, 3u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w, fvfFlags);
+    output.fog = fogFactor;
+    output.specular = outSpecular;
+    return output;
+}
+)";
+
+	WGPUShaderSourceWGSL ffpSource = WGPU_SHADER_SOURCE_WGSL_INIT;
+	ffpSource.code = makeStringView(ffpVertexShaderSource);
+	WGPUShaderModuleDescriptor ffpShaderDescriptor = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+	ffpShaderDescriptor.nextInChain = &ffpSource.chain;
+	m_ffpShader = wgpuDeviceCreateShaderModule(m_context.device(), &ffpShaderDescriptor);
+	if (!m_ffpShader)
+	{
+		destroyDevice();
+		return false;
+	}
+
+	WGPUBindGroupLayoutEntry vsLayoutEntry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+	vsLayoutEntry.binding = 0;
+	vsLayoutEntry.visibility = WGPUShaderStage_Vertex;
+	vsLayoutEntry.buffer.type = WGPUBufferBindingType_Uniform;
+	vsLayoutEntry.buffer.hasDynamicOffset = WGPU_TRUE;
+	vsLayoutEntry.buffer.minBindingSize = sizeof(WebGPUVertexUniformBlock);
+
+	WGPUBindGroupLayoutDescriptor vsBindGroupLayoutDescriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+	vsBindGroupLayoutDescriptor.entryCount = 1;
+	vsBindGroupLayoutDescriptor.entries = &vsLayoutEntry;
+	m_ffpVertexBindGroupLayout = wgpuDeviceCreateBindGroupLayout(m_context.device(), &vsBindGroupLayoutDescriptor);
+	if (!m_ffpVertexBindGroupLayout)
+	{
+		destroyDevice();
+		return false;
+	}
+
+	std::array<WGPUBindGroupLayout, 2> ffpLayouts = { m_bindGroupLayout, m_ffpVertexBindGroupLayout };
+	WGPUPipelineLayoutDescriptor ffpPipelineLayoutDescriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+	ffpPipelineLayoutDescriptor.bindGroupLayoutCount = ffpLayouts.size();
+	ffpPipelineLayoutDescriptor.bindGroupLayouts = ffpLayouts.data();
+	m_ffpPipelineLayout = wgpuDeviceCreatePipelineLayout(m_context.device(), &ffpPipelineLayoutDescriptor);
+	if (!m_ffpPipelineLayout)
+	{
+		destroyDevice();
+		return false;
+	}
+
+	WGPUBufferDescriptor dummyVbDescriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+	dummyVbDescriptor.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
+	dummyVbDescriptor.size = 16;
+	m_dummyVertexBuffer = wgpuDeviceCreateBuffer(m_context.device(), &dummyVbDescriptor);
+	if (!m_dummyVertexBuffer)
+	{
+		destroyDevice();
+		return false;
+	}
+	const std::array<uint8_t, 16> zeroDummy = {};
+	wgpuQueueWriteBuffer(m_context.queue(), m_dummyVertexBuffer, 0, zeroDummy.data(), zeroDummy.size());
+
 	for (UploadFrame &frame : m_uploadFrames)
 	{
 		WGPUBufferDescriptor vertexDescriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
@@ -508,7 +1039,29 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 		uniformDescriptor.size = kUniformUploadCapacity;
 		frame.uniformBuffer = wgpuDeviceCreateBuffer(m_context.device(), &uniformDescriptor);
 
-		if (!frame.vertexBuffer || !frame.indexBuffer || !frame.uniformBuffer)
+		WGPUBufferDescriptor vsUniformDescriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+		vsUniformDescriptor.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+		vsUniformDescriptor.size = kVertexUniformUploadCapacity;
+		frame.vertexUniformBuffer = wgpuDeviceCreateBuffer(m_context.device(), &vsUniformDescriptor);
+
+		if (!frame.vertexBuffer || !frame.indexBuffer || !frame.uniformBuffer || !frame.vertexUniformBuffer)
+		{
+			destroyDevice();
+			return false;
+		}
+
+		WGPUBindGroupEntry vsEntry = WGPU_BIND_GROUP_ENTRY_INIT;
+		vsEntry.binding = 0;
+		vsEntry.buffer = frame.vertexUniformBuffer;
+		vsEntry.offset = 0;
+		vsEntry.size = sizeof(WebGPUVertexUniformBlock);
+
+		WGPUBindGroupDescriptor vsBindGroupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+		vsBindGroupDesc.layout = m_ffpVertexBindGroupLayout;
+		vsBindGroupDesc.entryCount = 1;
+		vsBindGroupDesc.entries = &vsEntry;
+		frame.vertexUniformBindGroup = wgpuDeviceCreateBindGroup(m_context.device(), &vsBindGroupDesc);
+		if (!frame.vertexUniformBindGroup)
 		{
 			destroyDevice();
 			return false;
@@ -578,6 +1131,20 @@ void WebGPUBackend::destroyDevice()
 	}
 	m_pipelines.clear();
 
+	for (const auto &[key, pipelineObject] : m_ffpPipelines)
+	{
+		(void)key;
+		wgpuRenderPipelineRelease(pipelineObject);
+	}
+	m_ffpPipelines.clear();
+
+	for (const auto &[handle, res] : m_buffers)
+	{
+		(void)handle;
+		if (res.buffer) wgpuBufferRelease(res.buffer);
+	}
+	m_buffers.clear();
+
 	releaseDepthAndMsaaBuffers();
 
 	if (m_whiteView)
@@ -602,6 +1169,26 @@ void WebGPUBackend::destroyDevice()
 		releaseUploadFrame(frame);
 	}
 
+	if (m_dummyVertexBuffer)
+	{
+		wgpuBufferRelease(m_dummyVertexBuffer);
+		m_dummyVertexBuffer = nullptr;
+	}
+	if (m_ffpPipelineLayout)
+	{
+		wgpuPipelineLayoutRelease(m_ffpPipelineLayout);
+		m_ffpPipelineLayout = nullptr;
+	}
+	if (m_ffpVertexBindGroupLayout)
+	{
+		wgpuBindGroupLayoutRelease(m_ffpVertexBindGroupLayout);
+		m_ffpVertexBindGroupLayout = nullptr;
+	}
+	if (m_ffpShader)
+	{
+		wgpuShaderModuleRelease(m_ffpShader);
+		m_ffpShader = nullptr;
+	}
 	if (m_pipelineLayout)
 	{
 		wgpuPipelineLayoutRelease(m_pipelineLayout);
@@ -705,9 +1292,26 @@ void WebGPUBackend::releaseUploadFrame(UploadFrame &frame)
 		wgpuBindGroupRelease(group);
 	}
 	frame.bindGroups.clear();
+	for (WGPUBuffer retired : frame.retiredBuffers)
+	{
+		if (retired) wgpuBufferRelease(retired);
+	}
+	frame.retiredBuffers.clear();
 	frame.vertices.clear();
 	frame.indices.clear();
 	frame.uniforms.clear();
+	frame.vertexUniforms.clear();
+	frame.hasLastVertexUniform = false;
+	if (frame.vertexUniformBindGroup)
+	{
+		wgpuBindGroupRelease(frame.vertexUniformBindGroup);
+		frame.vertexUniformBindGroup = nullptr;
+	}
+	if (frame.vertexUniformBuffer)
+	{
+		wgpuBufferRelease(frame.vertexUniformBuffer);
+		frame.vertexUniformBuffer = nullptr;
+	}
 	if (frame.indexBuffer)
 	{
 		wgpuBufferRelease(frame.indexBuffer);
@@ -738,9 +1342,16 @@ bool WebGPUBackend::prepareUploadFrame()
 		wgpuBindGroupRelease(group);
 	}
 	frame.bindGroups.clear();
+	for (WGPUBuffer retired : frame.retiredBuffers)
+	{
+		if (retired) wgpuBufferRelease(retired);
+	}
+	frame.retiredBuffers.clear();
 	frame.vertices.clear();
 	frame.indices.clear();
 	frame.uniforms.clear();
+	frame.vertexUniforms.clear();
+	frame.hasLastVertexUniform = false;
 	m_activeUploadFrame = m_nextUploadFrame;
 	return true;
 }
@@ -970,7 +1581,20 @@ bool WebGPUBackend::beginPass(
 		return false;
 	}
 
-	m_activeColorFormat = customColorTarget ? WGPUTextureFormat_RGBA8Unorm : m_context.surfaceFormat();
+	WGPUTextureFormat customColorFormat = WGPUTextureFormat_RGBA8Unorm;
+	if (customColorTarget)
+	{
+		const auto texIt = m_textures.find(target.colorTexture);
+		if (texIt != m_textures.end())
+		{
+			const WGPUTextureFormat fmt = toWGPUTextureFormat(texIt->second.desc.format);
+			if (fmt != WGPUTextureFormat_Undefined)
+			{
+				customColorFormat = fmt;
+			}
+		}
+	}
+	m_activeColorFormat = customColorTarget ? customColorFormat : m_context.surfaceFormat();
 	m_activeHasDepth = depthView != nullptr;
 	m_activeSampleCount = sampleCount;
 
@@ -1086,8 +1710,9 @@ WGPUSampler WebGPUBackend::getOrCreateSampler(const RHI::GfxSamplerState &state)
 	descriptor.addressModeW = WGPUAddressMode_Repeat;
 	descriptor.magFilter = state.anisotropic ? WGPUFilterMode_Linear : toWGPUFilterMode(state.magFilter);
 	descriptor.minFilter = state.anisotropic ? WGPUFilterMode_Linear : toWGPUFilterMode(state.minFilter);
-	descriptor.mipmapFilter = state.mipFilter == RHI::GfxFilterMode::Linear
-		? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
+	descriptor.mipmapFilter = state.anisotropic
+		? WGPUMipmapFilterMode_Linear
+		: (state.mipFilter == RHI::GfxFilterMode::Linear ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest);
 	descriptor.lodMinClamp = static_cast<float>(state.maxMipLevel);
 	descriptor.lodMaxClamp = state.mipDisable ? static_cast<float>(state.maxMipLevel) : 32.0f;
 	descriptor.maxAnisotropy = state.anisotropic ? state.maxAnisotropy : 1U;
@@ -1174,7 +1799,7 @@ WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineStat
 	vertexLayout.attributes = attributes.data();
 
 	WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
-	blend.color.operation = WGPUBlendOperation_Add;
+	blend.color.operation = toWGPUBlendOp(state.blendOp);
 	blend.color.srcFactor = toWGPUBlendFactor(state.srcBlend);
 	blend.color.dstFactor = toWGPUBlendFactor(state.dstBlend);
 	blend.alpha = blend.color;
@@ -1196,7 +1821,7 @@ WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineStat
 
 	WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
 	depth.format = WGPUTextureFormat_Depth24PlusStencil8;
-	depth.depthWriteEnabled = state.depthWriteEnable ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+	depth.depthWriteEnabled = (state.depthTestEnable && state.depthWriteEnable) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
 	depth.depthCompare = !state.depthTestEnable
 		? WGPUCompareFunction_Always : toWGPUCompareFunction(state.depthFunc);
 	depth.stencilFront.compare = state.stencilEnable
@@ -1373,6 +1998,398 @@ bool WebGPUBackend::drawVertices(
 	return true;
 }
 
+RHI::BufferHandle WebGPUBackend::createBuffer(const RHI::GfxBufferDesc &desc)
+{
+	if (!m_deviceInitialized || !m_context.device() || !desc.sizeBytes)
+	{
+		return RHI::kInvalidBuffer;
+	}
+	const size_t alignedSize = (static_cast<size_t>(desc.sizeBytes) + 3u) & ~size_t(3u);
+	WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+	descriptor.usage = WGPUBufferUsage_CopyDst |
+		((desc.type == RHI::GfxBufferType::Index) ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex);
+	descriptor.size = alignedSize;
+	WGPUBuffer gpuBuffer = wgpuDeviceCreateBuffer(m_context.device(), &descriptor);
+	if (!gpuBuffer)
+	{
+		return RHI::kInvalidBuffer;
+	}
+	const RHI::BufferHandle handle = m_nextBufferHandle++;
+	BufferResource resource;
+	resource.desc = desc;
+	resource.buffer = gpuBuffer;
+	resource.sizeBytes = alignedSize;
+	m_buffers.emplace(handle, std::move(resource));
+	return handle;
+}
+
+void WebGPUBackend::destroyBuffer(RHI::BufferHandle handle)
+{
+	const auto found = m_buffers.find(handle);
+	if (found == m_buffers.end())
+	{
+		return;
+	}
+	if (found->second.buffer)
+	{
+		if (m_surfaceTexture.texture)
+		{
+			m_uploadFrames[m_activeUploadFrame].retiredBuffers.push_back(found->second.buffer);
+		}
+		else
+		{
+			wgpuBufferRelease(found->second.buffer);
+		}
+	}
+	m_buffers.erase(found);
+}
+
+bool WebGPUBackend::updateBuffer(
+	RHI::BufferHandle handle,
+	uint32_t offsetBytes,
+	const void *data,
+	uint32_t sizeBytes,
+	RHI::GfxBufferUpdateMode mode)
+{
+	if (!m_deviceInitialized || !m_context.device() || !m_context.queue() || !data || !sizeBytes)
+	{
+		return false;
+	}
+	const auto found = m_buffers.find(handle);
+	if (found == m_buffers.end() || static_cast<size_t>(offsetBytes) + sizeBytes > found->second.desc.sizeBytes)
+	{
+		return false;
+	}
+
+	// On Discard re-upload while the active command buffer may still reference the previous WGPUBuffer,
+	// swap in a fresh buffer and defer releasing the old handle until the frame completes.
+	if (mode == RHI::GfxBufferUpdateMode::Discard && offsetBytes == 0u && found->second.buffer)
+	{
+		WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+		descriptor.usage = WGPUBufferUsage_CopyDst |
+			((found->second.desc.type == RHI::GfxBufferType::Index) ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex);
+		descriptor.size = found->second.sizeBytes;
+		WGPUBuffer replacement = wgpuDeviceCreateBuffer(m_context.device(), &descriptor);
+		if (replacement)
+		{
+			if (m_surfaceTexture.texture)
+			{
+				m_uploadFrames[m_activeUploadFrame].retiredBuffers.push_back(found->second.buffer);
+			}
+			else
+			{
+				wgpuBufferRelease(found->second.buffer);
+			}
+			found->second.buffer = replacement;
+		}
+	}
+
+	if ((offsetBytes & 3u) != 0u)
+	{
+		return false;
+	}
+	writeBufferAligned4(m_context.queue(), found->second.buffer, offsetBytes, data, sizeBytes);
+	return true;
+}
+
+WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
+	const RHI::GfxPipelineState &state,
+	const RHI::GfxVertexLayout &layout)
+{
+	uint64_t key = hashFnv1a64(&state, sizeof(state));
+	key = hashFnv1a64(&layout.stride, sizeof(layout.stride), key);
+	key = hashFnv1a64(&layout.preTransformed, sizeof(layout.preTransformed), key);
+	key = hashFnv1a64(&layout.attributeCount, sizeof(layout.attributeCount), key);
+	if (layout.attributeCount > 0u)
+	{
+		key = hashFnv1a64(layout.attributes.data(), sizeof(RHI::GfxVertexAttribute) * layout.attributeCount, key);
+	}
+	key = hashFnv1a64(&m_activeColorFormat, sizeof(m_activeColorFormat), key);
+	key = hashFnv1a64(&m_activeHasDepth, sizeof(m_activeHasDepth), key);
+	key = hashFnv1a64(&m_activeSampleCount, sizeof(m_activeSampleCount), key);
+
+	const auto existing = m_ffpPipelines.find(key);
+	if (existing != m_ffpPipelines.end())
+	{
+		return existing->second;
+	}
+
+	WGPUPrimitiveTopology topology = WGPUPrimitiveTopology_TriangleList;
+	switch (state.topology)
+	{
+		case RHI::GfxPrimitiveTopology::PointList:     topology = WGPUPrimitiveTopology_PointList; break;
+		case RHI::GfxPrimitiveTopology::LineList:      topology = WGPUPrimitiveTopology_LineList; break;
+		case RHI::GfxPrimitiveTopology::LineStrip:     topology = WGPUPrimitiveTopology_LineStrip; break;
+		case RHI::GfxPrimitiveTopology::TriangleStrip: topology = WGPUPrimitiveTopology_TriangleStrip; break;
+		case RHI::GfxPrimitiveTopology::TriangleList:
+		default:                                       topology = WGPUPrimitiveTopology_TriangleList; break;
+	}
+
+	std::array<WGPUVertexAttribute, 8> slot0Attrs = {};
+	uint32_t slot0Count = 0u;
+	uint32_t providedMask = 0u;
+	for (uint32_t i = 0u; i < layout.attributeCount && slot0Count < 8u; ++i)
+	{
+		const RHI::GfxVertexAttribute &attr = layout.attributes[i];
+		uint32_t loc = 0u;
+		switch (attr.semantic)
+		{
+			case RHI::GfxVertexAttrSemantic::Position:
+			case RHI::GfxVertexAttrSemantic::PositionRHW: loc = 0u; break;
+			case RHI::GfxVertexAttrSemantic::Normal:      loc = 1u; break;
+			case RHI::GfxVertexAttrSemantic::Diffuse:     loc = 2u; break;
+			case RHI::GfxVertexAttrSemantic::Specular:    loc = 3u; break;
+			case RHI::GfxVertexAttrSemantic::TexCoord0:   loc = 4u; break;
+			case RHI::GfxVertexAttrSemantic::TexCoord1:   loc = 5u; break;
+			case RHI::GfxVertexAttrSemantic::TexCoord2:   loc = 6u; break;
+			case RHI::GfxVertexAttrSemantic::TexCoord3:   loc = 7u; break;
+			default:                                      continue;
+		}
+		if (providedMask & (1u << loc))
+		{
+			continue;
+		}
+		WGPUVertexFormat fmt = WGPUVertexFormat_Float32x3;
+		switch (attr.format)
+		{
+			case RHI::GfxVertexAttrFormat::Float1:     fmt = WGPUVertexFormat_Float32; break;
+			case RHI::GfxVertexAttrFormat::Float2:     fmt = WGPUVertexFormat_Float32x2; break;
+			case RHI::GfxVertexAttrFormat::Float3:     fmt = WGPUVertexFormat_Float32x3; break;
+			case RHI::GfxVertexAttrFormat::Float4:     fmt = WGPUVertexFormat_Float32x4; break;
+			case RHI::GfxVertexAttrFormat::ColorBGRA8: fmt = WGPUVertexFormat_Unorm8x4; break;
+			default: break;
+		}
+		slot0Attrs[slot0Count] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		slot0Attrs[slot0Count].format = fmt;
+		slot0Attrs[slot0Count].offset = attr.offset;
+		slot0Attrs[slot0Count].shaderLocation = loc;
+		++slot0Count;
+		providedMask |= (1u << loc);
+	}
+
+	std::array<WGPUVertexAttribute, 8> slot1Attrs = {};
+	uint32_t slot1Count = 0u;
+	for (uint32_t loc = 0u; loc < 8u; ++loc)
+	{
+		if (providedMask & (1u << loc))
+		{
+			continue;
+		}
+		slot1Attrs[slot1Count] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		slot1Attrs[slot1Count].format = (loc == 1u) ? WGPUVertexFormat_Float32x3 : WGPUVertexFormat_Float32x4;
+		slot1Attrs[slot1Count].offset = 0u;
+		slot1Attrs[slot1Count].shaderLocation = loc;
+		++slot1Count;
+	}
+
+	std::array<WGPUVertexBufferLayout, 2> vbLayouts = { WGPU_VERTEX_BUFFER_LAYOUT_INIT, WGPU_VERTEX_BUFFER_LAYOUT_INIT };
+	vbLayouts[0].stepMode = WGPUVertexStepMode_Vertex;
+	vbLayouts[0].arrayStride = layout.stride;
+	vbLayouts[0].attributeCount = slot0Count;
+	vbLayouts[0].attributes = slot0Attrs.data();
+	uint32_t vbCount = 1u;
+	if (slot1Count > 0u)
+	{
+		vbLayouts[1].stepMode = WGPUVertexStepMode_Instance;
+		vbLayouts[1].arrayStride = 16u;
+		vbLayouts[1].attributeCount = slot1Count;
+		vbLayouts[1].attributes = slot1Attrs.data();
+		vbCount = 2u;
+	}
+
+	WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+	blend.color.operation = toWGPUBlendOp(state.blendOp);
+	blend.color.srcFactor = toWGPUBlendFactor(state.srcBlend);
+	blend.color.dstFactor = toWGPUBlendFactor(state.dstBlend);
+	blend.alpha = blend.color;
+
+	WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
+	target.format = m_activeColorFormat;
+	target.blend = state.alphaBlendEnable ? &blend : nullptr;
+	target.writeMask = WGPUColorWriteMask_None;
+	if (state.colorWriteMask & RHI::GfxColorWrite_Red)   target.writeMask |= WGPUColorWriteMask_Red;
+	if (state.colorWriteMask & RHI::GfxColorWrite_Green) target.writeMask |= WGPUColorWriteMask_Green;
+	if (state.colorWriteMask & RHI::GfxColorWrite_Blue)  target.writeMask |= WGPUColorWriteMask_Blue;
+	if (state.colorWriteMask & RHI::GfxColorWrite_Alpha) target.writeMask |= WGPUColorWriteMask_Alpha;
+
+	WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+	fragment.module = m_shader;
+	fragment.entryPoint = makeStringView("fragment_main");
+	fragment.targetCount = 1;
+	fragment.targets = &target;
+
+	WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+	depth.format = WGPUTextureFormat_Depth24PlusStencil8;
+	depth.depthWriteEnabled = (state.depthTestEnable && state.depthWriteEnable) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+	depth.depthCompare = !state.depthTestEnable
+		? WGPUCompareFunction_Always : toWGPUCompareFunction(state.depthFunc);
+	depth.stencilFront.compare = state.stencilEnable
+		? toWGPUCompareFunction(state.stencilFunc) : WGPUCompareFunction_Always;
+	depth.stencilFront.failOp = toWGPUStencilOp(state.stencilFail);
+	depth.stencilFront.depthFailOp = toWGPUStencilOp(state.stencilDepthFail);
+	depth.stencilFront.passOp = toWGPUStencilOp(state.stencilPass);
+	depth.stencilBack = depth.stencilFront;
+	depth.stencilReadMask = state.stencilEnable ? (state.stencilReadMask & 0xffU) : 0xffU;
+	depth.stencilWriteMask = state.stencilEnable ? (state.stencilWriteMask & 0xffU) : 0U;
+
+	WGPURenderPipelineDescriptor descriptor = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+	descriptor.layout = m_ffpPipelineLayout;
+	descriptor.vertex.module = m_ffpShader;
+	descriptor.vertex.entryPoint = makeStringView("vertex_ffp_main");
+	descriptor.vertex.bufferCount = vbCount;
+	descriptor.vertex.buffers = vbLayouts.data();
+	descriptor.primitive.topology = topology;
+	descriptor.primitive.frontFace = WGPUFrontFace_CW;
+	switch (state.cullMode)
+	{
+		case RHI::GfxCullMode::Front: descriptor.primitive.cullMode = WGPUCullMode_Front; break;
+		case RHI::GfxCullMode::Back:  descriptor.primitive.cullMode = WGPUCullMode_Back; break;
+		default:                      descriptor.primitive.cullMode = WGPUCullMode_None; break;
+	}
+	descriptor.depthStencil = m_activeHasDepth ? &depth : nullptr;
+	descriptor.multisample.count = m_activeSampleCount;
+	descriptor.multisample.mask = 0xffffffffU;
+	descriptor.multisample.alphaToCoverageEnabled = WGPU_FALSE;
+	descriptor.fragment = &fragment;
+
+	WGPURenderPipeline created = wgpuDeviceCreateRenderPipeline(m_context.device(), &descriptor);
+	if (created)
+	{
+		m_ffpPipelines.emplace(key, created);
+	}
+	return created;
+}
+
+uint32_t WebGPUBackend::appendVertexUniforms(
+	UploadFrame &frame,
+	const RHI::GfxVertexUniforms &src,
+	uint32_t fvfFlags)
+{
+	if (frame.hasLastVertexUniform &&
+		src.version != 0u &&
+		frame.lastVertexUniformVersion == src.version &&
+		frame.lastVertexFvfFlags == fvfFlags)
+	{
+		return frame.lastVertexUniformOffset;
+	}
+
+	const size_t offset = (frame.vertexUniforms.size() + kUniformOffsetAlignment - 1u) & ~(kUniformOffsetAlignment - 1u);
+	if (offset + sizeof(WebGPUVertexUniformBlock) > kVertexUniformUploadCapacity)
+	{
+		return UINT32_MAX;
+	}
+	frame.vertexUniforms.resize(offset + sizeof(WebGPUVertexUniformBlock));
+	const WebGPUVertexUniformBlock packed = packWebGPUVertexUniformBlock(src, fvfFlags);
+	std::memcpy(frame.vertexUniforms.data() + offset, &packed, sizeof(WebGPUVertexUniformBlock));
+
+	frame.hasLastVertexUniform = true;
+	frame.lastVertexUniformVersion = src.version;
+	frame.lastVertexFvfFlags = fvfFlags;
+	frame.lastVertexUniformOffset = static_cast<uint32_t>(offset);
+	return static_cast<uint32_t>(offset);
+}
+
+bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
+{
+	if (!m_pass || draw.vertexShader != RHI::kInvalidVertexShader)
+	{
+		return false;
+	}
+	const auto vbIt = m_buffers.find(draw.vertexBuffer);
+	if (vbIt == m_buffers.end() || !vbIt->second.buffer || draw.vertexLayout.stride == 0u)
+	{
+		return false;
+	}
+	if (draw.vertexOffsetBytes > vbIt->second.sizeBytes)
+	{
+		return false;
+	}
+
+	const WGPUBuffer ibGpu = [&]() -> WGPUBuffer {
+		if (draw.indexBuffer == RHI::kInvalidBuffer)
+		{
+			return nullptr;
+		}
+		const auto ibIt = m_buffers.find(draw.indexBuffer);
+		return (ibIt != m_buffers.end()) ? ibIt->second.buffer : nullptr;
+	}();
+	if (draw.indexBuffer != RHI::kInvalidBuffer && (!ibGpu || draw.indexCount == 0u))
+	{
+		return false;
+	}
+
+	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, draw.vertexLayout);
+	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(draw.bindings);
+	if (!renderPipeline || !resolvedBindings.group)
+	{
+		return false;
+	}
+
+	UploadFrame &frame = m_uploadFrames[m_activeUploadFrame];
+	const uint32_t fvfFlags = buildFvfFlagsForLayout(draw.vertexLayout);
+	const uint32_t vsOffset = appendVertexUniforms(frame, draw.vertexUniforms, fvfFlags);
+	if (vsOffset == UINT32_MAX || !frame.vertexUniformBindGroup)
+	{
+		return false;
+	}
+
+	uint32_t providedMask = 0u;
+	for (uint32_t i = 0u; i < draw.vertexLayout.attributeCount; ++i)
+	{
+		switch (draw.vertexLayout.attributes[i].semantic)
+		{
+			case RHI::GfxVertexAttrSemantic::Position:
+			case RHI::GfxVertexAttrSemantic::PositionRHW: providedMask |= (1u << 0); break;
+			case RHI::GfxVertexAttrSemantic::Normal:      providedMask |= (1u << 1); break;
+			case RHI::GfxVertexAttrSemantic::Diffuse:     providedMask |= (1u << 2); break;
+			case RHI::GfxVertexAttrSemantic::Specular:    providedMask |= (1u << 3); break;
+			case RHI::GfxVertexAttrSemantic::TexCoord0:   providedMask |= (1u << 4); break;
+			case RHI::GfxVertexAttrSemantic::TexCoord1:   providedMask |= (1u << 5); break;
+			case RHI::GfxVertexAttrSemantic::TexCoord2:   providedMask |= (1u << 6); break;
+			case RHI::GfxVertexAttrSemantic::TexCoord3:   providedMask |= (1u << 7); break;
+			default: break;
+		}
+	}
+
+	wgpuRenderPassEncoderSetPipeline(m_pass, renderPipeline);
+	wgpuRenderPassEncoderSetStencilReference(m_pass, draw.pipeline.stencilRef & 0xffU);
+	wgpuRenderPassEncoderSetBindGroup(m_pass, 0, resolvedBindings.group, 1, &resolvedBindings.uniformOffset);
+	wgpuRenderPassEncoderSetBindGroup(m_pass, 1, frame.vertexUniformBindGroup, 1, &vsOffset);
+	wgpuRenderPassEncoderSetVertexBuffer(
+		m_pass,
+		0,
+		vbIt->second.buffer,
+		draw.vertexOffsetBytes,
+		vbIt->second.sizeBytes - draw.vertexOffsetBytes);
+	if (providedMask != 0xffu)
+	{
+		wgpuRenderPassEncoderSetVertexBuffer(m_pass, 1, m_dummyVertexBuffer, 0, 16);
+	}
+
+	if (ibGpu)
+	{
+		const auto ibIt = m_buffers.find(draw.indexBuffer);
+		const uint32_t indexStride = (draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? 4u : 2u;
+		const uint64_t indexOffset = static_cast<uint64_t>(draw.indexStart) * indexStride;
+		if (indexOffset >= ibIt->second.sizeBytes)
+		{
+			return false;
+		}
+		wgpuRenderPassEncoderSetIndexBuffer(
+			m_pass,
+			ibGpu,
+			(draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16,
+			indexOffset,
+			ibIt->second.sizeBytes - indexOffset);
+		wgpuRenderPassEncoderDrawIndexed(m_pass, draw.indexCount, 1, 0, draw.baseVertex, 0);
+	}
+	else
+	{
+		wgpuRenderPassEncoderDraw(m_pass, draw.vertexCount, 1, 0, 0);
+	}
+	return true;
+}
+
 void WebGPUBackend::onSubmittedWorkDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *userdata1, void *)
 {
 	auto *busyFlag = static_cast<std::shared_ptr<std::atomic<bool>> *>(userdata1);
@@ -1414,6 +2431,10 @@ bool WebGPUBackend::present()
 	if (!uploadFrame.uniforms.empty())
 	{
 		wgpuQueueWriteBuffer(m_context.queue(), uploadFrame.uniformBuffer, 0, uploadFrame.uniforms.data(), uploadFrame.uniforms.size());
+	}
+	if (!uploadFrame.vertexUniforms.empty())
+	{
+		wgpuQueueWriteBuffer(m_context.queue(), uploadFrame.vertexUniformBuffer, 0, uploadFrame.vertexUniforms.data(), uploadFrame.vertexUniforms.size());
 	}
 
 	WGPUCommandBuffer commands = wgpuCommandEncoderFinish(m_encoder, nullptr);

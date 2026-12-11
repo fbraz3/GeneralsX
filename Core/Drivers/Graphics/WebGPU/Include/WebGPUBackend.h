@@ -84,6 +84,16 @@ public:
 		const uint32_t *indices,
 		uint32_t indexCount) override;
 
+	RHI::BufferHandle createBuffer(const RHI::GfxBufferDesc &desc) override;
+	void destroyBuffer(RHI::BufferHandle handle) override;
+	bool updateBuffer(
+		RHI::BufferHandle handle,
+		uint32_t offsetBytes,
+		const void *data,
+		uint32_t sizeBytes,
+		RHI::GfxBufferUpdateMode mode) override;
+	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
+
 	bool present() override;
 
 	static bool canActiveDeviceSubmitFrame();
@@ -96,11 +106,26 @@ private:
 		WGPUBuffer vertexBuffer = nullptr;
 		WGPUBuffer indexBuffer = nullptr;
 		WGPUBuffer uniformBuffer = nullptr;
+		WGPUBuffer vertexUniformBuffer = nullptr;
+		WGPUBindGroup vertexUniformBindGroup = nullptr;
 		std::vector<RHI::GfxCanonicalVertex> vertices;
 		std::vector<uint32_t> indices;
 		std::vector<uint8_t> uniforms;
+		std::vector<uint8_t> vertexUniforms;
 		std::map<std::array<uintptr_t, 8>, WGPUBindGroup> bindGroups;
+		std::vector<WGPUBuffer> retiredBuffers;
+		uint32_t lastVertexUniformVersion = 0u;
+		uint32_t lastVertexFvfFlags = 0u;
+		uint32_t lastVertexUniformOffset = 0u;
+		bool hasLastVertexUniform = false;
 		std::shared_ptr<std::atomic<bool>> busy = std::make_shared<std::atomic<bool>>(false);
+	};
+
+	struct BufferResource
+	{
+		RHI::GfxBufferDesc desc;
+		WGPUBuffer buffer = nullptr;
+		size_t sizeBytes = 0u;
 	};
 
 	struct TextureResource
@@ -124,8 +149,10 @@ private:
 	void releaseUploadFrame(UploadFrame &frame);
 	WGPUTextureView getOrCreateRenderView(RHI::TextureHandle handle, uint32_t mipLevel);
 	WGPURenderPipeline getOrCreatePipeline(const RHI::GfxPipelineState &state);
+	WGPURenderPipeline getOrCreateFfpPipeline(const RHI::GfxPipelineState &state, const RHI::GfxVertexLayout &layout);
 	WGPUSampler getOrCreateSampler(const RHI::GfxSamplerState &state);
 	DrawBindingsResult getOrCreateBindGroup(const RHI::GfxDrawBindings &bindings);
+	uint32_t appendVertexUniforms(UploadFrame &frame, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
 
 	static void onSubmittedWorkDone(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *userdata1, void *userdata2);
 
@@ -134,8 +161,12 @@ private:
 	bool m_deviceInitialized = false;
 
 	WGPUShaderModule m_shader = nullptr;
+	WGPUShaderModule m_ffpShader = nullptr;
 	WGPUBindGroupLayout m_bindGroupLayout = nullptr;
+	WGPUBindGroupLayout m_ffpVertexBindGroupLayout = nullptr;
 	WGPUPipelineLayout m_pipelineLayout = nullptr;
+	WGPUPipelineLayout m_ffpPipelineLayout = nullptr;
+	WGPUBuffer m_dummyVertexBuffer = nullptr;
 
 	WGPUTexture m_whiteTexture = nullptr;
 	WGPUTextureView m_whiteView = nullptr;
@@ -146,8 +177,11 @@ private:
 
 	std::unordered_map<uint64_t, WGPUSampler> m_samplers;
 	std::unordered_map<uint64_t, WGPURenderPipeline> m_pipelines;
+	std::unordered_map<uint64_t, WGPURenderPipeline> m_ffpPipelines;
 	std::unordered_map<RHI::TextureHandle, TextureResource> m_textures;
+	std::unordered_map<RHI::BufferHandle, BufferResource> m_buffers;
 	RHI::TextureHandle m_nextTextureHandle = 1;
+	RHI::BufferHandle m_nextBufferHandle = 1;
 
 	WGPUSurfaceTexture m_surfaceTexture = WGPU_SURFACE_TEXTURE_INIT;
 	WGPUTextureView m_surfaceView = nullptr;
