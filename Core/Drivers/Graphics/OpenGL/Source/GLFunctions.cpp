@@ -78,6 +78,7 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(Enable);
 	GX_LOAD_GL_PROC(Disable);
 	GX_LOAD_GL_PROC(Viewport);
+	GX_LOAD_GL_PROC(Scissor);
 	GX_LOAD_GL_PROC(DepthRange);
 	GX_LOAD_GL_PROC(ClearColor);
 	GX_LOAD_GL_PROC(ClearDepth);
@@ -88,11 +89,18 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(DepthFunc);
 	GX_LOAD_GL_PROC(CullFace);
 	GX_LOAD_GL_PROC(FrontFace);
+	GX_LOAD_GL_PROC(PolygonMode);
+	GX_LOAD_GL_PROC(PolygonOffset);
 	GX_LOAD_GL_PROC(BlendFunc);
+	GX_LOAD_GL_PROC(BlendFuncSeparate);
+	GX_LOAD_GL_PROC(BlendEquation);
 	GX_LOAD_GL_PROC(StencilFunc);
 	GX_LOAD_GL_PROC(StencilOp);
 	GX_LOAD_GL_PROC(StencilMask);
 	GX_LOAD_GL_PROC(PixelStorei);
+	GX_LOAD_GL_PROC(ReadBuffer);
+	GX_LOAD_GL_PROC(DrawBuffer);
+	GX_LOAD_GL_PROC(ReadPixels);
 
 	GX_LOAD_GL_PROC(GetError);
 	GX_LOAD_GL_PROC(GetString);
@@ -116,6 +124,7 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(EnableVertexAttribArray);
 	GX_LOAD_GL_PROC(DisableVertexAttribArray);
 	GX_LOAD_GL_PROC(VertexAttribPointer);
+	GX_LOAD_GL_PROC(VertexAttribIPointer);
 	GX_LOAD_GL_PROC(VertexAttrib4f);
 
 	GX_LOAD_GL_PROC(CreateShader);
@@ -151,15 +160,18 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(BindSampler);
 	GX_LOAD_GL_PROC(SamplerParameteri);
 	GX_LOAD_GL_PROC(SamplerParameterf);
+	GX_LOAD_GL_PROC(SamplerParameterfv);
 
 	GX_LOAD_GL_PROC(GenFramebuffers);
 	GX_LOAD_GL_PROC(DeleteFramebuffers);
 	GX_LOAD_GL_PROC(BindFramebuffer);
+	GX_LOAD_GL_PROC(BlitFramebuffer);
 	GX_LOAD_GL_PROC(FramebufferTexture2D);
 	GX_LOAD_GL_PROC(GenRenderbuffers);
 	GX_LOAD_GL_PROC(DeleteRenderbuffers);
 	GX_LOAD_GL_PROC(BindRenderbuffer);
 	GX_LOAD_GL_PROC(RenderbufferStorage);
+	GX_LOAD_GL_PROC(RenderbufferStorageMultisample);
 	GX_LOAD_GL_PROC(FramebufferRenderbuffer);
 	GX_LOAD_GL_PROC(CheckFramebufferStatus);
 
@@ -226,6 +238,13 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 	caps.renderer = toSafeStr(gl.GetString(kGL_RENDERER));
 	caps.version = toSafeStr(gl.GetString(kGL_VERSION));
 
+	if (gl.GetError)
+	{
+		while (gl.GetError() != kGL_NO_ERROR)
+		{
+		}
+	}
+
 	GLint major = 0;
 	GLint minor = 0;
 	gl.GetIntegerv(kGL_MAJOR_VERSION, &major);
@@ -247,6 +266,13 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 		caps.maxTextureSize = maxTex;
 	}
 
+	GLint maxSamples = 0;
+	gl.GetIntegerv(kGL_MAX_SAMPLES, &maxSamples);
+	if (maxSamples > 1)
+	{
+		caps.maxSamples = maxSamples;
+	}
+
 	GLint uboAlign = 0;
 	gl.GetIntegerv(kGL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uboAlign);
 	if (uboAlign > 0)
@@ -256,7 +282,7 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 
 	GLint numExtensions = 0;
 	gl.GetIntegerv(kGL_NUM_EXTENSIONS, &numExtensions);
-	if (gl.GetStringi)
+	if (gl.GetStringi && numExtensions > 0)
 	{
 		for (GLint i = 0; i < numExtensions; ++i)
 		{
@@ -266,7 +292,9 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 				continue;
 			}
 			const char *ext = reinterpret_cast<const char *>(extBytes);
-			if (std::strcmp(ext, "GL_EXT_texture_compression_s3tc") == 0)
+			if (std::strcmp(ext, "GL_EXT_texture_compression_s3tc") == 0 ||
+				std::strcmp(ext, "GL_ANGLE_texture_compression_dxt1") == 0 ||
+				std::strcmp(ext, "GL_EXT_texture_compression_dxt1") == 0)
 			{
 				caps.hasS3TC = true;
 			}
@@ -275,6 +303,33 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 			{
 				caps.hasAnisotropy = true;
 			}
+			else if (std::strcmp(ext, "GL_NVX_gpu_memory_info") == 0)
+			{
+				caps.hasNvxMemInfo = true;
+			}
+			else if (std::strcmp(ext, "GL_ATI_meminfo") == 0)
+			{
+				caps.hasAtiMemInfo = true;
+			}
+		}
+	}
+
+	if (caps.hasNvxMemInfo)
+	{
+		GLint kb = 0;
+		gl.GetIntegerv(kGL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX, &kb);
+		if (gl.GetError && gl.GetError() == kGL_NO_ERROR && kb > 0)
+		{
+			caps.availableTextureMemBytes = static_cast<uint64_t>(kb) * 1024ull;
+		}
+	}
+	else if (caps.hasAtiMemInfo)
+	{
+		GLint vboFree[4] = {};
+		gl.GetIntegerv(kGL_TEXTURE_FREE_MEMORY_ATI, vboFree);
+		if (gl.GetError && gl.GetError() == kGL_NO_ERROR && vboFree[0] > 0)
+		{
+			caps.availableTextureMemBytes = static_cast<uint64_t>(vboFree[0]) * 1024ull;
 		}
 	}
 

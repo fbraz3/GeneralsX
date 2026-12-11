@@ -100,22 +100,46 @@ inline constexpr GLenum kGL_FRONT_AND_BACK = 0x0408;
 inline constexpr GLenum kGL_CW  = 0x0900;
 inline constexpr GLenum kGL_CCW = 0x0901;
 
-inline constexpr GLenum kGL_CULL_FACE    = 0x0B44;
-inline constexpr GLenum kGL_DEPTH_TEST   = 0x0B71;
-inline constexpr GLenum kGL_STENCIL_TEST = 0x0B90;
-inline constexpr GLenum kGL_BLEND        = 0x0BE2;
-inline constexpr GLenum kGL_SCISSOR_TEST = 0x0C11;
+inline constexpr GLenum kGL_CULL_FACE           = 0x0B44;
+inline constexpr GLenum kGL_DEPTH_TEST          = 0x0B71;
+inline constexpr GLenum kGL_STENCIL_TEST        = 0x0B90;
+inline constexpr GLenum kGL_BLEND               = 0x0BE2;
+inline constexpr GLenum kGL_SCISSOR_TEST        = 0x0C11;
+inline constexpr GLenum kGL_POLYGON_OFFSET_FILL = 0x8037;
+inline constexpr GLenum kGL_PROGRAM_POINT_SIZE  = 0x8642;
+inline constexpr GLenum kGL_MULTISAMPLE         = 0x809D;
+
+inline constexpr GLenum kGL_POINT = 0x1B00;
+inline constexpr GLenum kGL_LINE  = 0x1B01;
+inline constexpr GLenum kGL_FILL  = 0x1B02;
+
+inline constexpr GLenum kGL_FUNC_ADD              = 0x8006;
+inline constexpr GLenum kGL_MIN                   = 0x8007;
+inline constexpr GLenum kGL_MAX                   = 0x8008;
+inline constexpr GLenum kGL_FUNC_SUBTRACT         = 0x800A;
+inline constexpr GLenum kGL_FUNC_REVERSE_SUBTRACT = 0x800B;
+
+inline constexpr GLenum kGL_CLIP_DISTANCE0 = 0x3000;
 
 inline constexpr GLenum kGL_UNPACK_ALIGNMENT = 0x0CF5;
+inline constexpr GLenum kGL_UNPACK_ROW_LENGTH = 0x0CF2;
+inline constexpr GLenum kGL_PACK_ALIGNMENT   = 0x0D05;
+inline constexpr GLenum kGL_PACK_ROW_LENGTH  = 0x0D02;
 inline constexpr GLenum kGL_MAX_TEXTURE_SIZE = 0x0D33;
+inline constexpr GLenum kGL_MAX_SAMPLES      = 0x8D57;
 inline constexpr GLenum kGL_TEXTURE_2D       = 0x0DE1;
+inline constexpr GLenum kGL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX = 0x9049;
+inline constexpr GLenum kGL_TEXTURE_FREE_MEMORY_ATI = 0x87FC;
 
+inline constexpr GLenum kGL_BYTE           = 0x1400;
 inline constexpr GLenum kGL_UNSIGNED_BYTE  = 0x1401;
+inline constexpr GLenum kGL_SHORT          = 0x1402;
 inline constexpr GLenum kGL_UNSIGNED_SHORT = 0x1403;
 inline constexpr GLenum kGL_UNSIGNED_INT   = 0x1405;
 inline constexpr GLenum kGL_FLOAT          = 0x1406;
 
 inline constexpr GLenum kGL_INVERT    = 0x150A;
+inline constexpr GLenum kGL_RGB8      = 0x8051;
 inline constexpr GLenum kGL_RGBA      = 0x1908;
 inline constexpr GLenum kGL_BGRA      = 0x80E1;
 inline constexpr GLenum kGL_RGBA8     = 0x8058;
@@ -147,11 +171,14 @@ inline constexpr GLenum kGL_TEXTURE_WRAP_S         = 0x2802;
 inline constexpr GLenum kGL_TEXTURE_WRAP_T         = 0x2803;
 inline constexpr GLenum kGL_REPEAT                 = 0x2901;
 inline constexpr GLenum kGL_CLAMP_TO_EDGE          = 0x812F;
+inline constexpr GLenum kGL_CLAMP_TO_BORDER        = 0x812D;
 inline constexpr GLenum kGL_MIRRORED_REPEAT        = 0x8370;
+inline constexpr GLenum kGL_TEXTURE_BORDER_COLOR   = 0x1004;
 inline constexpr GLenum kGL_TEXTURE_MIN_LOD        = 0x813A;
 inline constexpr GLenum kGL_TEXTURE_MAX_LOD        = 0x813B;
 inline constexpr GLenum kGL_TEXTURE_BASE_LEVEL     = 0x813C;
 inline constexpr GLenum kGL_TEXTURE_MAX_LEVEL      = 0x813D;
+inline constexpr GLenum kGL_TEXTURE_LOD_BIAS       = 0x8501;
 
 inline constexpr GLenum kGL_COMPRESSED_RGBA_S3TC_DXT1_EXT = 0x83F1;
 inline constexpr GLenum kGL_COMPRESSED_RGBA_S3TC_DXT3_EXT = 0x83F2;
@@ -168,6 +195,8 @@ inline constexpr GLenum kGL_DEPTH24_STENCIL8          = 0x88F0;
 inline constexpr GLenum kGL_DEPTH_STENCIL_ATTACHMENT  = 0x821A;
 inline constexpr GLenum kGL_COLOR_ATTACHMENT0         = 0x8CE0;
 inline constexpr GLenum kGL_FRAMEBUFFER_COMPLETE      = 0x8CD5;
+inline constexpr GLenum kGL_READ_FRAMEBUFFER          = 0x8CA8;
+inline constexpr GLenum kGL_DRAW_FRAMEBUFFER          = 0x8CA9;
 inline constexpr GLenum kGL_FRAMEBUFFER               = 0x8D40;
 inline constexpr GLenum kGL_RENDERBUFFER              = 0x8D41;
 
@@ -200,6 +229,7 @@ struct GLFunctionTable
 	void (GX_GLAPIENTRY *Enable)(GLenum cap) = nullptr;
 	void (GX_GLAPIENTRY *Disable)(GLenum cap) = nullptr;
 	void (GX_GLAPIENTRY *Viewport)(GLint x, GLint y, GLsizei width, GLsizei height) = nullptr;
+	void (GX_GLAPIENTRY *Scissor)(GLint x, GLint y, GLsizei width, GLsizei height) = nullptr;
 	void (GX_GLAPIENTRY *DepthRange)(GLdouble nearVal, GLdouble farVal) = nullptr;
 	void (GX_GLAPIENTRY *ClearColor)(GLclampf r, GLclampf g, GLclampf b, GLclampf a) = nullptr;
 	void (GX_GLAPIENTRY *ClearDepth)(GLdouble depth) = nullptr;
@@ -210,11 +240,18 @@ struct GLFunctionTable
 	void (GX_GLAPIENTRY *DepthFunc)(GLenum func) = nullptr;
 	void (GX_GLAPIENTRY *CullFace)(GLenum mode) = nullptr;
 	void (GX_GLAPIENTRY *FrontFace)(GLenum mode) = nullptr;
+	void (GX_GLAPIENTRY *PolygonMode)(GLenum face, GLenum mode) = nullptr;
+	void (GX_GLAPIENTRY *PolygonOffset)(GLfloat factor, GLfloat units) = nullptr;
 	void (GX_GLAPIENTRY *BlendFunc)(GLenum sfactor, GLenum dfactor) = nullptr;
+	void (GX_GLAPIENTRY *BlendFuncSeparate)(GLenum sfactorRGB, GLenum dfactorRGB, GLenum sfactorAlpha, GLenum dfactorAlpha) = nullptr;
+	void (GX_GLAPIENTRY *BlendEquation)(GLenum mode) = nullptr;
 	void (GX_GLAPIENTRY *StencilFunc)(GLenum func, GLint ref, GLuint mask) = nullptr;
 	void (GX_GLAPIENTRY *StencilOp)(GLenum sfail, GLenum dpfail, GLenum dppass) = nullptr;
 	void (GX_GLAPIENTRY *StencilMask)(GLuint mask) = nullptr;
 	void (GX_GLAPIENTRY *PixelStorei)(GLenum pname, GLint param) = nullptr;
+	void (GX_GLAPIENTRY *ReadBuffer)(GLenum src) = nullptr;
+	void (GX_GLAPIENTRY *DrawBuffer)(GLenum buf) = nullptr;
+	void (GX_GLAPIENTRY *ReadPixels)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) = nullptr;
 
 	// Queries
 	GLenum (GX_GLAPIENTRY *GetError)() = nullptr;
@@ -241,6 +278,7 @@ struct GLFunctionTable
 	void (GX_GLAPIENTRY *EnableVertexAttribArray)(GLuint index) = nullptr;
 	void (GX_GLAPIENTRY *DisableVertexAttribArray)(GLuint index) = nullptr;
 	void (GX_GLAPIENTRY *VertexAttribPointer)(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer) = nullptr;
+	void (GX_GLAPIENTRY *VertexAttribIPointer)(GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer) = nullptr;
 	void (GX_GLAPIENTRY *VertexAttrib4f)(GLuint index, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) = nullptr;
 
 	// Shaders & Programs
@@ -278,16 +316,19 @@ struct GLFunctionTable
 	void (GX_GLAPIENTRY *BindSampler)(GLuint unit, GLuint sampler) = nullptr;
 	void (GX_GLAPIENTRY *SamplerParameteri)(GLuint sampler, GLenum pname, GLint param) = nullptr;
 	void (GX_GLAPIENTRY *SamplerParameterf)(GLuint sampler, GLenum pname, GLfloat param) = nullptr;
+	void (GX_GLAPIENTRY *SamplerParameterfv)(GLuint sampler, GLenum pname, const GLfloat *param) = nullptr;
 
 	// Framebuffers & Renderbuffers
 	void (GX_GLAPIENTRY *GenFramebuffers)(GLsizei n, GLuint *ids) = nullptr;
 	void (GX_GLAPIENTRY *DeleteFramebuffers)(GLsizei n, const GLuint *framebuffers) = nullptr;
 	void (GX_GLAPIENTRY *BindFramebuffer)(GLenum target, GLuint framebuffer) = nullptr;
+	void (GX_GLAPIENTRY *BlitFramebuffer)(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter) = nullptr;
 	void (GX_GLAPIENTRY *FramebufferTexture2D)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level) = nullptr;
 	void (GX_GLAPIENTRY *GenRenderbuffers)(GLsizei n, GLuint *renderbuffers) = nullptr;
 	void (GX_GLAPIENTRY *DeleteRenderbuffers)(GLsizei n, const GLuint *renderbuffers) = nullptr;
 	void (GX_GLAPIENTRY *BindRenderbuffer)(GLenum target, GLuint renderbuffer) = nullptr;
 	void (GX_GLAPIENTRY *RenderbufferStorage)(GLenum target, GLenum internalformat, GLsizei width, GLsizei height) = nullptr;
+	void (GX_GLAPIENTRY *RenderbufferStorageMultisample)(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height) = nullptr;
 	void (GX_GLAPIENTRY *FramebufferRenderbuffer)(GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer) = nullptr;
 	GLenum (GX_GLAPIENTRY *CheckFramebufferStatus)(GLenum target) = nullptr;
 
@@ -302,10 +343,14 @@ struct GLCapabilities
 	int majorVersion     = 0;
 	int minorVersion     = 0;
 	int maxTextureSize              = 4096;
+	int maxSamples                  = 1;
 	int uniformBufferOffsetAlignment = 256;
 	float maxAnisotropy             = 1.0f;
+	uint64_t availableTextureMemBytes = 512ull * 1024ull * 1024ull;
 	bool hasS3TC         = false;
 	bool hasAnisotropy   = false;
+	bool hasNvxMemInfo   = false;
+	bool hasAtiMemInfo   = false;
 	std::string renderer;
 	std::string vendor;
 	std::string version;

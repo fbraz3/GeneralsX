@@ -31,6 +31,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace GeneralsX
 {
@@ -44,7 +45,11 @@ enum GLFvfFlagBits : uint32_t
 	kGLFvfFlag_PreTransformed = 1u << 0,
 	kGLFvfFlag_HasNormal      = 1u << 1,
 	kGLFvfFlag_HasDiffuse     = 1u << 2,
-	kGLFvfFlag_HasSpecular    = 1u << 3
+	kGLFvfFlag_HasSpecular    = 1u << 3,
+	kGLFvfFlag_Tex0Is2D       = 1u << 4,
+	kGLFvfFlag_Tex1Is2D       = 1u << 5,
+	kGLFvfFlag_Tex2Is2D       = 1u << 6,
+	kGLFvfFlag_Tex3Is2D       = 1u << 7
 };
 
 struct GLLightBlock
@@ -61,41 +66,91 @@ struct GLLightBlock
 
 struct alignas(16) GLVertexUniformBlock
 {
-	float world[16]              = {};
-	float view[16]               = {};
-	float projection[16]         = {};
-	float worldView[16]          = {};
-	float worldViewProj[16]      = {};
-	float normalMatrix[16]       = {};
-	float textureMatrices[4][16] = {};
-	uint32_t texCoordIndex[4]    = {};
+	float world[16]               = {};
+	float view[16]                = {};
+	float projection[16]          = {};
+	float worldView[16]           = {};
+	float worldViewProj[16]       = {};
+	float normalMatrix[16]        = {};
+	float textureMatrices[4][16]  = {};
+	uint32_t texCoordIndex[4]     = {};
 	uint32_t texTransformFlags[4] = {};
-	float viewport[4]            = {};
-	float materialDiffuse[4]     = { 1.0f, 1.0f, 1.0f, 1.0f };
-	float materialAmbient[4]     = { 1.0f, 1.0f, 1.0f, 1.0f };
-	float materialSpecular[4]    = {};
-	float materialEmissive[4]    = {};
-	float globalAmbient[4]       = {};
-	uint32_t lightFlags[4]       = {}; // lightingEnable, colorVertex, normalizeNormals, specularEnable
-	uint32_t materialSources[4]  = {}; // diffuseSource, ambientSource, emissiveSource, specularSource
-	uint32_t fogFlags[4]         = {}; // fogEnable, fogVertexMode, rangeFogEnable, fvfFlags
-	float fogParams[4]           = {}; // fogStart, fogEnd, fogDensity, flipY
-	GLLightBlock lights[8]       = {};
+	float viewport[4]             = {};
+	float materialDiffuse[4]      = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float materialAmbient[4]      = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float materialSpecular[4]     = {};
+	float materialEmissive[4]     = {};
+	float globalAmbient[4]        = {};
+	uint32_t lightFlags[4]        = {}; // lightingEnable, colorVertex, normalizeNormals, specularEnable
+	uint32_t materialSources[4]   = {}; // diffuseSource, ambientSource, emissiveSource, specularSource
+	uint32_t fogFlags[4]          = {}; // fogEnable, fogVertexMode, rangeFogEnable, fvfFlags
+	float fogParams[4]            = {}; // fogStart, fogEnd, fogDensity, materialPower
+	uint32_t miscFlags[4]         = {}; // localViewer, clipPlaneMask, 0, 0
+	float extraParams[4]          = { 1.0f, 0.0f, 0.0f, 0.0f }; // flipY, fbWidth, fbHeight, 0
+	float clipPlanes[6][4]        = {};
+	GLLightBlock lights[8]        = {};
+};
+
+struct alignas(16) GLCombinerUniformBlock
+{
+	RHI::GfxCombinerUniforms base;
+	uint32_t colorArg0[4]         = { 1u, 1u, 1u, 1u };
+	uint32_t alphaArg0[4]         = { 1u, 1u, 1u, 1u };
+	uint32_t texTransformFlags[4] = {};
+	uint32_t gammaFlags[4]        = {}; // gammaEnable, 0, 0, 0
+	float bumpEnvMat[4][4]        = {};
+	float bumpEnvLum[4][4]        = {}; // lscale, loffset, 0, 0
+};
+
+struct alignas(16) GLVsCustomConstantsBlock
+{
+	float constants[96][4] = {};
+	float viewport[4]      = {};
+	uint32_t flags[4]      = {}; // x=fogEnable, 0, 0, 0
+	float extraParams[4]   = { 1.0f, 0.0f, 0.0f, 0.0f }; // flipY, fbWidth, fbHeight, 0
+};
+
+struct alignas(16) GLPsConstantsBlock
+{
+	float constants[8][4] = {};
+};
+
+struct GLVsInputElement
+{
+	uint32_t semanticIndex = 0u;
+	uint32_t dataType      = 0u;
+	uint32_t offset        = 0u;
 };
 
 static_assert(sizeof(GLVertexUniformBlock) % 16 == 0, "GLVertexUniformBlock must be 16-byte aligned for std140");
+static_assert(sizeof(GLCombinerUniformBlock) % 16 == 0, "GLCombinerUniformBlock must be 16-byte aligned for std140");
+static_assert(sizeof(GLVsCustomConstantsBlock) % 16 == 0, "GLVsCustomConstantsBlock must be 16-byte aligned for std140");
+static_assert(sizeof(GLPsConstantsBlock) % 16 == 0, "GLPsConstantsBlock must be 16-byte aligned for std140");
 
 struct GLShaderPrograms
 {
-	GLuint canonicalProgram = 0;
-	GLint canonicalFlipYLoc = -1;
-	GLuint ffpProgram       = 0;
+	GLuint canonicalProgram  = 0;
+	GLint canonicalFlipYLoc  = -1;
+	GLuint ffpProgram        = 0;
+	GLuint canonicalVert     = 0;
+	GLuint ffpVert           = 0;
+	GLuint combinerFrag      = 0;
 };
 
 /**
  * Pack RHI::GfxVertexUniforms into std140 layout matching the FFP GLSL vertex shader UBO.
  */
-GLVertexUniformBlock packVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags, bool flipY);
+GLVertexUniformBlock packVertexUniformBlock(
+	const RHI::GfxVertexUniforms &src,
+	uint32_t fvfFlags,
+	bool flipY,
+	float fbWidth,
+	float fbHeight);
+
+/**
+ * Pack RHI::GfxDrawBindings into std140 layout matching GLSL CombinerUniforms UBO.
+ */
+GLCombinerUniformBlock packGLCombinerUniformBlock(const RHI::GfxDrawBindings &bindings, bool gammaEnable);
 
 /**
  * Compile and link the canonical and fixed-function GLSL 330 Core programs.
@@ -103,7 +158,34 @@ GLVertexUniformBlock packVertexUniformBlock(const RHI::GfxVertexUniforms &src, u
 bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outPrograms, std::string &outError);
 
 /**
- * Delete shader programs created by createGLShaderPrograms().
+ * Compile a standalone GLSL 330 Core shader stage.
+ */
+GLuint compileGLShaderStage(const GLFunctionTable &gl, GLenum type, const char *source, const char *label, std::string &outError);
+
+/**
+ * Link any GLSL vertex + fragment shader stage pair and bind standard texture units & UBO blocks.
+ */
+GLuint linkGLProgramPair(const GLFunctionTable &gl, GLuint vertShader, GLuint fragShader, const char *label, std::string &outError);
+
+/**
+ * Translate D3D8 ps_1_0..ps_1_4 bytecode into GLSL 330 Core fragment shader source.
+ */
+bool translateD3D8PixelShaderToGlsl(const uint32_t *bytecode, uint32_t dwordCount, std::string &outGlsl, std::string *outError = nullptr);
+
+/**
+ * Translate D3D8 vs_1_0..vs_1_1 bytecode + declaration into GLSL 330 Core vertex shader source.
+ */
+bool translateD3D8VertexShaderToGlsl(
+	const uint32_t *declaration,
+	uint32_t declDwordCount,
+	const uint32_t *function,
+	uint32_t funcDwordCount,
+	std::string &outGlsl,
+	std::vector<GLVsInputElement> &outInputs,
+	std::string *outError = nullptr);
+
+/**
+ * Delete shader programs and retained stage objects created by createGLShaderPrograms().
  */
 void destroyGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &programs);
 

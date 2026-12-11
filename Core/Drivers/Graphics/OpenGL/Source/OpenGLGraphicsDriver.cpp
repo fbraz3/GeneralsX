@@ -55,10 +55,19 @@ const char *getLastErrorImpl()
 uint32_t getWindowFlags()
 {
 #ifdef SAGE_USE_SDL3
-	return static_cast<uint32_t>(SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+	return static_cast<uint32_t>(
+		SDL_WINDOW_OPENGL |
+		SDL_WINDOW_RESIZABLE |
+		SDL_WINDOW_HIDDEN |
+		SDL_WINDOW_HIGH_PIXEL_DENSITY);
 #else
 	return 0u;
 #endif
+}
+
+bool probeImpl(char *reasonBuffer, size_t reasonSize)
+{
+	return probeOpenGLSupport(reasonBuffer, reasonSize);
 }
 
 bool preInit()
@@ -84,11 +93,17 @@ bool preInit()
 #endif
 }
 
+bool canSubmitFrameImpl()
+{
+	return OpenGLBackend::canSubmitFrameActive();
+}
+
 ::IDirect3D8 *createDirect3D8Impl(uint32_t)
 {
 	s_lastError.clear();
-	::IDirect3D8 *iface = Common::createD3D8Frontend(std::make_unique<OpenGLBackend>());
-	if (!iface)
+	auto backend = std::make_unique<OpenGLBackend>(&s_lastError);
+	::IDirect3D8 *iface = Common::createD3D8Frontend(std::move(backend));
+	if (!iface && s_lastError.empty())
 	{
 		s_lastError = "Failed to initialize OpenGL 3.3 Core graphics backend";
 	}
@@ -112,20 +127,20 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		40,
 		true,
 		{
-			false, // supportsNativeMSAA
+			true,  // supportsNativeMSAA
 			false, // preferImmediatePresent
-			false, // needsHighPixelDensity
+			true,  // needsHighPixelDensity
 			true,  // allowsWindowResize
 			true,  // supportsWindowPositioning
 			true,  // supportsSplashScreen
 			false  // needsVulkanLoader
 		},
 		&getWindowFlags,
-		nullptr,
+		&probeImpl,
 		&preInit,
 		&createDirect3D8Impl,
 		nullptr,
-		nullptr,
+		&canSubmitFrameImpl,
 		&getLastErrorImpl
 	};
 	return kDescriptor;

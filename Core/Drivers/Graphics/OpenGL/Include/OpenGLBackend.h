@@ -31,9 +31,11 @@
 #include "GraphicsDriver/IGfxBackend.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 struct SDL_Window;
 struct SDL_GLContextState;
@@ -46,10 +48,12 @@ namespace Graphics
 namespace OpenGL
 {
 
+bool probeOpenGLSupport(char *reasonBuffer, size_t reasonSize);
+
 class OpenGLBackend final : public RHI::IGfxBackend
 {
 public:
-	OpenGLBackend() = default;
+	explicit OpenGLBackend(std::string *externalErrorSink = nullptr);
 	~OpenGLBackend() override;
 
 	bool initializeAdapter() override;
@@ -58,6 +62,19 @@ public:
 	bool createDevice(const RHI::GfxSwapchainDesc &desc) override;
 	void destroyDevice() override;
 	bool resetDevice(const RHI::GfxSwapchainDesc &desc) override;
+	bool canSubmitFrame() const override;
+
+	bool supportsCustomPixelShaders() const override { return true; }
+	RHI::PixelShaderHandle createPixelShader(const uint32_t *bytecode, uint32_t dwordCount) override;
+	void destroyPixelShader(RHI::PixelShaderHandle handle) override;
+
+	bool supportsCustomVertexShaders() const override { return true; }
+	RHI::VertexShaderHandle createVertexShader(
+		const uint32_t *declaration,
+		uint32_t declDwordCount,
+		const uint32_t *function,
+		uint32_t funcDwordCount) override;
+	void destroyVertexShader(RHI::VertexShaderHandle handle) override;
 
 	RHI::TextureHandle createTexture(const RHI::GfxTextureDesc &desc) override;
 	void destroyTexture(RHI::TextureHandle handle) override;
@@ -69,6 +86,23 @@ public:
 		const uint8_t *data,
 		uint32_t rowPitch,
 		uint32_t rowCount) override;
+	bool copyTexture(
+		RHI::TextureHandle src,
+		uint32_t srcMip,
+		const RHI::GfxRect *srcRect,
+		RHI::TextureHandle dst,
+		uint32_t dstMip,
+		uint32_t dstX,
+		uint32_t dstY) override;
+	bool readbackTexture(
+		RHI::TextureHandle src,
+		uint32_t srcMip,
+		const RHI::GfxRect *srcRect,
+		uint8_t *outBuffer,
+		uint32_t outRowPitch) override;
+	void setGammaRamp(const uint16_t red[256], const uint16_t green[256], const uint16_t blue[256]) override;
+
+	static bool canSubmitFrameActive();
 
 	bool beginPass(
 		const RHI::GfxRenderTargetBinding &target,
@@ -93,6 +127,12 @@ public:
 		const void *data,
 		uint32_t sizeBytes,
 		RHI::GfxBufferUpdateMode mode) override;
+	void *mapBuffer(
+		RHI::BufferHandle handle,
+		uint32_t offsetBytes,
+		uint32_t sizeBytes,
+		RHI::GfxBufferUpdateMode mode) override;
+	void unmapBuffer(RHI::BufferHandle handle) override;
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
 
 	bool present() override;
@@ -111,17 +151,85 @@ private:
 		GLuint id = 0;
 		GLenum target = kGL_ARRAY_BUFFER;
 		GLenum usageHint = kGL_STATIC_DRAW;
+		bool mapped = false;
 		RHI::GfxBufferDesc desc;
 	};
 
+	struct GLCustomPixelShader
+	{
+		GLuint fragShader = 0;
+	};
+
+	struct GLCustomVertexShader
+	{
+		GLuint vertShader = 0;
+		std::vector<GLVsInputElement> inputs;
+	};
+
+	struct GLSamplerKey
+	{
+		uint8_t addressU = 0;
+		uint8_t addressV = 0;
+		uint8_t magFilter = 0;
+		uint8_t minFilter = 0;
+		uint8_t mipFilter = 0;
+		uint8_t mipDisable = 0;
+		uint8_t anisotropic = 0;
+		uint8_t maxMipLevel = 0;
+		uint8_t maxAnisotropy = 1;
+		uint32_t mipLodBiasBits = 0;
+		uint32_t borderColor = 0;
+
+		bool operator==(const GLSamplerKey &o) const
+		{
+			return addressU == o.addressU &&
+				addressV == o.addressV &&
+				magFilter == o.magFilter &&
+				minFilter == o.minFilter &&
+				mipFilter == o.mipFilter &&
+				mipDisable == o.mipDisable &&
+				anisotropic == o.anisotropic &&
+				maxMipLevel == o.maxMipLevel &&
+				maxAnisotropy == o.maxAnisotropy &&
+				mipLodBiasBits == o.mipLodBiasBits &&
+				borderColor == o.borderColor;
+		}
+	};
+
+	struct GLSamplerKeyHash
+	{
+		size_t operator()(const GLSamplerKey &k) const noexcept
+		{
+			size_t h = static_cast<size_t>(k.addressU) |
+				(static_cast<size_t>(k.addressV) << 3) |
+				(static_cast<size_t>(k.magFilter) << 6) |
+				(static_cast<size_t>(k.minFilter) << 8) |
+				(static_cast<size_t>(k.mipFilter) << 10) |
+				(static_cast<size_t>(k.mipDisable) << 12) |
+				(static_cast<size_t>(k.anisotropic) << 13) |
+				(static_cast<size_t>(k.maxMipLevel) << 16) |
+				(static_cast<size_t>(k.maxAnisotropy) << 24);
+			h ^= static_cast<size_t>(k.mipLodBiasBits) * 0x9e3779b9u;
+			h ^= static_cast<size_t>(k.borderColor) * 0x85ebca6bu;
+			return h;
+		}
+	};
+
+	void setLastError(const std::string &err);
 	void refreshFramebufferPixelSize();
 	void resetStateCache();
+	bool ensureCurrentContext() const;
+	bool ensureMsaaFramebuffer(uint32_t width, uint32_t height, uint32_t samples);
+	void resolveMsaaBackbufferIfNeeded();
+	GLuint ensureOffscreenDepthRBO(uint32_t width, uint32_t height);
 	void applyViewport(const RHI::GfxViewport &viewport);
-	void applyPipelineAndBindings(const RHI::GfxPipelineState &pipeline, const RHI::GfxDrawBindings &bindings);
+	void applyScissorRect(int x, int y, int width, int height);
+	void applyPipelineAndBindings(const RHI::GfxPipelineState &pipeline, const RHI::GfxDrawBindings &bindings, bool forceGammaDisable = false);
 	void uploadRingUbo(GLuint ubo, uint32_t bindingIndex, size_t ringSize, size_t &offset, const void *data, size_t size);
 	GLuint getOrCreateSampler(const RHI::GfxSamplerState &state);
-	bool ensureOffscreenDepthRBO(uint32_t width, uint32_t height);
+	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle);
 
+	std::string *m_externalErrorSink = nullptr;
 	SDL_Window *m_window     = nullptr;
 	SDL_GLContext m_context  = nullptr;
 	GLFunctionTable m_gl;
@@ -139,18 +247,32 @@ private:
 	size_t m_canonicalVertexCursor = 0;
 	size_t m_canonicalIndexCursor  = 0;
 
-	GLuint m_ffpVAO          = 0;
-	GLuint m_vertexUBO       = 0;
-	GLuint m_combinerUBO     = 0;
-	size_t m_uboAlignment    = 256u;
-	size_t m_vertexUboOffset = 0u;
+	GLuint m_ffpVAO            = 0;
+	GLuint m_customVsVAO       = 0;
+	GLuint m_vertexUBO         = 0;
+	GLuint m_combinerUBO       = 0;
+	GLuint m_vsCustomUBO       = 0;
+	GLuint m_psConstUBO        = 0;
+	size_t m_uboAlignment      = 256u;
+	size_t m_vertexUboOffset   = 0u;
 	size_t m_combinerUboOffset = 0u;
-	GLuint m_whiteTexture    = 0;
+	size_t m_vsCustomUboOffset = 0u;
+	size_t m_psConstUboOffset  = 0u;
+	GLuint m_whiteTexture      = 0;
+	GLuint m_gammaTexture      = 0;
+	bool m_gammaEnabled        = false;
 
 	GLuint m_offscreenFBO    = 0;
-	GLuint m_offscreenDepthRBO = 0;
-	uint32_t m_offscreenDepthW = 0;
-	uint32_t m_offscreenDepthH = 0;
+	GLuint m_readbackFBO     = 0;
+	std::unordered_map<uint64_t, GLuint> m_offscreenDepthRBOs;
+
+	GLuint m_msaaFBO           = 0;
+	GLuint m_msaaColorRBO      = 0;
+	GLuint m_msaaDepthRBO      = 0;
+	uint32_t m_msaaWidth       = 0u;
+	uint32_t m_msaaHeight      = 0u;
+	uint32_t m_msaaSamples     = 0u;
+	bool m_msaaDirty           = false;
 
 	bool m_activeOffscreen   = false;
 	bool m_passInitialized   = false;
@@ -158,6 +280,7 @@ private:
 	uint32_t m_boundColorMip = 0u;
 	RHI::TextureHandle m_boundDepthTarget = RHI::kInvalidTexture;
 	uint32_t m_boundDepthMip = 0u;
+	bool m_boundUseDefaultDepth = false;
 	bool m_viewportValid     = false;
 	int m_cachedFbWidth      = 0;
 	int m_cachedFbHeight     = 0;
@@ -171,8 +294,8 @@ private:
 	GLuint m_boundProgram              = 0u;
 	GLuint m_boundVAO                  = 0u;
 	uint32_t m_activeTexUnit           = 0xFFFFFFFFu;
-	std::array<GLuint, 4> m_boundTextures = {};
-	std::array<GLuint, 4> m_boundSamplers = {};
+	std::array<GLuint, 5> m_boundTextures = {};
+	std::array<GLuint, 5> m_boundSamplers = {};
 
 	bool m_ffpAttribsValid             = false;
 	GLuint m_boundFfpVB                = 0u;
@@ -180,17 +303,34 @@ private:
 	uint32_t m_boundFfpOffset          = 0u;
 	RHI::GfxVertexLayout m_boundFfpLayout;
 
+	bool m_customVsAttribsValid        = false;
+	GLuint m_boundCustomVB             = 0u;
+	GLuint m_boundCustomIB             = 0u;
+	uint32_t m_boundCustomOffset       = 0u;
+	RHI::VertexShaderHandle m_boundCustomVsHandle = RHI::kInvalidVertexShader;
+	uint32_t m_boundCustomStride       = 0u;
+
 	float m_lastCanonicalFlipY         = 0.0f;
-	bool m_hasLastCombinerUniforms     = false;
-	RHI::GfxCombinerUniforms m_lastCombinerUniforms = {};
+	bool m_hasLastCombinerBlock        = false;
+	GLCombinerUniformBlock m_lastCombinerBlock = {};
 	bool m_hasLastVertexBlock          = false;
+	uint64_t m_lastVertexUniformVersion = 0u;
+	uint32_t m_lastVertexFvfFlags      = 0u;
+	bool m_lastVertexFlipY             = false;
+	float m_lastVertexFbW              = 0.0f;
+	float m_lastVertexFbH              = 0.0f;
 	GLVertexUniformBlock m_lastVertexBlock = {};
 
 	std::unordered_map<RHI::TextureHandle, GLTextureResource> m_textures;
 	std::unordered_map<RHI::BufferHandle, GLBufferResource> m_buffers;
-	std::unordered_map<uint64_t, GLuint> m_samplers;
+	std::unordered_map<RHI::PixelShaderHandle, GLCustomPixelShader> m_pixelShaders;
+	std::unordered_map<RHI::VertexShaderHandle, GLCustomVertexShader> m_vertexShaders;
+	std::unordered_map<uint64_t, GLuint> m_customPrograms;
+	std::unordered_map<GLSamplerKey, GLuint, GLSamplerKeyHash> m_samplers;
 	RHI::TextureHandle m_nextTextureHandle = 1;
 	RHI::BufferHandle m_nextBufferHandle   = 1;
+	RHI::PixelShaderHandle m_nextPixelShaderHandle = 1;
+	RHI::VertexShaderHandle m_nextVertexShaderHandle = 1;
 	bool m_deviceReady                     = false;
 };
 
