@@ -55,7 +55,11 @@ const char *getLastErrorImpl()
 uint32_t getWindowFlags()
 {
 #ifdef SAGE_USE_SDL3
-	return static_cast<uint32_t>(SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+	return static_cast<uint32_t>(
+		SDL_WINDOW_METAL |
+		SDL_WINDOW_RESIZABLE |
+		SDL_WINDOW_HIDDEN |
+		SDL_WINDOW_HIGH_PIXEL_DENSITY);
 #else
 	return 0u;
 #endif
@@ -66,17 +70,19 @@ bool probeImpl(char *reasonBuffer, size_t reasonSize)
 	return probeMetalDevice(reasonBuffer, reasonSize);
 }
 
+bool canSubmitFrameImpl()
+{
+	return MetalBackend::canSubmitFrameActive();
+}
+
 ::IDirect3D8 *createDirect3D8Impl(uint32_t)
 {
 	s_lastError.clear();
-	auto backend = std::make_unique<MetalBackend>();
-	MetalBackend *rawBackend = backend.get();
+	auto backend = std::make_unique<MetalBackend>(&s_lastError);
 	::IDirect3D8 *iface = Common::createD3D8Frontend(std::move(backend));
-	if (!iface)
+	if (!iface && s_lastError.empty())
 	{
-		s_lastError = !rawBackend->lastError().empty()
-			? rawBackend->lastError()
-			: "Failed to initialize Metal graphics backend";
+		s_lastError = "Failed to initialize Metal graphics backend";
 	}
 	return iface;
 }
@@ -98,7 +104,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		100,
 		true,
 		{
-			false, // supportsNativeMSAA
+			true,  // supportsNativeMSAA
 			false, // preferImmediatePresent
 			true,  // needsHighPixelDensity
 			true,  // allowsWindowResize
@@ -111,7 +117,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		nullptr,
 		&createDirect3D8Impl,
 		nullptr,
-		nullptr,
+		&canSubmitFrameImpl,
 		&getLastErrorImpl
 	};
 	return kDescriptor;

@@ -26,7 +26,10 @@
 
 #include "MetalShaders.h"
 
+#include <cstdio>
 #include <cstring>
+#include <sstream>
+#include <vector>
 
 namespace GeneralsX
 {
@@ -37,10 +40,110 @@ namespace Metal
 namespace
 {
 
-const char *kMetalShaderSource = R"MSL(
+const char *kMetalFragmentPrelude = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 
+struct FragIn
+{
+    float4 position [[position]];
+    float4 color;
+    float4 specular;
+    float4 uv0;
+    float4 uv1;
+    float4 uv2;
+    float4 uv3;
+    float  fog;
+};
+
+struct CombinerUniforms
+{
+    uint4  stages[6];
+    float4 texture_factor;
+    float4 fog_color;
+    uint4  alpha_params;  // x=as_type<float>(alpha_ref), y=alpha_func, z=alpha_test_enable, w=padding
+    uint4  shader_params; // x=pixel_shader_mode, y=pixel_shader_texture_count, z=specular_enable, w=padding
+    uint4  color_arg0;
+    uint4  alpha_arg0;
+    uint4  ps_tex_flags;
+    uint4  gamma_flags;   // x=gammaEnable
+    float4 bump_mat[4];
+    float4 bump_lum[4];
+    float4 mip_lod_bias;
+    float4 border_color[4];
+    uint4  border_enable_mask;
+};
+
+static float2 resolve_stage_uv(float4 uv, uint texFlags)
+{
+    if ((texFlags & 0x100u) != 0u)
+    {
+        float q = ((texFlags & 0xffu) == 4u) ? uv.w : uv.z;
+        return (abs(q) > 1.0e-20f) ? (uv.xy / q) : uv.xy;
+    }
+    return uv.xy;
+}
+
+static float4 sample_stage_tex(
+    texture2d<float> tex,
+    sampler samp,
+    float2 uv,
+    float lodBias,
+    uint borderMask,
+    float4 borderCol)
+{
+    if (((borderMask & 1u) != 0u && (uv.x < 0.0f || uv.x > 1.0f)) ||
+        ((borderMask & 2u) != 0u && (uv.y < 0.0f || uv.y > 1.0f)))
+    {
+        return borderCol;
+    }
+    return tex.sample(samp, uv, bias(lodBias));
+}
+
+static bool alpha_compare(float value, float alpha_ref, uint alpha_func)
+{
+    float qVal = floor(saturate(value) * 255.0f + 0.5f);
+    float qRef = floor(saturate(alpha_ref) * 255.0f + 0.5f);
+    if (alpha_func == 1u) return false;
+    if (alpha_func == 2u) return qVal < qRef;
+    if (alpha_func == 3u) return qVal == qRef;
+    if (alpha_func == 4u) return qVal <= qRef;
+    if (alpha_func == 5u) return qVal > qRef;
+    if (alpha_func == 6u) return qVal != qRef;
+    if (alpha_func == 7u) return qVal >= qRef;
+    return true;
+}
+
+static float4 finalize_pixel_output(
+    float4 color,
+    float fog,
+    constant CombinerUniforms &u_ps,
+    texture2d<float> gammaLut,
+    sampler gammaSamp)
+{
+    if (u_ps.alpha_params.z != 0u)
+    {
+        float alpha_ref = as_type<float>(u_ps.alpha_params.x);
+        if (!alpha_compare(color.a, alpha_ref, u_ps.alpha_params.y))
+        {
+            discard_fragment();
+        }
+    }
+    float3 fogged = mix(u_ps.fog_color.rgb, color.rgb, fog);
+    if (u_ps.gamma_flags.x != 0u)
+    {
+        constexpr sampler kLutSampler(filter::linear, address::clamp_to_edge);
+        (void)gammaSamp;
+        float r = gammaLut.sample(kLutSampler, float2(saturate(fogged.r), 0.5f), level(0.0f)).r;
+        float g = gammaLut.sample(kLutSampler, float2(saturate(fogged.g), 0.5f), level(0.0f)).g;
+        float b = gammaLut.sample(kLutSampler, float2(saturate(fogged.b), 0.5f), level(0.0f)).b;
+        fogged = float3(r, g, b);
+    }
+    return float4(fogged, color.a);
+}
+)MSL";
+
+const char *kMetalMainBody = R"MSL(
 struct CanonicalIn
 {
     float4 position [[attribute(0)]];
@@ -68,11 +171,14 @@ struct VertexOut
 {
     float4 position [[position]];
     float4 color;
-    float2 uv0;
-    float2 uv1;
-    float2 uv2;
-    float2 uv3;
+    float4 specular;
+    float4 uv0;
+    float4 uv1;
+    float4 uv2;
+    float4 uv3;
     float  fog;
+    float  clipDist[6] [[clip_distance]];
+    float  pointSize [[point_size]];
 };
 
 struct MetalLight
@@ -107,29 +213,32 @@ struct MetalVertexUniforms
     uint4    lightFlags;       // x=lightingEnable, y=colorVertex, z=normalizeNormals, w=specularEnable
     uint4    materialSources;  // x=diffuseSource, y=ambientSource, z=emissiveSource, w=specularSource
     uint4    fogFlags;         // x=fogEnable, y=fogVertexMode, z=rangeFogEnable, w=fvfFlags
-    float4   fogParams;        // x=fogStart, y=fogEnd, z=fogDensity, w=unused
+    float4   fogParams;        // x=fogStart, y=fogEnd, z=fogDensity, w=materialPower
+    uint4    miscFlags;        // x=localViewer, y=clipPlaneMask, 0, 0
+    float4   physicalViewport; // pixW, pixH, 0, 0
+    float4   clipPlanes[6];
     MetalLight lights[8];
 };
 
-struct CombinerUniforms
+static float3 safeNormalize(float3 v)
 {
-    uint4  stages[6];
-    float4 texture_factor;
-    float4 fog_color;
-    uint4  alpha_params;  // x=as_type<float>(alpha_ref), y=alpha_func, z=alpha_test_enable, w=padding
-    uint4  shader_params; // x=pixel_shader_mode, y=pixel_shader_texture_count, z=specular_enable, w=padding
-};
+    float len = length(v);
+    return (len > 1.0e-6f) ? (v / len) : float3(0.0f);
+}
 
 vertex VertexOut canonical_vs(CanonicalIn in [[stage_in]])
 {
     VertexOut out;
-    out.position = in.position;
-    out.color    = in.color;
-    out.uv0      = in.uv0;
-    out.uv1      = in.uv1;
-    out.uv2      = in.uv2;
-    out.uv3      = in.uv3;
-    out.fog      = in.fog;
+    out.position  = in.position;
+    out.color     = in.color;
+    out.specular  = float4(0.0f);
+    out.uv0       = float4(in.uv0, 0.0f, 1.0f);
+    out.uv1       = float4(in.uv1, 0.0f, 1.0f);
+    out.uv2       = float4(in.uv2, 0.0f, 1.0f);
+    out.uv3       = float4(in.uv3, 0.0f, 1.0f);
+    out.fog       = in.fog;
+    for (int i = 0; i < 6; ++i) out.clipDist[i] = 1.0f;
+    out.pointSize = 1.0f;
     return out;
 }
 
@@ -161,35 +270,51 @@ static float4 fetchTexCoord(thread const FfpIn &in, uint index)
     if (index == 1u) return in.uv1;
     if (index == 2u) return in.uv2;
     if (index == 3u) return in.uv3;
-    return float4(0.0, 0.0, 0.0, 1.0);
+    return float4(0.0f, 0.0f, 0.0f, 1.0f);
 }
 
-static float2 computeStageUV(
+static float4 computeStageUV(
     thread const FfpIn &in,
     constant MetalVertexUniforms &u_vs,
     uint stage,
+    uint fvfFlags,
     bool preTransformed,
     float4 cameraPos,
+    float3 camNormal,
     uint coordIndex,
     uint transformFlags)
 {
     uint genMode = coordIndex & 0xffff0000u;
     float4 coords;
-    // D3DTSS_TCI_CAMERASPACEPOSITION == 0x00020000u
-    if (!preTransformed && genMode == 0x00020000u)
+    if (!preTransformed && genMode == 0x00010000u) // CAMERASPACENORMAL
+    {
+        coords = float4(camNormal, 1.0f);
+    }
+    else if (!preTransformed && genMode == 0x00020000u) // CAMERASPACEPOSITION
     {
         coords = cameraPos;
     }
+    else if (!preTransformed && genMode == 0x00030000u) // CAMERASPACEREFLECTIONVECTOR
+    {
+        float3 eyeDir = safeNormalize(cameraPos.xyz);
+        float3 refl = reflect(eyeDir, camNormal);
+        coords = float4(refl, 1.0f);
+    }
     else
     {
-        coords = fetchTexCoord(in, coordIndex & 0xffffu);
-        coords.zw = float2(0.0, 1.0);
+        uint texSrcIdx = coordIndex & 0xffffu;
+        coords = fetchTexCoord(in, texSrcIdx);
+        bool is2D = (texSrcIdx < 4u) && ((fvfFlags & (1u << (4u + texSrcIdx))) != 0u);
+        if (is2D)
+        {
+            coords = float4(coords.xy, 1.0f, 0.0f);
+        }
     }
-    if (transformFlags != 0u)
+    if ((transformFlags & 0xffu) != 0u)
     {
         coords = u_vs.textureMatrices[stage] * coords;
     }
-    return coords.xy;
+    return coords;
 }
 
 vertex VertexOut ffp_vs(
@@ -202,35 +327,36 @@ vertex VertexOut ffp_vs(
     bool hasDiffuse     = (fvfFlags & 4u) != 0u;
     bool hasSpecular    = (fvfFlags & 8u) != 0u;
 
+    float4 worldPos = float4(in.position.xyz, 1.0f);
+    float4 cameraPos = float4(0.0f);
     float4 clipPos;
-    float4 cameraPos = float4(0.0);
     if (preTransformed)
     {
-        float vpW = max(u_vs.viewport.z, 1.0);
-        float vpH = max(u_vs.viewport.w, 1.0);
-        float xNdc = ((in.position.x - u_vs.viewport.x) / vpW) * 2.0 - 1.0;
-        float yNdc = 1.0 - ((in.position.y - u_vs.viewport.y) / vpH) * 2.0;
-        clipPos = float4(xNdc, yNdc, in.position.z, 1.0);
+        float vpW = max(u_vs.viewport.z, 1.0f);
+        float vpH = max(u_vs.viewport.w, 1.0f);
+        float xNdc = ((in.position.x - u_vs.viewport.x) / vpW) * 2.0f - 1.0f;
+        float yNdc = 1.0f - ((in.position.y - u_vs.viewport.y) / vpH) * 2.0f;
+        float invRhw = (abs(in.position.w) > 1.0e-6f) ? (1.0f / in.position.w) : 1.0f;
+        clipPos = float4(xNdc * invRhw, yNdc * invRhw, in.position.z * invRhw, invRhw);
     }
     else
     {
-        float4 worldPos = float4(in.position.xyz, 1.0);
         cameraPos = u_vs.worldView * worldPos;
         clipPos   = u_vs.projection * cameraPos;
     }
 
-    if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0)
+    float hpW = (u_vs.physicalViewport.x > 0.0f) ? u_vs.physicalViewport.x : u_vs.viewport.z;
+    float hpH = (u_vs.physicalViewport.y > 0.0f) ? u_vs.physicalViewport.y : u_vs.viewport.w;
+    if (hpW > 0.0f && hpH > 0.0f)
     {
-        clipPos.x += clipPos.w / u_vs.viewport.z;
-        clipPos.y -= clipPos.w / u_vs.viewport.w;
+        clipPos.x += clipPos.w / hpW;
+        clipPos.y -= clipPos.w / hpH;
     }
 
-    // D3D8 vertices packaged as ColorBGRA8 are read normalized as RGBA with BGRA swizzle in OpenGL;
-    // in Metal, MTLVertexFormatUChar4Normalized reads bytes [B, G, R, A] into [x, y, z, w], so .bgra yields [R, G, B, A].
-    float4 diffuseColor  = hasDiffuse  ? in.diffuse.bgra  : float4(1.0);
-    float4 specularColor = hasSpecular ? in.specular.bgra : float4(0.0);
+    float4 diffuseColor  = hasDiffuse  ? in.diffuse.bgra  : float4(1.0f);
+    float4 specularColor = hasSpecular ? in.specular.bgra : float4(0.0f);
 
-    float fogFactor = 1.0;
+    float fogFactor = 1.0f;
     if (!preTransformed && u_vs.fogFlags.x != 0u)
     {
         float dist = (u_vs.fogFlags.z != 0u) ? length(cameraPos.xyz) : abs(cameraPos.z);
@@ -240,7 +366,7 @@ vertex VertexOut ffp_vs(
             float fogStart = u_vs.fogParams.x;
             float fogEnd   = u_vs.fogParams.y;
             fogFactor = (fogEnd == fogStart)
-                ? ((dist <= fogEnd) ? 1.0 : 0.0)
+                ? ((dist <= fogEnd) ? 1.0f : 0.0f)
                 : ((fogEnd - dist) / (fogEnd - fogStart));
         }
         else if (fogMode == 1u) // D3DFOG_EXP
@@ -256,32 +382,40 @@ vertex VertexOut ffp_vs(
         {
             fogFactor = specularColor.a;
         }
-        fogFactor = clamp(fogFactor, 0.0, 1.0);
+        fogFactor = clamp(fogFactor, 0.0f, 1.0f);
     }
     else if (u_vs.fogFlags.x != 0u && hasSpecular && u_vs.fogFlags.y == 0u)
     {
         fogFactor = specularColor.a;
     }
 
-    float4 outColor = diffuseColor;
-    if (!preTransformed && hasNormal && u_vs.lightFlags.x != 0u)
+    float3 camNormal = float3(0.0f, 0.0f, 1.0f);
+    if (!preTransformed && hasNormal)
     {
         float3x3 normalMat3 = float3x3(
             u_vs.normalMatrix[0].xyz,
             u_vs.normalMatrix[1].xyz,
             u_vs.normalMatrix[2].xyz);
-        float3 camNormal = normalMat3 * in.normal;
-        if (u_vs.lightFlags.z != 0u)
+        camNormal = normalMat3 * in.normal;
+        if (u_vs.lightFlags.z != 0u ||
+            (u_vs.texCoordIndex.x & 0xffff0000u) != 0u ||
+            (u_vs.texCoordIndex.y & 0xffff0000u) != 0u ||
+            (u_vs.texCoordIndex.z & 0xffff0000u) != 0u ||
+            (u_vs.texCoordIndex.w & 0xffff0000u) != 0u)
         {
-            float nLen = length(camNormal);
-            if (nLen > 0.0)
-            {
-                camNormal /= nLen;
-            }
+            camNormal = safeNormalize(camNormal);
         }
+    }
 
-        float4 lightAmbient = float4(0.0);
-        float4 lightDiffuse = float4(0.0);
+    float4 outColor = diffuseColor;
+    float4 outSpecular = specularColor;
+    if (!preTransformed && u_vs.lightFlags.x != 0u)
+    {
+        float4 lightAmbient = float4(0.0f);
+        float4 lightDiffuse = float4(0.0f);
+        float4 lightSpecular = float4(0.0f);
+        float3 eyeVec = (u_vs.miscFlags.x != 0u) ? safeNormalize(-cameraPos.xyz) : float3(0.0f, 0.0f, -1.0f);
+
         for (int i = 0; i < 8; ++i)
         {
             if (u_vs.lights[i].meta.y == 0u)
@@ -289,254 +423,491 @@ vertex VertexOut ffp_vs(
                 continue;
             }
             uint lType = u_vs.lights[i].meta.x;
-            float3 lightPos = (u_vs.view * float4(u_vs.lights[i].position.xyz, 1.0)).xyz;
-            float3 lightDir = (u_vs.view * float4(u_vs.lights[i].direction.xyz, 0.0)).xyz;
-            float dirLen = length(lightDir);
-            if (dirLen > 0.0)
-            {
-                lightDir /= dirLen;
-            }
+            float3 lightPos = (u_vs.view * float4(u_vs.lights[i].position.xyz, 1.0f)).xyz;
+            float3 lightDir = safeNormalize((u_vs.view * float4(u_vs.lights[i].direction.xyz, 0.0f)).xyz);
 
-            float3 hitDir = lightPos - cameraPos.xyz;
-            float distance = length(hitDir);
-            if (lType == 3u) // D3DLIGHT_DIRECTIONAL
-            {
-                hitDir = -lightDir;
-            }
-            else if (distance > 0.0)
-            {
-                hitDir /= distance;
-            }
+            float3 hitVec = lightPos - cameraPos.xyz;
+            float distance = length(hitVec);
+            float3 hitDir = (lType == 3u) ? (-lightDir) : ((distance > 1.0e-6f) ? (hitVec / distance) : float3(0.0f));
 
-            float attenuation = 1.0;
+            float attenuation = 1.0f;
             if (lType != 3u)
             {
-                float denom = u_vs.lights[i].attenuation.x
-                    + distance * u_vs.lights[i].attenuation.y
-                    + distance * distance * u_vs.lights[i].attenuation.z;
-                attenuation = (denom > 0.0) ? (1.0 / denom) : 1.0e30;
                 if (distance > u_vs.lights[i].attenuation.w)
                 {
-                    attenuation = 0.0;
+                    attenuation = 0.0f;
+                }
+                else
+                {
+                    float denom = u_vs.lights[i].attenuation.x
+                        + distance * u_vs.lights[i].attenuation.y
+                        + distance * distance * u_vs.lights[i].attenuation.z;
+                    attenuation = (denom > 1.0e-6f) ? (1.0f / denom) : 1.0f;
                 }
             }
-            if (lType == 2u) // D3DLIGHT_SPOT
+            if (lType == 2u && attenuation > 0.0f) // D3DLIGHT_SPOT
             {
                 float rho = -dot(hitDir, lightDir);
                 float theta = u_vs.lights[i].spotAngles.x;
                 float phi = u_vs.lights[i].spotAngles.y;
-                float spot = 0.0;
+                float spot = 0.0f;
                 if (rho > theta)
                 {
-                    spot = 1.0;
+                    spot = 1.0f;
                 }
-                else if (rho > phi && theta != phi)
+                else if (rho > phi && theta > phi)
                 {
-                    spot = pow((rho - phi) / (theta - phi), u_vs.lights[i].spotAngles.z);
+                    float t = clamp((rho - phi) / (theta - phi), 0.0f, 1.0f);
+                    spot = (u_vs.lights[i].spotAngles.z > 0.0f) ? pow(t, u_vs.lights[i].spotAngles.z) : 1.0f;
                 }
-                attenuation *= clamp(spot, 0.0, 1.0);
+                attenuation *= clamp(spot, 0.0f, 1.0f);
             }
 
-            float nDotL = clamp(dot(camNormal, hitDir), 0.0, 1.0) * attenuation;
             lightAmbient += u_vs.lights[i].ambient * attenuation;
-            lightDiffuse += u_vs.lights[i].diffuse * nDotL;
+            if (hasNormal)
+            {
+                float nDotL = max(dot(camNormal, hitDir), 0.0f);
+                lightDiffuse += u_vs.lights[i].diffuse * (nDotL * attenuation);
+                if (u_vs.lightFlags.w != 0u && nDotL > 0.0f && u_vs.fogParams.w > 0.0f)
+                {
+                    float3 halfVec = safeNormalize(hitDir + eyeVec);
+                    float nDotH = max(dot(camNormal, halfVec), 0.0f);
+                    float specFactor = (nDotH > 0.0f) ? pow(nDotH, u_vs.fogParams.w) : 0.0f;
+                    lightSpecular += u_vs.lights[i].specular * (specFactor * attenuation);
+                }
+            }
         }
 
         float4 matDiff = pickMaterialSource(u_vs.materialSources.x, u_vs.materialDiffuse, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
         float4 matAmb  = pickMaterialSource(u_vs.materialSources.y, u_vs.materialAmbient, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
         float4 matEmis = pickMaterialSource(u_vs.materialSources.z, u_vs.materialEmissive, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
+        float4 matSpec = pickMaterialSource(u_vs.materialSources.w, u_vs.materialSpecular, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
 
-        outColor = clamp(
-            matEmis + matAmb * (u_vs.globalAmbient + lightAmbient) + matDiff * lightDiffuse,
-            float4(0.0),
-            float4(1.0));
+        outColor = saturate(matEmis + matAmb * (u_vs.globalAmbient + lightAmbient) + matDiff * lightDiffuse);
         outColor.a = matDiff.a;
+        if (u_vs.lightFlags.w != 0u)
+        {
+            outSpecular = saturate(matSpec * lightSpecular);
+        }
     }
 
     VertexOut out;
     out.position = clipPos;
     out.color    = outColor;
-    out.uv0      = computeStageUV(in, u_vs, 0u, preTransformed, cameraPos, u_vs.texCoordIndex.x, u_vs.texTransformFlags.x);
-    out.uv1      = computeStageUV(in, u_vs, 1u, preTransformed, cameraPos, u_vs.texCoordIndex.y, u_vs.texTransformFlags.y);
-    out.uv2      = computeStageUV(in, u_vs, 2u, preTransformed, cameraPos, u_vs.texCoordIndex.z, u_vs.texTransformFlags.z);
-    out.uv3      = computeStageUV(in, u_vs, 3u, preTransformed, cameraPos, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w);
+    out.specular = outSpecular;
+    out.uv0      = computeStageUV(in, u_vs, 0u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.x, u_vs.texTransformFlags.x);
+    out.uv1      = computeStageUV(in, u_vs, 1u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.y, u_vs.texTransformFlags.y);
+    out.uv2      = computeStageUV(in, u_vs, 2u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.z, u_vs.texTransformFlags.z);
+    out.uv3      = computeStageUV(in, u_vs, 3u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w);
     out.fog      = fogFactor;
+    for (int p = 0; p < 6; ++p)
+    {
+        if (!preTransformed && (u_vs.miscFlags.y & (1u << p)) != 0u)
+        {
+            out.clipDist[p] = dot(worldPos, u_vs.clipPlanes[p]);
+        }
+        else
+        {
+            out.clipDist[p] = 1.0f;
+        }
+    }
+    out.pointSize = 1.0f;
     return out;
 }
+)MSL";
 
-static float4 texture_argument(uint selector, float4 texture_color, float4 diffuse, float4 current, float4 texture_factor)
+const char *kMetalCombinerBody = R"MSL(
+static float4 texture_argument(uint selector, float4 texture_color, float4 diffuse, float4 specular, float4 current, float4 tempReg, float4 texture_factor)
 {
     float4 value;
     uint base = selector & 15u;
     if (base == 1u)      value = current;
     else if (base == 2u) value = texture_color;
     else if (base == 3u) value = texture_factor;
+    else if (base == 4u) value = specular;
+    else if (base == 5u) value = tempReg;
     else                 value = diffuse;
 
     if ((selector & 32u) != 0u) value = float4(value.a);
-    if ((selector & 16u) != 0u) value = float4(1.0) - value;
+    if ((selector & 16u) != 0u) value = float4(1.0f) - value;
     return value;
 }
 
-static float3 combine_color(uint op, float4 first, float4 second, float4 texture_color, float4 diffuse, float4 current, float4 texture_factor)
+static float3 combine_color(uint op, float4 first, float4 second, float4 arg0, float4 texture_color, float4 diffuse, float4 current, float4 texture_factor)
 {
     if (op == 2u)  return first.rgb;
     if (op == 3u)  return second.rgb;
-    if (op == 5u)  return 2.0 * first.rgb * second.rgb;
-    if (op == 6u)  return 4.0 * first.rgb * second.rgb;
+    if (op == 5u)  return 2.0f * first.rgb * second.rgb;
+    if (op == 6u)  return 4.0f * first.rgb * second.rgb;
     if (op == 7u)  return first.rgb + second.rgb;
-    if (op == 8u)  return first.rgb + second.rgb - float3(0.5);
-    if (op == 9u)  return 2.0 * (first.rgb + second.rgb - float3(0.5));
+    if (op == 8u)  return first.rgb + second.rgb - float3(0.5f);
+    if (op == 9u)  return 2.0f * (first.rgb + second.rgb - float3(0.5f));
     if (op == 10u) return first.rgb - second.rgb;
     if (op == 11u) return first.rgb + second.rgb - first.rgb * second.rgb;
     if (op == 12u) return mix(second.rgb, first.rgb, diffuse.a);
     if (op == 13u) return mix(second.rgb, first.rgb, texture_color.a);
     if (op == 14u) return mix(second.rgb, first.rgb, texture_factor.a);
-    if (op == 15u) return first.rgb + second.rgb * (1.0 - first.a);
+    if (op == 15u) return first.rgb + second.rgb * (1.0f - first.a);
     if (op == 16u) return mix(second.rgb, first.rgb, current.a);
     if (op == 18u) return first.rgb + second.rgb * first.a;
     if (op == 19u) return first.rgb * second.a + second.rgb;
-    if (op == 20u) return (1.0 - first.a) * second.rgb + first.rgb;
-    if (op == 21u) return (1.0 - second.a) * first.rgb + second.rgb;
-    if (op == 24u) { float d = 4.0 * dot(first.rgb - float3(0.5), second.rgb - float3(0.5)); return float3(d); }
-    if (op == 25u) return first.rgb * second.rgb + current.rgb;
-    if (op == 26u) return mix(second.rgb, first.rgb, current.rgb);
+    if (op == 20u) return (1.0f - first.a) * second.rgb + first.rgb;
+    if (op == 21u) return (1.0f - second.a) * first.rgb + second.rgb;
+    if (op == 24u) { float d = 4.0f * dot(first.rgb - float3(0.5f), second.rgb - float3(0.5f)); return float3(d); }
+    if (op == 25u) return arg0.rgb + first.rgb * second.rgb;
+    if (op == 26u) return mix(second.rgb, first.rgb, arg0.rgb);
     return first.rgb * second.rgb;
 }
 
-static float combine_alpha(uint op, float4 first, float4 second, float4 texture_color, float4 diffuse, float4 current, float4 texture_factor)
+static float combine_alpha(uint op, float4 first, float4 second, float4 arg0, float4 texture_color, float4 diffuse, float4 current, float4 texture_factor)
 {
     if (op == 1u)  return current.a;
     if (op == 2u)  return first.a;
     if (op == 3u)  return second.a;
-    if (op == 5u)  return 2.0 * first.a * second.a;
-    if (op == 6u)  return 4.0 * first.a * second.a;
+    if (op == 5u)  return 2.0f * first.a * second.a;
+    if (op == 6u)  return 4.0f * first.a * second.a;
     if (op == 7u)  return first.a + second.a;
-    if (op == 8u)  return first.a + second.a - 0.5;
-    if (op == 9u)  return 2.0 * (first.a + second.a - 0.5);
+    if (op == 8u)  return first.a + second.a - 0.5f;
+    if (op == 9u)  return 2.0f * (first.a + second.a - 0.5f);
     if (op == 10u) return first.a - second.a;
     if (op == 11u) return first.a + second.a - first.a * second.a;
     if (op == 12u) return mix(second.a, first.a, diffuse.a);
     if (op == 13u) return mix(second.a, first.a, texture_color.a);
     if (op == 14u) return mix(second.a, first.a, texture_factor.a);
+    if (op == 15u) return first.a + second.a * (1.0f - first.a);
     if (op == 16u) return mix(second.a, first.a, current.a);
+    if (op == 18u) return first.a + second.a * first.a;
+    if (op == 19u) return first.a * second.a + second.a;
+    if (op == 20u) return (1.0f - first.a) * second.a + first.a;
+    if (op == 21u) return (1.0f - second.a) * first.a + second.a;
+    if (op == 24u) return 4.0f * dot(first.rgb - float3(0.5f), second.rgb - float3(0.5f));
+    if (op == 25u) return arg0.a + first.a * second.a;
+    if (op == 26u) return mix(second.a, first.a, arg0.a);
     return first.a * second.a;
 }
 
-static float4 apply_stage(float4 current, float4 diffuse, float4 texture_color, float4 texture_factor,
-    uint color_op, uint color_arg1, uint color_arg2, uint alpha_op, uint alpha_arg1, uint alpha_arg2)
+static float4 apply_stage(float4 current, float4 tempReg, float4 diffuse, float4 specular, float4 texture_color, float4 texture_factor,
+    uint color_op, uint color_arg1, uint color_arg2, uint color_arg0, uint alpha_op, uint alpha_arg1, uint alpha_arg2, uint alpha_arg0)
 {
     if (color_op == 1u)
     {
         return current;
     }
-    float4 first = texture_argument(color_arg1, texture_color, diffuse, current, texture_factor);
-    float4 second = texture_argument(color_arg2, texture_color, diffuse, current, texture_factor);
-    float4 alpha_first = texture_argument(alpha_arg1, texture_color, diffuse, current, texture_factor);
-    float4 alpha_second = texture_argument(alpha_arg2, texture_color, diffuse, current, texture_factor);
+    float4 first        = texture_argument(color_arg1, texture_color, diffuse, specular, current, tempReg, texture_factor);
+    float4 second       = texture_argument(color_arg2, texture_color, diffuse, specular, current, tempReg, texture_factor);
+    float4 zeroColor    = texture_argument(color_arg0, texture_color, diffuse, specular, current, tempReg, texture_factor);
+    float4 alpha_first  = texture_argument(alpha_arg1, texture_color, diffuse, specular, current, tempReg, texture_factor);
+    float4 alpha_second = texture_argument(alpha_arg2, texture_color, diffuse, specular, current, tempReg, texture_factor);
+    float4 alpha_zero   = texture_argument(alpha_arg0, texture_color, diffuse, specular, current, tempReg, texture_factor);
     return float4(
-        clamp(combine_color(color_op, first, second, texture_color, diffuse, current, texture_factor), float3(0.0), float3(1.0)),
-        clamp(combine_alpha(alpha_op, alpha_first, alpha_second, texture_color, diffuse, current, texture_factor), 0.0, 1.0)
+        saturate(combine_color(color_op, first, second, zeroColor, texture_color, diffuse, current, texture_factor)),
+        saturate(combine_alpha(alpha_op, alpha_first, alpha_second, alpha_zero, texture_color, diffuse, current, texture_factor))
     );
 }
 
-static bool alpha_compare(float value, float alpha_ref, uint alpha_func)
-{
-    if (alpha_func == 1u) return false;
-    if (alpha_func == 2u) return value < alpha_ref;
-    if (alpha_func == 3u) return value == alpha_ref;
-    if (alpha_func == 4u) return value <= alpha_ref;
-    if (alpha_func == 5u) return value > alpha_ref;
-    if (alpha_func == 6u) return value != alpha_ref;
-    if (alpha_func == 7u) return value >= alpha_ref;
-    return true;
-}
-
 fragment float4 combiner_fs(
-    VertexOut in [[stage_in]],
+    FragIn in [[stage_in]],
     constant CombinerUniforms &u_ps [[buffer(0)]],
     texture2d<float> tex0 [[texture(0)]],
     texture2d<float> tex1 [[texture(1)]],
     texture2d<float> tex2 [[texture(2)]],
     texture2d<float> tex3 [[texture(3)]],
+    texture2d<float> gammaLut [[texture(4)]],
     sampler samp0 [[sampler(0)]],
     sampler samp1 [[sampler(1)]],
     sampler samp2 [[sampler(2)]],
     sampler samp3 [[sampler(3)]])
 {
-    float4 t0 = tex0.sample(samp0, in.uv0);
-    float4 t1 = tex1.sample(samp1, in.uv1);
-    float4 t2 = tex2.sample(samp2, in.uv2);
-    float4 t3 = tex3.sample(samp3, in.uv3);
-
-    float4 color;
-    uint psMode = u_ps.shader_params.x;
+    uint psMode     = u_ps.shader_params.x;
     uint psTexCount = u_ps.shader_params.y;
+    float2 uv0 = resolve_stage_uv(in.uv0, u_ps.ps_tex_flags.x);
+    float2 uv1 = resolve_stage_uv(in.uv1, u_ps.ps_tex_flags.y);
+    float2 uv2 = resolve_stage_uv(in.uv2, u_ps.ps_tex_flags.z);
+    float2 uv3 = resolve_stage_uv(in.uv3, u_ps.ps_tex_flags.w);
+
+    float4 color = in.color;
+    float4 tempReg = float4(0.0f);
     if (psMode == 1u)
     {
+        float4 t0 = sample_stage_tex(tex0, samp0, uv0, u_ps.mip_lod_bias.x, u_ps.border_enable_mask.x, u_ps.border_color[0]);
+        float4 t1 = sample_stage_tex(tex1, samp1, uv1, u_ps.mip_lod_bias.y, u_ps.border_enable_mask.y, u_ps.border_color[1]);
         color = ((t1 - t0) * in.color.a + t0) * in.color;
-        if (psTexCount > 2u) color *= t2;
-        if (psTexCount > 3u) color *= t3;
+        if (psTexCount > 2u) color *= sample_stage_tex(tex2, samp2, uv2, u_ps.mip_lod_bias.z, u_ps.border_enable_mask.z, u_ps.border_color[2]);
+        if (psTexCount > 3u) color *= sample_stage_tex(tex3, samp3, uv3, u_ps.mip_lod_bias.w, u_ps.border_enable_mask.w, u_ps.border_color[3]);
     }
     else if (psMode == 2u)
     {
+        float4 t0 = sample_stage_tex(tex0, samp0, uv0, u_ps.mip_lod_bias.x, u_ps.border_enable_mask.x, u_ps.border_color[0]);
+        float4 t1 = sample_stage_tex(tex1, samp1, uv1, u_ps.mip_lod_bias.y, u_ps.border_enable_mask.y, u_ps.border_color[1]);
         color = t0 * t1 * in.color;
-        if (psTexCount > 2u) color *= t2;
-        if (psTexCount > 3u) color *= t3;
+        if (psTexCount > 2u) color *= sample_stage_tex(tex2, samp2, uv2, u_ps.mip_lod_bias.z, u_ps.border_enable_mask.z, u_ps.border_color[2]);
+        if (psTexCount > 3u) color *= sample_stage_tex(tex3, samp3, uv3, u_ps.mip_lod_bias.w, u_ps.border_enable_mask.w, u_ps.border_color[3]);
     }
     else if (psMode == 3u)
     {
+        float4 t1 = sample_stage_tex(tex1, samp1, uv1, u_ps.mip_lod_bias.y, u_ps.border_enable_mask.y, u_ps.border_color[1]);
         color = t1 * in.color;
-        if (psTexCount > 2u) color *= t2;
-        if (psTexCount > 3u) color *= t3;
+        if (psTexCount > 2u) color *= sample_stage_tex(tex2, samp2, uv2, u_ps.mip_lod_bias.z, u_ps.border_enable_mask.z, u_ps.border_color[2]);
+        if (psTexCount > 3u) color *= sample_stage_tex(tex3, samp3, uv3, u_ps.mip_lod_bias.w, u_ps.border_enable_mask.w, u_ps.border_color[3]);
     }
     else if (psMode == 4u)
     {
-        color = t0 * t1;
-        color *= t2;
-        color *= in.color;
+        float4 t0 = sample_stage_tex(tex0, samp0, uv0, u_ps.mip_lod_bias.x, u_ps.border_enable_mask.x, u_ps.border_color[0]);
+        float4 t1 = sample_stage_tex(tex1, samp1, uv1, u_ps.mip_lod_bias.y, u_ps.border_enable_mask.y, u_ps.border_color[1]);
+        float4 t2 = sample_stage_tex(tex2, samp2, uv2, u_ps.mip_lod_bias.z, u_ps.border_enable_mask.z, u_ps.border_color[2]);
+        color = t0 * t1 * t2 * in.color;
     }
     else
     {
-        color = apply_stage(in.color, in.color, t0, u_ps.texture_factor,
-            u_ps.stages[0].x, u_ps.stages[0].y, u_ps.stages[0].z,
-            u_ps.stages[0].w, u_ps.stages[1].x, u_ps.stages[1].y);
-        if (u_ps.stages[1].z != 1u)
+        float2 bumpDelta = float2(0.0f);
+        float bumpLumScale = 1.0f;
+        bool hasBumpPerturb = false;
+        if (u_ps.stages[0].x != 1u)
         {
-            color = apply_stage(color, in.color, t1, u_ps.texture_factor,
-                u_ps.stages[1].z, u_ps.stages[1].w, u_ps.stages[2].x,
-                u_ps.stages[2].y, u_ps.stages[2].z, u_ps.stages[2].w);
-            if (u_ps.stages[3].x != 1u)
+            float4 t0 = sample_stage_tex(tex0, samp0, uv0, u_ps.mip_lod_bias.x, u_ps.border_enable_mask.x, u_ps.border_color[0]);
+            if (u_ps.stages[0].x == 22u || u_ps.stages[0].x == 23u)
             {
-                color = apply_stage(color, in.color, t2, u_ps.texture_factor,
-                    u_ps.stages[3].x, u_ps.stages[3].y, u_ps.stages[3].z,
-                    u_ps.stages[3].w, u_ps.stages[4].x, u_ps.stages[4].y);
-                if (u_ps.stages[4].z != 1u)
+                float2 duv = t0.xy * 2.0f - 1.0f;
+                bumpDelta = float2(duv.x * u_ps.bump_mat[0].x + duv.y * u_ps.bump_mat[0].z,
+                                   duv.x * u_ps.bump_mat[0].y + duv.y * u_ps.bump_mat[0].w);
+                bumpLumScale = (u_ps.stages[0].x == 23u) ? saturate(t0.z * u_ps.bump_lum[0].x + u_ps.bump_lum[0].y) : 1.0f;
+                hasBumpPerturb = true;
+            }
+            else
+            {
+                color = apply_stage(color, tempReg, in.color, in.specular, t0, u_ps.texture_factor,
+                    u_ps.stages[0].x, u_ps.stages[0].y, u_ps.stages[0].z, u_ps.color_arg0.x,
+                    u_ps.stages[0].w, u_ps.stages[1].x, u_ps.stages[1].y, u_ps.alpha_arg0.x);
+            }
+            if (u_ps.stages[1].z != 1u)
+            {
+                float2 effUv1 = hasBumpPerturb ? (uv1 + bumpDelta) : uv1;
+                float4 t1 = sample_stage_tex(tex1, samp1, effUv1, u_ps.mip_lod_bias.y, u_ps.border_enable_mask.y, u_ps.border_color[1]);
+                if (hasBumpPerturb)
                 {
-                    color = apply_stage(color, in.color, t3, u_ps.texture_factor,
-                        u_ps.stages[4].z, u_ps.stages[4].w, u_ps.stages[5].x,
-                        u_ps.stages[5].y, u_ps.stages[5].z, u_ps.stages[5].w);
+                    t1.rgb *= bumpLumScale;
+                    hasBumpPerturb = false;
+                }
+                if (u_ps.stages[1].z == 22u || u_ps.stages[1].z == 23u)
+                {
+                    float2 duv = t1.xy * 2.0f - 1.0f;
+                    bumpDelta = float2(duv.x * u_ps.bump_mat[1].x + duv.y * u_ps.bump_mat[1].z,
+                                       duv.x * u_ps.bump_mat[1].y + duv.y * u_ps.bump_mat[1].w);
+                    bumpLumScale = (u_ps.stages[1].z == 23u) ? saturate(t1.z * u_ps.bump_lum[1].x + u_ps.bump_lum[1].y) : 1.0f;
+                    hasBumpPerturb = true;
+                }
+                else
+                {
+                    color = apply_stage(color, tempReg, in.color, in.specular, t1, u_ps.texture_factor,
+                        u_ps.stages[1].z, u_ps.stages[1].w, u_ps.stages[2].x, u_ps.color_arg0.y,
+                        u_ps.stages[2].y, u_ps.stages[2].z, u_ps.stages[2].w, u_ps.alpha_arg0.y);
+                }
+                if (u_ps.stages[3].x != 1u)
+                {
+                    float2 effUv2 = hasBumpPerturb ? (uv2 + bumpDelta) : uv2;
+                    float4 t2 = sample_stage_tex(tex2, samp2, effUv2, u_ps.mip_lod_bias.z, u_ps.border_enable_mask.z, u_ps.border_color[2]);
+                    if (hasBumpPerturb)
+                    {
+                        t2.rgb *= bumpLumScale;
+                        hasBumpPerturb = false;
+                    }
+                    if (u_ps.stages[3].x == 22u || u_ps.stages[3].x == 23u)
+                    {
+                        float2 duv = t2.xy * 2.0f - 1.0f;
+                        bumpDelta = float2(duv.x * u_ps.bump_mat[2].x + duv.y * u_ps.bump_mat[2].z,
+                                           duv.x * u_ps.bump_mat[2].y + duv.y * u_ps.bump_mat[2].w);
+                        bumpLumScale = (u_ps.stages[3].x == 23u) ? saturate(t2.z * u_ps.bump_lum[2].x + u_ps.bump_lum[2].y) : 1.0f;
+                        hasBumpPerturb = true;
+                    }
+                    else
+                    {
+                        color = apply_stage(color, tempReg, in.color, in.specular, t2, u_ps.texture_factor,
+                            u_ps.stages[3].x, u_ps.stages[3].y, u_ps.stages[3].z, u_ps.color_arg0.z,
+                            u_ps.stages[3].w, u_ps.stages[4].x, u_ps.stages[4].y, u_ps.alpha_arg0.z);
+                    }
+                    if (u_ps.stages[4].z != 1u)
+                    {
+                        float2 effUv3 = hasBumpPerturb ? (uv3 + bumpDelta) : uv3;
+                        float4 t3 = sample_stage_tex(tex3, samp3, effUv3, u_ps.mip_lod_bias.w, u_ps.border_enable_mask.w, u_ps.border_color[3]);
+                        if (hasBumpPerturb)
+                        {
+                            t3.rgb *= bumpLumScale;
+                        }
+                        color = apply_stage(color, tempReg, in.color, in.specular, t3, u_ps.texture_factor,
+                            u_ps.stages[4].z, u_ps.stages[4].w, u_ps.stages[5].x, u_ps.color_arg0.w,
+                            u_ps.stages[5].y, u_ps.stages[5].z, u_ps.stages[5].w, u_ps.alpha_arg0.w);
+                    }
                 }
             }
         }
     }
 
-    if (u_ps.alpha_params.z != 0u)
+    if (psMode == 0u && u_ps.shader_params.z != 0u)
     {
-        float alpha_ref = as_type<float>(u_ps.alpha_params.x);
-        if (!alpha_compare(color.a, alpha_ref, u_ps.alpha_params.y))
-        {
-            discard_fragment();
-        }
+        color.rgb = saturate(color.rgb + in.specular.rgb);
     }
 
-    return float4(mix(u_ps.fog_color.rgb, color.rgb, in.fog), color.a);
+    return finalize_pixel_output(color, in.fog, u_ps, gammaLut, samp0);
 }
 )MSL";
 
+const std::string &getCombinedMetalSource()
+{
+	static const std::string src = std::string(kMetalFragmentPrelude) + kMetalMainBody + kMetalCombinerBody;
+	return src;
+}
+
+uint32_t getRegType(uint32_t token)
+{
+	return ((token >> 28) & 0x7u) | (((token >> 11) & 0x3u) << 3);
+}
+
+uint32_t getRegIndex(uint32_t token)
+{
+	return token & 0x7FFu;
+}
+
+std::string formatWriteMask(uint32_t maskBits)
+{
+	if (maskBits == 0u || maskBits == 0xFu)
+	{
+		return "xyzw";
+	}
+	std::string mask;
+	if (maskBits & 1u) mask += 'x';
+	if (maskBits & 2u) mask += 'y';
+	if (maskBits & 4u) mask += 'z';
+	if (maskBits & 8u) mask += 'w';
+	return mask.empty() ? "xyzw" : mask;
+}
+
+std::string formatSwizzle(uint32_t token)
+{
+	const uint32_t swz = (token >> 16) & 0xFFu;
+	if (swz == 0xE4u)
+	{
+		return "";
+	}
+	static constexpr char kComps[4] = { 'x', 'y', 'z', 'w' };
+	std::string result = ".";
+	result += kComps[swz & 3u];
+	result += kComps[(swz >> 2) & 3u];
+	result += kComps[(swz >> 4) & 3u];
+	result += kComps[(swz >> 6) & 3u];
+	return result;
+}
+
+std::string formatSourceRegister(uint32_t token, bool isPs14)
+{
+	const uint32_t type = getRegType(token);
+	const uint32_t idx = getRegIndex(token);
+	std::string base;
+	switch (type)
+	{
+		case 0u: // D3DSPR_TEMP (r0..r5)
+			base = (idx < 6u) ? ("r" + std::to_string(idx)) : "float4(0.0f)";
+			break;
+		case 1u: // D3DSPR_INPUT (v0, v1)
+			base = (idx == 0u) ? "in.color" : ((idx == 1u) ? "in.specular" : "float4(0.0f)");
+			break;
+		case 2u: // D3DSPR_CONST (c0..c7)
+			base = (idx < 8u) ? ("ps_c[" + std::to_string(idx) + "]") : "float4(0.0f)";
+			break;
+		case 3u: // D3DSPR_TEXTURE
+			if (isPs14)
+			{
+				base = (idx < 4u) ? ("float4(resolve_stage_uv(in.uv" + std::to_string(idx) + ", u_ps.ps_tex_flags[" + std::to_string(idx) + "]), 0.0f, 1.0f)") : "float4(0.0f,0.0f,0.0f,1.0f)";
+			}
+			else
+			{
+				base = (idx < 4u) ? ("t" + std::to_string(idx)) : "float4(0.0f)";
+			}
+			break;
+		default:
+			base = "float4(0.0f)";
+			break;
+	}
+
+	std::string expr = base + formatSwizzle(token);
+	const uint32_t srcMod = (token >> 24) & 0xFu;
+	switch (srcMod)
+	{
+		case 0u:  return expr;
+		case 1u:  return "(-" + expr + ")";
+		case 2u:  return "(" + expr + " - 0.5f)";
+		case 3u:  return "(0.5f - " + expr + ")";
+		case 4u:  return "(2.0f * (" + expr + " - 0.5f))";
+		case 5u:  return "(-2.0f * (" + expr + " - 0.5f))";
+		case 6u:  return "(1.0f - " + expr + ")";
+		case 7u:  return "(2.0f * " + expr + ")";
+		case 8u:  return "(-2.0f * " + expr + ")";
+		case 9u:  return "float4(" + expr + ".xy / max(abs(" + expr + ".z), 1.0e-6f), " + expr + ".z, " + expr + ".w)";
+		case 10u: return "float4(" + expr + ".xy / max(abs(" + expr + ".w), 1.0e-6f), " + expr + ".z, " + expr + ".w)";
+		case 11u: return "abs(" + expr + ")";
+		case 12u: return "(-abs(" + expr + "))";
+		default:  return expr;
+	}
+}
+
+std::string formatDestName(uint32_t token)
+{
+	const uint32_t type = getRegType(token);
+	const uint32_t idx = getRegIndex(token);
+	if (type == 0u && idx < 6u)
+	{
+		return "r" + std::to_string(idx);
+	}
+	if (type == 3u && idx < 4u)
+	{
+		return "t" + std::to_string(idx);
+	}
+	return "r0";
+}
+
+std::string applyResultModifiers(uint32_t dstToken, const std::string &expr)
+{
+	const uint32_t shift = (dstToken >> 24) & 0xFu;
+	const uint32_t dstMod = (dstToken >> 20) & 0xFu;
+	std::string out = expr;
+	switch (shift)
+	{
+		case 1u:  out = "((" + out + ") * 2.0f)"; break;
+		case 2u:  out = "((" + out + ") * 4.0f)"; break;
+		case 3u:  out = "((" + out + ") * 8.0f)"; break;
+		case 15u: out = "((" + out + ") * 0.5f)"; break;
+		case 14u: out = "((" + out + ") * 0.25f)"; break;
+		case 13u: out = "((" + out + ") * 0.125f)"; break;
+		default:  break;
+	}
+	if ((dstMod & 1u) != 0u) // D3DSPDM_SATURATE
+	{
+		out = "saturate(" + out + ")";
+	}
+	return out;
+}
+
+std::string floatLiteral(uint32_t rawBits)
+{
+	float f = 0.0f;
+	std::memcpy(&f, &rawBits, sizeof(f));
+	char buf[48] = {};
+	std::snprintf(buf, sizeof(buf), "%.8g", static_cast<double>(f));
+	std::string s(buf);
+	if (s.find('.') == std::string::npos && s.find('e') == std::string::npos && s.find('E') == std::string::npos)
+	{
+		s += ".0";
+	}
+	s += "f";
+	return s;
+}
+
 } // namespace
 
-MetalVertexUniformBlock packMetalVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
+MetalVertexUniformBlock packMetalVertexUniformBlock(
+	const RHI::GfxVertexUniforms &src,
+	uint32_t fvfFlags,
+	float fbWidth,
+	float fbHeight)
 {
 	MetalVertexUniformBlock dst;
 	std::memcpy(dst.world, src.world, sizeof(dst.world));
@@ -574,7 +945,19 @@ MetalVertexUniformBlock packMetalVertexUniformBlock(const RHI::GfxVertexUniforms
 	dst.fogParams[0] = src.fogStart;
 	dst.fogParams[1] = src.fogEnd;
 	dst.fogParams[2] = src.fogDensity;
-	dst.fogParams[3] = 1.0f;
+	dst.fogParams[3] = src.materialPower;
+
+	dst.miscFlags[0] = src.localViewer;
+	dst.miscFlags[1] = src.clipPlaneMask;
+	dst.miscFlags[2] = 0u;
+	dst.miscFlags[3] = 0u;
+
+	dst.physicalViewport[0] = fbWidth;
+	dst.physicalViewport[1] = fbHeight;
+	dst.physicalViewport[2] = 0.0f;
+	dst.physicalViewport[3] = 0.0f;
+
+	std::memcpy(dst.clipPlanes, src.clipPlanes, sizeof(dst.clipPlanes));
 
 	for (size_t i = 0; i < 8; ++i)
 	{
@@ -600,9 +983,703 @@ MetalVertexUniformBlock packMetalVertexUniformBlock(const RHI::GfxVertexUniforms
 	return dst;
 }
 
+MetalCombinerUniformBlock packMetalCombinerUniformBlock(const RHI::GfxDrawBindings &bindings, bool gammaEnable)
+{
+	MetalCombinerUniformBlock dst;
+	dst.base = bindings.uniforms;
+	for (size_t i = 0; i < 4; ++i)
+	{
+		dst.colorArg0[i] = bindings.colorArg0[i];
+		dst.alphaArg0[i] = bindings.alphaArg0[i];
+		dst.texTransformFlags[i] = bindings.texTransformFlags[i];
+		for (size_t c = 0; c < 4; ++c)
+		{
+			dst.bumpEnvMat[i][c] = bindings.bumpEnvMat[i][c];
+		}
+		dst.bumpEnvLum[i][0] = bindings.bumpEnvLum[i][0];
+		dst.bumpEnvLum[i][1] = bindings.bumpEnvLum[i][1];
+
+		const RHI::GfxSamplerState &s = bindings.samplers[i];
+		dst.mipLodBias[i] = s.mipLodBias;
+		const uint32_t bc = s.borderColor;
+		dst.borderColor[i][0] = static_cast<float>((bc >> 16) & 0xffu) / 255.0f;
+		dst.borderColor[i][1] = static_cast<float>((bc >> 8) & 0xffu) / 255.0f;
+		dst.borderColor[i][2] = static_cast<float>(bc & 0xffu) / 255.0f;
+		dst.borderColor[i][3] = static_cast<float>((bc >> 24) & 0xffu) / 255.0f;
+		uint32_t mask = 0u;
+		if (s.addressU == RHI::GfxAddressMode::Border) mask |= 1u;
+		if (s.addressV == RHI::GfxAddressMode::Border) mask |= 2u;
+		dst.borderEnableMask[i] = mask;
+	}
+	dst.gammaFlags[0] = gammaEnable ? 1u : 0u;
+	return dst;
+}
+
+bool translateD3D8PixelShaderToMsl(
+	const uint32_t *bytecode,
+	uint32_t dwordCount,
+	std::string &outMsl,
+	std::string *outError)
+{
+	if (!bytecode || dwordCount < 2u || bytecode[0] < 0xFFFF0100u || bytecode[0] > 0xFFFF0104u)
+	{
+		if (outError) *outError = "invalid ps_1_x header";
+		return false;
+	}
+	const bool isPs14 = bytecode[0] >= 0xFFFF0104u;
+
+	struct PendingWrite
+	{
+		std::string tempName;
+		std::string dstName;
+		std::string mask;
+	};
+	struct Instruction
+	{
+		uint32_t op = 0u;
+		bool coissue = false;
+		uint32_t dst = 0u;
+		std::vector<uint32_t> srcs;
+		uint32_t defIdx = 0u;
+		uint32_t defVals[4] = {};
+	};
+
+	std::vector<Instruction> parsed;
+	constexpr uint32_t kParamBit = 0x80000000u;
+	constexpr uint32_t kOpComment = 0xFFFEu;
+	constexpr uint32_t kOpEnd = 0xFFFFu;
+	constexpr uint32_t kOpPhase = 0xFFFDu;
+	constexpr uint32_t kOpDef = 81u;
+
+	bool foundEnd = false;
+	uint32_t pos = 1u;
+	while (pos < dwordCount)
+	{
+		const uint32_t token = bytecode[pos++];
+		if (token == kOpEnd)
+		{
+			foundEnd = true;
+			break;
+		}
+		if ((token & kParamBit) != 0u)
+		{
+			if (outError) *outError = "unexpected parameter token";
+			return false;
+		}
+		const uint32_t op = token & 0xFFFFu;
+		if (op == kOpComment)
+		{
+			const uint32_t skip = (token >> 16) & 0x7FFFu;
+			if (pos + skip > dwordCount)
+			{
+				if (outError) *outError = "truncated comment";
+				return false;
+			}
+			pos += skip;
+			continue;
+		}
+		if (op == kOpPhase || op == 0u /* NOP */)
+		{
+			continue;
+		}
+		if (op == kOpDef)
+		{
+			if (pos + 5u > dwordCount)
+			{
+				if (outError) *outError = "truncated def";
+				return false;
+			}
+			Instruction inst;
+			inst.op = kOpDef;
+			inst.defIdx = getRegIndex(bytecode[pos++]);
+			for (int k = 0; k < 4; ++k)
+			{
+				inst.defVals[k] = bytecode[pos++];
+			}
+			parsed.push_back(inst);
+			continue;
+		}
+
+		std::vector<uint32_t> params;
+		while (pos < dwordCount && (bytecode[pos] & kParamBit) != 0u)
+		{
+			params.push_back(bytecode[pos++]);
+		}
+		if (params.empty())
+		{
+			if (outError) *outError = "opcode missing destination operand";
+			return false;
+		}
+		Instruction inst;
+		inst.op = op;
+		inst.coissue = (token & 0x40000000u) != 0u;
+		inst.dst = params[0];
+		for (size_t k = 1; k < params.size(); ++k)
+		{
+			inst.srcs.push_back(params[k]);
+		}
+		parsed.push_back(std::move(inst));
+	}
+
+	if (!foundEnd)
+	{
+		if (outError) *outError = "missing ps end token";
+		return false;
+	}
+
+	std::ostringstream ss;
+	ss << kMetalFragmentPrelude << "\n";
+	ss << "struct PsConstants\n{\n    float4 psConst[8];\n};\n\n";
+	ss << "fragment float4 custom_ps(\n"
+	   << "    FragIn in [[stage_in]],\n"
+	   << "    constant CombinerUniforms &u_ps [[buffer(0)]],\n"
+	   << "    constant PsConstants &u_psConsts [[buffer(1)]],\n"
+	   << "    texture2d<float> tex0 [[texture(0)]],\n"
+	   << "    texture2d<float> tex1 [[texture(1)]],\n"
+	   << "    texture2d<float> tex2 [[texture(2)]],\n"
+	   << "    texture2d<float> tex3 [[texture(3)]],\n"
+	   << "    texture2d<float> gammaLut [[texture(4)]],\n"
+	   << "    sampler samp0 [[sampler(0)]],\n"
+	   << "    sampler samp1 [[sampler(1)]],\n"
+	   << "    sampler samp2 [[sampler(2)]],\n"
+	   << "    sampler samp3 [[sampler(3)]])\n{\n";
+	ss << "    float4 ps_c[8];\n";
+	ss << "    for (int i = 0; i < 8; ++i) ps_c[i] = u_psConsts.psConst[i];\n";
+	ss << "    float4 r0 = float4(0.0f, 0.0f, 0.0f, 1.0f);\n";
+	ss << "    float4 r1 = float4(0.0f);\n";
+	ss << "    float4 r2 = float4(0.0f);\n";
+	ss << "    float4 r3 = float4(0.0f);\n";
+	ss << "    float4 r4 = float4(0.0f);\n";
+	ss << "    float4 r5 = float4(0.0f);\n";
+	ss << "    float4 t0 = float4(resolve_stage_uv(in.uv0, u_ps.ps_tex_flags.x), 0.0f, 1.0f);\n";
+	ss << "    float4 t1 = float4(resolve_stage_uv(in.uv1, u_ps.ps_tex_flags.y), 0.0f, 1.0f);\n";
+	ss << "    float4 t2 = float4(resolve_stage_uv(in.uv2, u_ps.ps_tex_flags.z), 0.0f, 1.0f);\n";
+	ss << "    float4 t3 = float4(resolve_stage_uv(in.uv3, u_ps.ps_tex_flags.w), 0.0f, 1.0f);\n";
+
+	std::vector<PendingWrite> pendingWrites;
+	auto flushPending = [&]() {
+		for (const PendingWrite &pw : pendingWrites)
+		{
+			ss << "    " << pw.dstName << "." << pw.mask << " = " << pw.tempName << "." << pw.mask << ";\n";
+		}
+		pendingWrites.clear();
+	};
+
+	uint32_t tempSeq = 0u;
+	for (size_t idx = 0; idx < parsed.size(); ++idx)
+	{
+		const Instruction &inst = parsed[idx];
+		if (!inst.coissue && !pendingWrites.empty())
+		{
+			flushPending();
+		}
+
+		if (inst.op == kOpDef)
+		{
+			if (inst.defIdx < 8u)
+			{
+				ss << "    ps_c[" << inst.defIdx << "] = float4("
+				   << floatLiteral(inst.defVals[0]) << ", "
+				   << floatLiteral(inst.defVals[1]) << ", "
+				   << floatLiteral(inst.defVals[2]) << ", "
+				   << floatLiteral(inst.defVals[3]) << ");\n";
+			}
+			continue;
+		}
+
+		const uint32_t dstRegIdx = getRegIndex(inst.dst);
+		const std::string dstName = formatDestName(inst.dst);
+		const std::string writeMask = formatWriteMask((inst.dst >> 16) & 0xFu);
+
+		auto sampleStage = [](uint32_t stage, const std::string &coordExpr) -> std::string {
+			const std::string s = std::to_string(stage);
+			static constexpr char kSw[4] = { 'x', 'y', 'z', 'w' };
+			return "sample_stage_tex(tex" + s + ", samp" + s + ", " + coordExpr
+				+ ", u_ps.mip_lod_bias." + kSw[stage] + ", u_ps.border_enable_mask." + kSw[stage]
+				+ ", u_ps.border_color[" + s + "])";
+		};
+
+		if (inst.op == 64u /* TEXCOORD / TEXCRD */)
+		{
+			if (isPs14 && !inst.srcs.empty())
+			{
+				const std::string src = formatSourceRegister(inst.srcs[0], true);
+				ss << "    " << dstName << "." << writeMask << " = (" << src << ")." << writeMask << ";\n";
+			}
+			else if (dstRegIdx < 4u)
+			{
+				ss << "    t" << dstRegIdx << " = float4(resolve_stage_uv(in.uv" << dstRegIdx
+				   << ", u_ps.ps_tex_flags[" << dstRegIdx << "]), 0.0f, 1.0f);\n";
+			}
+			continue;
+		}
+		if (inst.op == 65u /* TEXKILL */)
+		{
+			ss << "    if (any(" << dstName << ".xyz < float3(0.0f))) discard_fragment();\n";
+			continue;
+		}
+		if (inst.op == 66u /* TEX / TEXLD */)
+		{
+			if (isPs14 && !inst.srcs.empty())
+			{
+				if (dstRegIdx < 4u)
+				{
+					const std::string src = formatSourceRegister(inst.srcs[0], true);
+					ss << "    " << dstName << " = " << sampleStage(dstRegIdx, src + ".xy") << ";\n";
+				}
+			}
+			else if (dstRegIdx < 4u)
+			{
+				const std::string uvExpr = "resolve_stage_uv(in.uv" + std::to_string(dstRegIdx)
+					+ ", u_ps.ps_tex_flags[" + std::to_string(dstRegIdx) + "])";
+				ss << "    t" << dstRegIdx << " = " << sampleStage(dstRegIdx, uvExpr) << ";\n";
+			}
+			continue;
+		}
+		if (inst.op == 68u /* TEXBEM */ || inst.op == 69u /* TEXBEML */)
+		{
+			if (dstRegIdx < 4u && !inst.srcs.empty())
+			{
+				const std::string bump = formatSourceRegister(inst.srcs[0], isPs14);
+				const std::string sIdx = std::to_string(dstRegIdx);
+				ss << "    {\n";
+				ss << "        float4 _bump = " << bump << ";\n";
+				ss << "        float2 _duv = _bump.xy * 2.0f - 1.0f;\n";
+				ss << "        float2 _uv = resolve_stage_uv(in.uv" << sIdx << ", u_ps.ps_tex_flags[" << sIdx << "]) + float2(_duv.x * u_ps.bump_mat[" << sIdx << "].x + _duv.y * u_ps.bump_mat[" << sIdx << "].z, _duv.x * u_ps.bump_mat[" << sIdx << "].y + _duv.y * u_ps.bump_mat[" << sIdx << "].w);\n";
+				ss << "        t" << sIdx << " = " << sampleStage(dstRegIdx, "_uv") << ";\n";
+				if (inst.op == 69u)
+				{
+					ss << "        t" << sIdx << ".rgb *= saturate(_bump.z * u_ps.bump_lum[" << sIdx << "].x + u_ps.bump_lum[" << sIdx << "].y);\n";
+				}
+				ss << "    }\n";
+			}
+			continue;
+		}
+
+		std::string rhs;
+		auto arg = [&](size_t sIdx) -> std::string {
+			return sIdx < inst.srcs.size() ? formatSourceRegister(inst.srcs[sIdx], isPs14) : "float4(0.0f)";
+		};
+		switch (inst.op)
+		{
+			case 1u:  rhs = arg(0); break;
+			case 2u:  rhs = "(" + arg(0) + " + " + arg(1) + ")"; break;
+			case 3u:  rhs = "(" + arg(0) + " - " + arg(1) + ")"; break;
+			case 4u:  rhs = "(" + arg(0) + " * " + arg(1) + " + " + arg(2) + ")"; break;
+			case 5u:  rhs = "(" + arg(0) + " * " + arg(1) + ")"; break;
+			case 8u:  rhs = "float4(dot((" + arg(0) + ").xyz, (" + arg(1) + ").xyz))"; break;
+			case 9u:  rhs = "float4(dot(" + arg(0) + ", " + arg(1) + "))"; break;
+			case 18u: rhs = "mix(" + arg(2) + ", " + arg(1) + ", " + arg(0) + ")"; break;
+			case 80u: rhs = "select(" + arg(2) + ", " + arg(1) + ", (float4(" + arg(0) + ") > float4(0.5f)))"; break;
+			case 88u: rhs = "select(" + arg(2) + ", " + arg(1) + ", (float4(" + arg(0) + ") >= float4(0.0f)))"; break;
+			default:
+				if (outError) *outError = "unsupported ps opcode " + std::to_string(inst.op);
+				return false;
+		}
+
+		const std::string modded = applyResultModifiers(inst.dst, rhs);
+		const bool nextCoissue = (idx + 1u < parsed.size()) && parsed[idx + 1u].coissue;
+		if (inst.coissue || nextCoissue)
+		{
+			const std::string tmp = "co_tmp_" + std::to_string(tempSeq++);
+			ss << "    float4 " << tmp << " = " << modded << ";\n";
+			pendingWrites.push_back({ tmp, dstName, writeMask });
+		}
+		else
+		{
+			ss << "    " << dstName << "." << writeMask << " = float4(" << modded << ")." << writeMask << ";\n";
+		}
+	}
+	flushPending();
+
+	ss << "    r0 = saturate(r0);\n";
+	ss << "    return finalize_pixel_output(r0, in.fog, u_ps, gammaLut, samp0);\n";
+	ss << "}\n";
+	outMsl = ss.str();
+	return true;
+}
+
+bool translateD3D8VertexShaderToMsl(
+	const uint32_t *declaration,
+	uint32_t declDwordCount,
+	const uint32_t *function,
+	uint32_t funcDwordCount,
+	std::string &outMsl,
+	std::vector<MetalVsInputElement> &outInputs,
+	std::string *outError)
+{
+	if (!declaration || !function || declDwordCount < 1u || funcDwordCount < 2u)
+	{
+		if (outError) *outError = "invalid vs_1_x input";
+		return false;
+	}
+	if (function[0] != 0xFFFE0100u && function[0] != 0xFFFE0101u)
+	{
+		if (outError) *outError = "invalid vs_1_x version token";
+		return false;
+	}
+
+	outInputs.clear();
+	uint32_t streamOffset = 0u;
+	bool hasStream = false;
+	bool declEnded = false;
+	for (uint32_t i = 0u; i < declDwordCount; ++i)
+	{
+		const uint32_t tok = declaration[i];
+		if (tok == 0xFFFFFFFFu /* D3DVSD_END */)
+		{
+			declEnded = true;
+			break;
+		}
+		const uint32_t tokType = (tok >> 29) & 0x7u;
+		if (tokType == 1u /* STREAM */)
+		{
+			if ((tok & 0x10000000u) != 0u || (tok & 0xFu) != 0u)
+			{
+				if (outError) *outError = "unsupported non-stream0 or tess stream";
+				return false;
+			}
+			hasStream = true;
+			streamOffset = 0u;
+			continue;
+		}
+		if (tokType != 2u /* STREAMDATA */ || !hasStream)
+		{
+			if (outError) *outError = "unsupported vs declaration token";
+			return false;
+		}
+		if ((tok & 0x10000000u) != 0u /* SKIP */)
+		{
+			streamOffset += ((tok >> 16) & 0xFu) * 4u;
+			continue;
+		}
+		const uint32_t dataType = (tok >> 16) & 0xFu;
+		uint32_t dataSize = 0u;
+		switch (dataType)
+		{
+			case 0u: dataSize = 4u; break;
+			case 1u: dataSize = 8u; break;
+			case 2u: dataSize = 12u; break;
+			case 3u: dataSize = 16u; break;
+			case 4u:
+			case 5u:
+			case 6u: dataSize = 4u; break;
+			case 7u: dataSize = 8u; break;
+			default:
+				if (outError) *outError = "unsupported vs declaration dataType";
+				return false;
+		}
+		outInputs.push_back({ tok & 0xFu, dataType, streamOffset });
+		streamOffset += dataSize;
+	}
+	if (!declEnded)
+	{
+		if (outError) *outError = "missing vs declaration end";
+		return false;
+	}
+
+	struct VsInst
+	{
+		uint32_t op = 0u;
+		uint32_t dst = 0u;
+		std::vector<uint32_t> srcs;
+	};
+	std::vector<VsInst> parsed;
+	bool funcEnded = false;
+	uint32_t pos = 1u;
+	while (pos < funcDwordCount)
+	{
+		const uint32_t tok = function[pos++];
+		const uint32_t op = tok & 0xFFFFu;
+		if (op == 0xFFFFu /* END */)
+		{
+			funcEnded = true;
+			break;
+		}
+		if (op == 0xFFFEu /* COMMENT */)
+		{
+			const uint32_t skip = (tok >> 16) & 0x7FFFu;
+			if (pos + skip > funcDwordCount)
+			{
+				if (outError) *outError = "truncated vs comment";
+				return false;
+			}
+			pos += skip;
+			continue;
+		}
+		if (op == 0u /* NOP */)
+		{
+			continue;
+		}
+		uint32_t srcCount = 0u;
+		switch (op)
+		{
+			case 1u: case 6u: case 7u: case 14u: case 15u: case 16u: case 19u: case 78u: case 79u:
+				srcCount = 1u;
+				break;
+			case 2u: case 3u: case 5u: case 8u: case 9u: case 10u: case 11u:
+			case 12u: case 13u: case 17u: case 20u: case 21u: case 22u: case 23u: case 24u:
+				srcCount = 2u;
+				break;
+			case 4u:
+				srcCount = 3u;
+				break;
+			default:
+				if (outError) *outError = "unsupported vs opcode " + std::to_string(op);
+				return false;
+		}
+		if (pos + 1u + srcCount > funcDwordCount)
+		{
+			if (outError) *outError = "truncated vs instruction";
+			return false;
+		}
+		VsInst inst;
+		inst.op = op;
+		inst.dst = function[pos++];
+		for (uint32_t s = 0u; s < srcCount; ++s)
+		{
+			inst.srcs.push_back(function[pos++]);
+		}
+		parsed.push_back(std::move(inst));
+	}
+	if (!funcEnded)
+	{
+		if (outError) *outError = "missing vs end token";
+		return false;
+	}
+
+	auto formatVsSource = [](uint32_t token, uint32_t constOffset) -> std::string {
+		const uint32_t type = getRegType(token);
+		const uint32_t idx = getRegIndex(token);
+		std::string base = "float4(0.0f)";
+		if (type == 0u /* TEMP */ && idx < 12u)
+		{
+			base = "r" + std::to_string(idx);
+		}
+		else if (type == 1u /* INPUT */ && idx < 16u)
+		{
+			base = "v" + std::to_string(idx);
+		}
+		else if (type == 2u /* CONST */)
+		{
+			const bool relative = (token & 0x2000u) != 0u;
+			if (relative)
+			{
+				base = "u_vsCustom.vsConst[clamp(int(floor(a0.x + 0.5f)) + " + std::to_string(idx + constOffset) + ", 0, 95)]";
+			}
+			else
+			{
+				const uint32_t cIdx = idx + constOffset;
+				base = (cIdx < 96u) ? ("u_vsCustom.vsConst[" + std::to_string(cIdx) + "]") : "float4(0.0f)";
+			}
+		}
+		else if (type == 3u /* ADDR */)
+		{
+			base = "a0";
+		}
+		std::string expr = base + formatSwizzle(token);
+		if (((token >> 24) & 0xFu) == 1u /* D3DSPSM_NEG */)
+		{
+			expr = "(-" + expr + ")";
+		}
+		return expr;
+	};
+
+	auto formatVsDest = [](uint32_t token, bool &outWroteFog) -> std::string {
+		const uint32_t type = getRegType(token);
+		const uint32_t idx = getRegIndex(token);
+		if (type == 0u && idx < 12u) return "r" + std::to_string(idx);
+		if (type == 3u) return "a0";
+		if (type == 4u)
+		{
+			if (idx == 0u) return "oPos";
+			if (idx == 1u)
+			{
+				if ((token & 0x00010000u) != 0u) outWroteFog = true;
+				return "oFog";
+			}
+			if (idx == 2u) return "oPts";
+		}
+		if (type == 5u && idx < 2u) return "oD" + std::to_string(idx);
+		if (type == 6u && idx < 8u) return "oT" + std::to_string(idx);
+		return "vs_discard_out";
+	};
+
+	std::ostringstream ss;
+	ss << "#include <metal_stdlib>\nusing namespace metal;\n\n"
+	   << "struct VsCustomConstants\n{\n"
+	   << "    float4 vsConst[96];\n"
+	   << "    float4 viewport;\n"
+	   << "    uint4  flags;\n"
+	   << "    float4 physicalViewport;\n"
+	   << "};\n\n"
+	   << "struct VSInput\n{\n";
+	if (outInputs.empty())
+	{
+		ss << "    float4 v0 [[attribute(0)]];\n";
+	}
+	else
+	{
+		for (const auto &el : outInputs)
+		{
+			const char *declType = "float4";
+			if (el.dataType == 5u /* UBYTE4 */) declType = "uint4";
+			else if (el.dataType == 6u /* SHORT2 */ || el.dataType == 7u /* SHORT4 */) declType = "int4";
+			ss << "    " << declType << " v" << el.semanticIndex << " [[attribute(" << el.semanticIndex << ")]];\n";
+		}
+	}
+	ss << "};\n\n";
+	ss << "struct VertexOut\n{\n"
+	   << "    float4 position [[position]];\n"
+	   << "    float4 color;\n"
+	   << "    float4 specular;\n"
+	   << "    float4 uv0;\n"
+	   << "    float4 uv1;\n"
+	   << "    float4 uv2;\n"
+	   << "    float4 uv3;\n"
+	   << "    float  fog;\n"
+	   << "    float  clipDist[6] [[clip_distance]];\n"
+	   << "    float  pointSize [[point_size]];\n"
+	   << "};\n\n";
+	ss << "vertex VertexOut custom_vs(\n"
+	   << "    VSInput input [[stage_in]],\n"
+	   << "    constant VsCustomConstants &u_vsCustom [[buffer(2)]])\n{\n";
+	for (const auto &el : outInputs)
+	{
+		if (el.dataType == 4u /* D3DCOLOR BGRA normalized */)
+		{
+			ss << "    float4 v" << el.semanticIndex << " = input.v" << el.semanticIndex << ".bgra;\n";
+		}
+		else if (el.dataType == 5u || el.dataType == 7u)
+		{
+			ss << "    float4 v" << el.semanticIndex << " = float4(input.v" << el.semanticIndex << ");\n";
+		}
+		else if (el.dataType == 6u)
+		{
+			ss << "    float4 v" << el.semanticIndex << " = float4(float(input.v" << el.semanticIndex << ".x), float(input.v" << el.semanticIndex << ".y), 0.0f, 1.0f);\n";
+		}
+		else
+		{
+			ss << "    float4 v" << el.semanticIndex << " = input.v" << el.semanticIndex << ";\n";
+		}
+	}
+	for (uint32_t r = 0u; r < 12u; ++r)
+	{
+		ss << "    float4 r" << r << " = float4(0.0f);\n";
+	}
+	ss << "    float4 a0 = float4(0.0f);\n"
+	   << "    float4 oPos = float4(0.0f, 0.0f, 0.0f, 1.0f);\n"
+	   << "    float4 oFog = float4(1.0f);\n"
+	   << "    float4 oPts = float4(1.0f);\n"
+	   << "    float4 oD0 = float4(1.0f);\n"
+	   << "    float4 oD1 = float4(0.0f);\n";
+	for (uint32_t t = 0u; t < 8u; ++t)
+	{
+		ss << "    float4 oT" << t << " = float4(0.0f, 0.0f, 0.0f, 1.0f);\n";
+	}
+	ss << "    float4 vs_discard_out = float4(0.0f);\n";
+
+	bool wroteFog = false;
+	for (const VsInst &inst : parsed)
+	{
+		const std::string dstName = formatVsDest(inst.dst, wroteFog);
+		const uint32_t maskBits = (inst.dst >> 16) & 0xFu;
+		const std::string writeMask = formatWriteMask(maskBits);
+		auto arg = [&](size_t idx, uint32_t off = 0u) -> std::string {
+			return idx < inst.srcs.size() ? formatVsSource(inst.srcs[idx], off) : "float4(0.0f)";
+		};
+
+		if (inst.op >= 20u && inst.op <= 24u)
+		{
+			const uint32_t rows = (inst.op == 20u || inst.op == 22u) ? 4u : (inst.op == 24u ? 2u : 3u);
+			const uint32_t cols = (inst.op == 20u || inst.op == 21u) ? 4u : 3u;
+			static constexpr char kCh[4] = { 'x', 'y', 'z', 'w' };
+			ss << "    {\n        float4 _v = " << arg(0) << ";\n";
+			for (uint32_t row = 0u; row < rows; ++row)
+			{
+				const uint32_t bit = 1u << row;
+				if (maskBits != 0u && (maskBits & bit) == 0u)
+				{
+					continue;
+				}
+				const std::string swz = (cols == 4u) ? "" : ".xyz";
+				ss << "        " << dstName << "." << kCh[row] << " = dot(_v" << swz << ", (" << arg(1, row) << ")" << swz << ");\n";
+			}
+			ss << "    }\n";
+			continue;
+		}
+
+		std::string rhs;
+		switch (inst.op)
+		{
+			case 1u:  rhs = arg(0); break;
+			case 2u:  rhs = "(" + arg(0) + " + " + arg(1) + ")"; break;
+			case 3u:  rhs = "(" + arg(0) + " - " + arg(1) + ")"; break;
+			case 4u:  rhs = "(" + arg(0) + " * " + arg(1) + " + " + arg(2) + ")"; break;
+			case 5u:  rhs = "(" + arg(0) + " * " + arg(1) + ")"; break;
+			case 6u:  rhs = "{ float _d = (" + arg(0) + ").w; float _r = (abs(_d) > 1.0e-20f) ? (1.0f / _d) : ((_d < 0.0f) ? -1.0e20f : 1.0e20f); " + dstName + "." + writeMask + " = float4(_r)." + writeMask + "; }"; break;
+			case 7u:  rhs = "{ float _a = abs((" + arg(0) + ").w); float _r = (_a > 1.0e-20f) ? rsqrt(_a) : 1.0e20f; " + dstName + "." + writeMask + " = float4(_r)." + writeMask + "; }"; break;
+			case 8u:  rhs = "float4(dot((" + arg(0) + ").xyz, (" + arg(1) + ").xyz))"; break;
+			case 9u:  rhs = "float4(dot(" + arg(0) + ", " + arg(1) + "))"; break;
+			case 10u: rhs = "min(" + arg(0) + ", " + arg(1) + ")"; break;
+			case 11u: rhs = "max(" + arg(0) + ", " + arg(1) + ")"; break;
+			case 12u: rhs = "select(float4(0.0f), float4(1.0f), (" + arg(0) + " < " + arg(1) + "))"; break;
+			case 13u: rhs = "select(float4(0.0f), float4(1.0f), (" + arg(0) + " >= " + arg(1) + "))"; break;
+			case 14u:
+			case 78u:
+				rhs = "{ float _w = (" + arg(0) + ").w; float _fl = floor(_w); float4 _e = float4(exp2(_fl), _w - _fl, exp2(_w), 1.0f); " + dstName + "." + writeMask + " = _e." + writeMask + "; }";
+				break;
+			case 15u:
+			case 79u:
+				rhs = "{ float _v = abs((" + arg(0) + ").w); float4 _l = (_v > 1.0e-20f) ? float4(floor(log2(_v)), _v / exp2(floor(log2(_v))), log2(_v), 1.0f) : float4(-1.0e20f, 1.0f, -1.0e20f, 1.0f); " + dstName + "." + writeMask + " = _l." + writeMask + "; }";
+				break;
+			case 16u:
+				rhs = "{ float4 _s = " + arg(0) + "; float _p = clamp(_s.w, -127.9961f, 127.9961f); float4 _lt = float4(1.0f, max(_s.x, 0.0f), (_s.x > 0.0f && _s.y > 0.0f) ? pow(_s.y, _p) : 0.0f, 1.0f); " + dstName + "." + writeMask + " = _lt." + writeMask + "; }";
+				break;
+			case 17u:
+				rhs = "{ float4 _a = " + arg(0) + "; float4 _b = " + arg(1) + "; float4 _ds = float4(1.0f, _a.y * _b.y, _a.z, _b.w); " + dstName + "." + writeMask + " = _ds." + writeMask + "; }";
+				break;
+			case 19u:
+				rhs = "fract(" + arg(0) + ")";
+				break;
+			default:
+				if (outError) *outError = "unhandled vs opcode " + std::to_string(inst.op);
+				return false;
+		}
+		if (inst.op == 6u || inst.op == 7u || inst.op == 14u || inst.op == 78u || inst.op == 15u || inst.op == 79u || inst.op == 16u || inst.op == 17u)
+		{
+			ss << "    " << rhs << "\n";
+		}
+		else
+		{
+			ss << "    " << dstName << "." << writeMask << " = float4(" << rhs << ")." << writeMask << ";\n";
+		}
+	}
+
+	ss << "    float _hpW = (u_vsCustom.physicalViewport.x > 0.0f) ? u_vsCustom.physicalViewport.x : u_vsCustom.viewport.z;\n"
+	   << "    float _hpH = (u_vsCustom.physicalViewport.y > 0.0f) ? u_vsCustom.physicalViewport.y : u_vsCustom.viewport.w;\n"
+	   << "    if (_hpW > 0.0f && _hpH > 0.0f)\n    {\n"
+	   << "        oPos.x += oPos.w / _hpW;\n"
+	   << "        oPos.y -= oPos.w / _hpH;\n    }\n"
+	   << "    VertexOut output;\n"
+	   << "    output.position  = oPos;\n"
+	   << "    output.color     = saturate(oD0);\n"
+	   << "    output.specular  = saturate(oD1);\n"
+	   << "    output.uv0       = oT0;\n"
+	   << "    output.uv1       = oT1;\n"
+	   << "    output.uv2       = oT2;\n"
+	   << "    output.uv3       = oT3;\n"
+	   << "    output.fog       = " << (wroteFog ? "((u_vsCustom.flags.x != 0u) ? saturate(oFog.x) : 1.0f)" : "1.0f") << ";\n"
+	   << "    for (int p = 0; p < 6; ++p) output.clipDist[p] = 1.0f;\n"
+	   << "    output.pointSize = max(1.0f, oPts.x);\n"
+	   << "    return output;\n}\n";
+	outMsl = ss.str();
+	return true;
+}
+
 const char *getMetalShaderSource()
 {
-	return kMetalShaderSource;
+	return getCombinedMetalSource().c_str();
 }
 
 } // namespace Metal
