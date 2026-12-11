@@ -37,6 +37,10 @@ Core/Drivers/Graphics/
 │   ├── CMakeLists.txt               # Links gx_d3d8to9 privately to core_graphics_driver
 │   ├── Include/D3D8To9GraphicsDriver.h
 │   └── Source/D3D8To9GraphicsDriver.cpp
+├── D3D11/
+│   ├── CMakeLists.txt               # Links core_gfx_d3d8_frontend onto core_graphics_driver (NOMINMAX)
+│   ├── Include/                     # D3D11GraphicsDriver.h, D3D11Backend.h, D3D11Shaders.h
+│   └── Source/                      # D3D11GraphicsDriver.cpp, D3D11Backend.cpp, D3D11Shaders.cpp
 ├── D3D8Native/
 │   ├── CMakeLists.txt
 │   ├── Include/D3D8NativeGraphicsDriver.h
@@ -70,7 +74,7 @@ Core/Drivers/Graphics/
   - `probeGraphicsDriver()` and `getLastGraphicsDriverError()` expose structured diagnostics when a backend cannot start; `GpuSelection.h` provides API-independent GPU ranking (`Discrete > Integrated > Virtual > Other > Cpu`).
 - **Dual rendering paths in `D3D8Frontend` (`IGfxBackend.h`)**:
   - **Canonical path (`drawVertices`)**: Used by `WebGPUBackend` and `DrawPrimitiveUP`/`DrawIndexedPrimitiveUP`/programmable `vs_1_1` draws.
-  - **GPU Fixed-Function fast path (`supportsGpuFixedFunction = true`, `createBuffer`/`updateBuffer`/`drawGpuBuffers`)**: Used by native desktop drivers (OpenGL 3.3, Metal, Vulkan) to keep static/dynamic VB/IBs on the GPU and evaluate FFP transforms/lights in GPU shaders using `GfxVertexLayout` + `GfxVertexUniforms`.
+  - **GPU Fixed-Function fast path (`supportsGpuFixedFunction = true`, `createBuffer`/`updateBuffer`/`drawGpuBuffers`)**: Used by native desktop drivers (Direct3D 11, OpenGL 3.3, Metal, Vulkan) to keep static/dynamic VB/IBs on the GPU and evaluate FFP transforms/lights in GPU shaders using `GfxVertexLayout` + `GfxVertexUniforms`.
 - **Lifecycle order**:
   1. `CommandLine::parseCommandLineForStartup()` records `-graphicsDriver <id>` via `setCommandLineGraphicsDriver()`.
   2. When `TheGlobalData->getPath_UserData()` is populated, callers push `OptionPreferences::getGraphicsDriver()` via `setConfiguredGraphicsDriver()`.
@@ -85,7 +89,13 @@ Core/Drivers/Graphics/
 2. CLI flag `-graphicsDriver <id>` (`setCommandLineGraphicsDriver()`).
 3. `GENERALSX_GRAPHICS_DRIVER` environment variable.
 4. `OptionPreferences::getGraphicsDriver()` (`GraphicsDriver` key in `Options.ini`, pushed via `setConfiguredGraphicsDriver()`).
-5. Highest-priority usable compiled driver (`DXVK`/`D3D8To9`/`WebGPU` `100` -> `Metal` `80` -> `Vulkan` `70` -> `D3D8Native` `50` -> `OpenGL` `40` -> `Null` `0`).
+5. Highest-priority usable compiled driver (`D3D11`/`Metal`/`Vulkan`/`WebGPU` `100` -> `D3D8To9`/`DXVK` `80` -> `D3D8Native` `50` -> `OpenGL` `40` -> `Null` `0`).
+
+Default compiled matrix per OS (`cmake/graphics-options.cmake`, opt-in `-DSAGE_GFX_*=ON` overrides remain available):
+- **Windows x64**: `D3D11` (`100`) > `D3D8To9` (`80`)
+- **Linux**: `Vulkan` (`100`) > `DXVK` (`80`) > `OpenGL` (`40`)
+- **macOS**: `Metal` (`100`) > `DXVK` (`80`)
+- **Web/Emscripten**: `WebGPU` (`100`)
 
 Setting the winning source to `"auto"` (or requesting an unavailable driver) selects the highest-priority usable driver. In `"auto"` mode, if `preInit()` or `createDirect3D8()` fails, `GraphicsDriverFactory.cpp` automatically cascades through remaining non-headless drivers in priority order.
 
@@ -110,7 +120,7 @@ Setting the winning source to `"auto"` (or requesting an unavailable driver) sel
   - `D3D8Direct3D::CreateDevice` refreshes `m_adapterInfo = m_backend->queryAdapterInfo()` after device creation so hardware BC1–BC3 support is advertised instead of triggering CPU DXT decoding.
   - Multi-frame backends (Metal, Vulkan) must allocate dynamic `GfxBufferUsage::Discard` uploads from frame-fenced buffer pools rather than overwriting GPU memory still in flight.
 - **Optional Pixel Shaders (`W3DPostProcess` / `W3DShaderManager`)**: Any pass depending on optional `CreatePixelShader` handles must guard offscreen RT redirection and intermediate targets (e.g., `m_compositeSurface`) on compiled shader handles (`!= 0`), never solely on `Options.ini` flags.
-- **Unit Test Verification**: Build and run the `graphics_driver_test` target (`Tests/Google/Core/Drivers/`, currently 27 tests across 9 suites) whenever modifying `Core/Drivers/Graphics/`.
+- **Unit Test Verification**: Build and run the `graphics_driver_test` target (`Tests/Google/Core/Drivers/`) whenever modifying `Core/Drivers/Graphics/`.
 
 ## Checklist: Adding a New Graphics Driver
 
