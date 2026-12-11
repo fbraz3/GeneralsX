@@ -29,12 +29,12 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
-#include <limits>
 
 #include "Common/CRCDebug.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/ThingFactory.h"
@@ -897,7 +897,15 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 	//DEBUG_ASSERTCRASH(msg->getArgumentCount() == 1 || msg->getArgumentCount() == 2, ("%d arguments to MSG_NEW_GAME", msg->getArgumentCount()));
 	GameMode gameMode = (GameMode)msg->getArgument( 0 )->integer;
 	// GeneralsX @feature Captain97r 05/12/2026 Select the clock before initializing the map and its objects.
-	prepareSimulationRateForGame(gameMode == GAME_REPLAY ? TheRecorder->getPlaybackSimulationRate() : DefaultSimulationRate);
+	// GeneralsX @feature Captain97r 12/12/2026 Only new offline worlds use the menu preference. Network games keep their build profile.
+	Int rate = DefaultSimulationRate;
+	if (gameMode == GAME_REPLAY)
+		rate = TheRecorder->getPlaybackSimulationRate();
+	else if (gameMode == GAME_SKIRMISH)
+		rate = TheRecorder->getRecordingSimulationRate();
+	else if (gameMode == GAME_SINGLE_PLAYER)
+		rate = TheGameState->takeOfflineSimulationRate();
+	prepareSimulationRateForGame(rate);
 	Int rankPoints = 0;
 	GameDifficulty diff = DIFFICULTY_NORMAL;
 	if ( msg->getArgumentCount() >= 2 )
@@ -918,19 +926,8 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 	// GeneralsX @feature felipebraz 17/09/2026 Apply configured Skirmish simulation tick rate (#281)
 	if (gameMode == GAME_SKIRMISH)
 	{
-		// GeneralsX @feature Codex 26/11/2026 Keep existing 30-based game speed preferences at the same wall-clock speed.
-		const Int gameSpeed = TheGlobalData->m_skirmishTickRate;
-		const Int maximumSpeed = (std::numeric_limits<Int>::max)() / logicFramesFromBaseFrames(1);
-		const Int tickRate = gameSpeed > 0 ? logicFramesFromBaseFrames(min(gameSpeed, maximumSpeed)) : LOGICFRAMES_PER_SECOND;
-
-		// The retail loop services at most one logic tick per render.
-		if (LOGICFRAMES_PER_SECOND == BaseFps && TheFramePacer->getFramesPerSecondLimit() < tickRate)
-		{
-			TheFramePacer->setFramesPerSecondLimit(tickRate);
-		}
-
-		TheFramePacer->configureGameLogicRate(tickRate);
-
+		TheFramePacer->configureSkirmishLogicRate(TheGlobalData->m_skirmishTickRate);
+		const Int tickRate = TheFramePacer->getLogicTimeScaleFps();
 		fprintf(stderr, "[SKIRMISH] Simulation tick rate configured: %d Hz (base: %d Hz)\n", tickRate, LOGICFRAMES_PER_SECOND);
 		fflush(stderr);
 	}

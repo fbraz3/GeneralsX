@@ -42,6 +42,8 @@
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
 #include "Common/SimulationFileProfile.h"
+#include "Common/OptionPreferences.h"
+#include "Common/SkirmishPreferences.h"
 #include "Common/GameStateMap.h"
 #include "Common/LatchRestore.h"
 #include "Common/MapObject.h"
@@ -367,6 +369,10 @@ void GameState::init()
 // ------------------------------------------------------------------------------------------------a
 void GameState::reset()
 {
+	// GeneralsX @feature Captain97r 12/12/2026 The score screen writes its campaign autosave after the world is cleared.
+	m_gameInfo.simulationRate = getSimulationRate();
+	m_gameInfo.saveFileType = SAVE_FILE_TYPE_NORMAL;
+	m_pendingOfflineRate = 0;
 
 	// clear the post process snapshot list
 	m_snapshotPostProcessList.clear();
@@ -429,8 +435,9 @@ void GameState::addSnapshotBlock( AsciiString blockName, Snapshot *snapshot, Sna
 // ------------------------------------------------------------------------------------------------
 /** Given the filename of a save file, find the highest filename number */
 // ------------------------------------------------------------------------------------------------
-static void findHighFileNumber( AsciiString filename, void *userData )
+static void findHighFileNumber( AsciiString filepath, void *userData )
 {
+	const AsciiString filename = TheGameState->getMapLeafName(filepath);
 
 	// sanity
 	if( filename.isEmpty() )
@@ -508,7 +515,7 @@ AsciiString GameState::findNextSaveFilename( UnicodeString desc )
 
 		// iterate all the save files in the directory and find the highest file number
 		Int highFileNumber = -1;
-		iterateSaveFiles( findHighFileNumber, &highFileNumber );
+		iterateSaveFiles(getSaveDirectory(), findHighFileNumber, &highFileNumber);
 
 		// check for a filename that is too big (this is unlikely but theoretically possible)
 		if( highFileNumber + 1 > MAX_SAVE_FILE_NUMBER )
@@ -565,11 +572,23 @@ AsciiString GameState::findNextSaveFilename( UnicodeString desc )
 
 // ------------------------------------------------------------------------------------------------
 /** Save the current state of the engine in a save file
-	* NOTE: filename is a *filename only* */
+	* An existing slot uses the full path selected in the save list. */
 // ------------------------------------------------------------------------------------------------
 SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 													SaveFileType saveType, SnapshotType which )
 {
+
+	// GeneralsX @feature Captain97r 12/12/2026 Select the mission clock before choosing a free filename.
+	LatchRestore<SaveFileType> savingType(m_gameInfo.saveFileType, saveType);
+
+	// GeneralsX @feature Captain97r 12/12/2026 Never redirect an overwrite to a same-named slot on the other clock.
+	if (!filename.isEmpty() && getLastPathSeparator(filename.str()))
+	{
+		const AsciiString leaf = getMapLeafName(filename);
+		if (filename != getFilePathInSaveDirectory(leaf))
+			return SaveResult(SC_UNABLE_TO_OPEN_FILE, filename);
+		filename = leaf;
+	}
 
 	// if there is no filename, this is a new file being created, find an appropriate filename
 	if( filename.isEmpty() )
@@ -600,9 +619,7 @@ SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 		return SaveResult( SC_UNABLE_TO_OPEN_FILE, filename );
 	}
 
-	// save our save file type
 	SaveGameInfo *gameInfo = getSaveGameInfo();
-	gameInfo->saveFileType = saveType;
 
 	// save our mission map name if applicable
 	if( saveType == SAVE_FILE_TYPE_MISSION )
@@ -627,7 +644,7 @@ SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 
 		// close the file and get out of here
 		xferSave.close();
-		return SaveResult( SC_ERROR, filename );
+		return SaveResult( SC_ERROR, filepath );
 
 	}
 
@@ -660,13 +677,22 @@ SaveResult GameState::missionSave()
 
 }
 
+// GeneralsX @feature Captain97r 12/12/2026 Only fresh offline games use the preference. A restart consumes its inherited rate once.
+Int GameState::takeOfflineSimulationRate()
+{
+	const Int rate = m_pendingOfflineRate;
+	m_pendingOfflineRate = 0;
+	return rate ? rate : OptionPreferences().getNativeSimulationRate();
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Load the save game pointed to by filename */
 // ------------------------------------------------------------------------------------------------
 SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 {
-	// sanity check for file
-	if( doesSaveGameExist( gameInfo.filename ) == FALSE )
+	// GeneralsX @feature Captain97r 12/12/2026 Resolve the slot before clearing the previous world can change the clock.
+	const AsciiString filepath = getSaveGamePathForRead(gameInfo.filename);
+	if (!doesSaveGameExist(filepath))
 		return SC_FILE_NOT_FOUND;
 
 	// clear game data just like loading from the debug map load screen for mission saves
@@ -684,14 +710,14 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	//
 	TheGameStateMap->clearScratchPadMaps();
 
-	AsciiString filepath = getSaveGamePathForRead(gameInfo.filename);
-
 	// open the save file
 	XferLoad xferLoad;
 	xferLoad.open( filepath );
 
-	// clear out the game engine
+	// GeneralsX @feature Captain97r 12/12/2026 Restore the recorded clock before extracting the map or loading deadlines.
 	TheGameEngine->reset();
+	prepareSimulationRateForGame(gameInfo.saveGameInfo.simulationRate);
+	TheFramePacer->configureGameLogicRate(getSimulationRate());
 
 	// lock creation of new ghost objects
 	TheGhostObjectManager->saveLockGhostObjects( TRUE );
@@ -770,9 +796,17 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	// menu was fine because clearGameData() re-evaluates the flag when leaving the previous game.
 	if (TheFramePacer != nullptr)
 	{
+		// GeneralsX @feature Captain97r 12/12/2026 Loading from the main menu bypasses skirmish setup. Restore its speed separately.
+		if (!error && TheGameLogic->isInSkirmishGame())
+		{
+			TheWritableGlobalData->m_skirmishTickRate = SkirmishPreferences().getSkirmishTickRate();
+			TheFramePacer->configureSkirmishLogicRate(TheGlobalData->m_skirmishTickRate);
+		}
+		else
+			TheFramePacer->configureGameLogicRate(getSimulationRate());
+
 		const Int tickRate = TheFramePacer->getLogicTimeScaleFps();
 		const Int maxFPS = TheFramePacer->getFramesPerSecondLimit();
-		TheFramePacer->configureGameLogicRate(tickRate);
 		fprintf(stderr, "[SAVELOAD] Logic time scale re-evaluated after load: tick=%d Hz, render cap=%d FPS, scale=%s\n",
 			tickRate, maxFPS, TheFramePacer->isLogicTimeScaleEnabled() ? "on" : "off");
 		fflush(stderr);
@@ -785,6 +819,8 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 		if (TheGameLogic->isInGame())
 			TheGameLogic->clearGameData( FALSE );
 		TheGameEngine->reset();
+		prepareSimulationRateForGame(DefaultSimulationRate);
+		TheFramePacer->configureGameLogicRate(getSimulationRate());
 
 		return SC_INVALID_DATA;	// you can't use a naked "throw" outside of a catch statement!
 
@@ -800,6 +836,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 
 		InitRandom(0);
 
+		queueOfflineSimulationRate(getSaveGameInfo()->simulationRate);
 		TheWritableGlobalData->m_pendingFile = getSaveGameInfo()->missionMapName;
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 		msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
@@ -884,13 +921,25 @@ void GameState::loadQueuedSaveGame()
 }
 
 //-------------------------------------------------------------------------------------------------
-AsciiString GameState::getSaveDirectory() const
+// GeneralsX @feature Captain97r 12/12/2026 Preserve the original save directories for both simulation profiles.
+static AsciiString saveDirectoryForRate(Int rate)
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
-	// GeneralsX @feature Codex 22/11/2026 Give frame-stamped 60 Hz saves their own directory.
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	tmp.concat("60Hz");
+#ifndef _WIN32
+	// Resolve a relative user directory before the save list temporarily changes the working directory.
+	if (!isAbsolutePath(tmp.str()))
+	{
+		std::error_code error;
+		const auto root = std::filesystem::absolute(tmp.str(), error);
+		if (!error)
+		{
+			tmp = root.string().c_str();
+			FileSystem::ensureTrailingPathSeparatorInPath(tmp);
+		}
+	}
 #endif
+	if (rate == 60)
+		tmp.concat("60Hz");
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so saves are created inside a real Save directory.
 #ifdef _WIN32
 	tmp.concat("Save\\");
@@ -898,6 +947,19 @@ AsciiString GameState::getSaveDirectory() const
 	tmp.concat("Save/");
 #endif
 	return tmp;
+}
+
+// GeneralsX @feature Captain97r 12/12/2026 Keep mission autosave filenames and headers on the completed world's clock.
+static Int saveSimulationRate(const SaveGameInfo &info)
+{
+	if (info.saveFileType == SAVE_FILE_TYPE_MISSION && info.simulationRate)
+		return info.simulationRate;
+	return getSimulationRate();
+}
+
+AsciiString GameState::getSaveDirectory() const
+{
+	return saveDirectoryForRate(saveSimulationRate(m_gameInfo));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -916,7 +978,14 @@ AsciiString GameState::getSaveGamePathForRead(const AsciiString& filenameOrPath)
 		return filenameOrPath;
 	}
 
-	return getFilePathInSaveDirectory(filenameOrPath);
+	// GeneralsX @feature Captain97r 12/12/2026 Accept startup save names from either directory, preferring the current one.
+	const AsciiString path = getFilePathInSaveDirectory(filenameOrPath);
+	if (getLastPathSeparator(filenameOrPath.str()) || _access(path.str(), 0) == 0)
+		return path;
+
+	AsciiString alternate = saveDirectoryForRate(getSimulationRate() == 60 ? BaseFps : 60);
+	alternate.concat(filenameOrPath);
+	return _access(alternate.str(), 0) == 0 ? alternate : path;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1356,8 +1425,10 @@ void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType
 	// clear the available games
 	clearAvailableGames();
 
-	// iterate all the save files in the directory and populate the listbox
-	iterateSaveFiles( addGameToAvailableList, &m_availableGames );
+	// GeneralsX @feature Captain97r 12/12/2026 Merge both save directories by date when the menu allows loading.
+	iterateSaveFiles(getSaveDirectory(), addGameToAvailableList, &m_availableGames);
+	if (layoutType != SLLT_SAVE_ONLY)
+		iterateSaveFiles(saveDirectoryForRate(getSimulationRate() == 60 ? BaseFps : 60), addGameToAvailableList, &m_availableGames);
 
 	// add all games found to the list box
 	AvailableGameInfo *info;
@@ -1398,6 +1469,10 @@ void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType
 
 		}
 
+		// GeneralsX @feature Captain97r 12/12/2026 Identify the saved profile without changing the editable description.
+		UnicodeString labelWithRate = saveGameInfo->simulationRate == 60 ? L"[60 Hz] " : L"[30 Hz] ";
+		labelWithRate.concat(displayLabel);
+
 		// pick color for text (we alternate it each game)
 		Color color;
 		if( saveGameInfo->saveFileType == SAVE_FILE_TYPE_MISSION )
@@ -1420,7 +1495,7 @@ void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType
 		}
 
 		// add string to listbox
-		index = GadgetListBoxAddEntryText( listbox, displayLabel, color, -1, 0 );
+		index = GadgetListBoxAddEntryText( listbox, labelWithRate, color, -1, 0 );
 		GadgetListBoxAddEntryText( listbox, displayTimeBuffer, color, index, 1 );
 		GadgetListBoxAddEntryText( listbox, displayDateBuffer, color, index, 2 );
 
@@ -1441,7 +1516,8 @@ void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType
 // ------------------------------------------------------------------------------------------------
 /** Iterate the save game files */
 // ------------------------------------------------------------------------------------------------
-void GameState::iterateSaveFiles( IterateSaveFileCallback callback, void *userData )
+// GeneralsX @feature Captain97r 12/12/2026 Pass the full path so duplicate slot numbers cannot collide.
+void GameState::iterateSaveFiles(const AsciiString &saveDirPath, IterateSaveFileCallback callback, void *userData)
 {
 
 	// sanity
@@ -1455,7 +1531,7 @@ void GameState::iterateSaveFiles( IterateSaveFileCallback callback, void *userDa
 
 	// switch into the save directory
 	// GeneralsX @bugfix Captain97r 26/11/2026 A new profile can have no save directory yet.
-	if (!SetCurrentDirectory(getSaveDirectory().str()))
+	if (!SetCurrentDirectory(saveDirPath.str()))
 		return;
 
 	// iterate all items in the directory
@@ -1465,7 +1541,6 @@ void GameState::iterateSaveFiles( IterateSaveFileCallback callback, void *userDa
 	// GeneralsX @bugfix Copilot 02/04/2026 Guard save-directory iteration against filesystem exceptions and invalid path lifetimes on macOS/Linux
 	std::filesystem::path currentDirectory;
 	Bool changedDirectory = FALSE;
-	AsciiString saveDirPath = getSaveDirectory();
 
 	try {
 		currentDirectory = std::filesystem::current_path();
@@ -1480,8 +1555,8 @@ void GameState::iterateSaveFiles( IterateSaveFileCallback callback, void *userDa
 				// See if there is a ".sav" at end of this filename
 				const char *c = strrchr( filename_str.c_str(), '.' );
 				if( c && stricmp( c, ".sav" ) == 0 ) {
-					AsciiString filename;
-					filename.set( filename_str.c_str() );
+					AsciiString filename = saveDirPath;
+					filename.concat(filename_str.c_str());
 					callback( filename, userData );
 				}
 			}
@@ -1546,8 +1621,8 @@ void GameState::iterateSaveFiles( IterateSaveFileCallback callback, void *userDa
 			{
 
 				// construction asciistring filename
-				AsciiString filename;
-				filename.set( item.cFileName );
+				AsciiString filename = saveDirPath;
+				filename.concat(item.cFileName);
 
 				// call the callback
 				callback( filename, userData );
@@ -1820,14 +1895,13 @@ void GameState::gameStatePostProcessLoad()
 void GameState::xfer( Xfer *xfer )
 {
 
-	// Frame-stamped saves require the same simulation profile as this build.
-	XferVersion version = SimulationFileProfile::saveVersion;
-	xfer->xferVersion(&version, SimulationFileProfile::saveVersion);
-	if (!SimulationFileProfile::acceptsSave(version))
-		throw XFER_INVALID_VERSION;
-
-	// get structure for our current game info
+	// GeneralsX @feature Captain97r 12/12/2026 Read the clock from the header without switching worlds during menu previews.
+	XferVersion version = SimulationFileProfile::saveVersionForRate(saveSimulationRate(m_gameInfo));
+	xfer->xferVersion(&version, SimulationFileProfile::nativeSaveVersion);
 	SaveGameInfo *saveGameInfo = getSaveGameInfo();
+	saveGameInfo->simulationRate = SimulationFileProfile::saveRate(version);
+	if (!saveGameInfo->simulationRate || (m_isInLoadGame && saveGameInfo->simulationRate != getSimulationRate()))
+		throw XFER_INVALID_VERSION;
 
 	// version 2
 	if( version >= 2 )

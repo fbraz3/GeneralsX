@@ -80,20 +80,27 @@ cmake --preset linux64-deploy
 cmake --build build/linux64-deploy --target z_generals
 ```
 
-Generals and Zero Hour use a 30 Hz simulation by default. To build the experimental
-60 Hz version in a separate directory, add the option when configuring CMake.
+In Generals and Zero Hour, open **GeneralsX > Gameplay > Simulation Rate** to choose
+30 or 60 Hz for new single-player games. You can switch between games without
+restarting. The setting is independent of the render cap and skirmish game speed.
+Keep the skirmish speed at 30 for normal speed at either simulation rate.
+
+The default is 30 Hz. To build with a 60 Hz default and 60 Hz multiplayer,
+add the following CMake option.
 
 ```sh
 cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMULATION=ON
 cmake --build build/linux64-60hz --target z_generals g_generals
 ```
 
-The selected rate applies to new games and recordings. Multiplayer peers need matching
-builds, including private GeneralsOnline games. LAN checks the rate when joining.
-Saves require a build with the same simulation rate. Either build can play retail
-30 Hz and same-edition 60 Hz replays. Playback selects the clock from the replay
-header and restores the build default when the replay world closes. See the
-[replay verification instructions](Tests/Replays/README.md).
+Multiplayer always uses the build rate. Peers need matching builds, including
+in private GeneralsOnline games. LAN checks the rate when joining.
+
+Both builds load retail 30 Hz and same-edition 60 Hz saves and replays. Each file
+selects its own simulation rate without changing the preference for new games.
+The load menus show both rates. The game keeps 30 Hz saves and recordings in
+`Save` and `Replays`, and 60 Hz files in `60HzSave` and `Replays60Hz`.
+See the [replay verification instructions](Tests/Replays/README.md).
 
 For complete prerequisites, Docker workflows, and packaging guides, check the Wiki:
 - 📖 [Building on macOS Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-macOS)

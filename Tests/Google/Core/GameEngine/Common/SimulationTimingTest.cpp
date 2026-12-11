@@ -8,6 +8,22 @@
 #include "Common/AudioEventRTS.h"
 #include "Common/AudioRequest.h"
 
+// GeneralsX @feature Captain97r 12/12/2026 Game speed remains independent of the offline simulation rate.
+TEST(SimulationTiming, SkirmishSpeedScalesWithEachWorld)
+{
+	FramePacer pacer;
+	for (Int rate : {30, 60, 30})
+	{
+		prepareSimulationRateForGame(rate);
+		for (Int speed : {15, 30, 60, 0})
+		{
+			pacer.configureSkirmishLogicRate(speed);
+			EXPECT_EQ(speed > 0 ? speed * rate / BaseFps : rate, pacer.getLogicTimeScaleFps());
+		}
+	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
+}
+
 TEST(SimulationTiming, ModUnitsUseWallClockSeconds)
 {
 	const float steps = LOGICFRAMES_PER_SECONDS_REAL;

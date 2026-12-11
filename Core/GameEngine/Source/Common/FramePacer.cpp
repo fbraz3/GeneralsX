@@ -18,6 +18,7 @@
 #include "PreRTS.h"
 
 #include "Common/FramePacer.h"
+#include <limits>
 
 #include "GameClient/View.h"
 
@@ -222,6 +223,19 @@ void FramePacer::configureGameLogicRate(Int fps)
 	setLogicTimeScaleFps(fps);
 	m_pendingOfflineFrames = 0.0;
 	enableLogicTimeScale(getSimulationRate() == 60 || fps < getFramesPerSecondLimit());
+}
+
+// GeneralsX @feature Captain97r 12/12/2026 Use the same 30-based game speed for new and restored skirmishes.
+void FramePacer::configureSkirmishLogicRate(Int gameSpeed)
+{
+	const Int maximumSpeed = (std::numeric_limits<Int>::max)() / logicFramesFromBaseFrames(1);
+	const Int tickRate = gameSpeed > 0 ? logicFramesFromBaseFrames(min(gameSpeed, maximumSpeed)) : LOGICFRAMES_PER_SECOND;
+
+	// The retail loop services at most one logic tick per render.
+	if (LOGICFRAMES_PER_SECOND == BaseFps && getFramesPerSecondLimit() < tickRate)
+		setFramesPerSecondLimit(tickRate);
+
+	configureGameLogicRate(tickRate);
 }
 
 // GeneralsX @bugfix Codex 23/11/2026 Keep speed hotkeys usable when normal play needs multiple ticks per render.

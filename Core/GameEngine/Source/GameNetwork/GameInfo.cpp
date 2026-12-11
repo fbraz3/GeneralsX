@@ -1738,7 +1738,7 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulat
 		game->setMapContentsMask(mapContentsMask);
 		game->setSeed(seed);
 		// GeneralsX @feature Captain97r 05/12/2026 Bound replay checkpoints using the recorded clock even during a menu preview.
-		game->setCRCInterval(crc, GameInfo::retailCRCInterval * (simulationRate / BaseFps));
+		game->setCRCInterval(crc, GameInfo::crcIntervalForRate(simulationRate));
 		game->setUseStats(useStats);
 		game->setSuperweaponRestriction(restriction);
 		game->setStartingCash(startingCash);

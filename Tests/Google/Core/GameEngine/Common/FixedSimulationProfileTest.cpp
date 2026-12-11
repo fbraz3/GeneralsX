@@ -10,7 +10,13 @@ TEST(FixedSimulationProfile, StockAndExperimentalFilesUseDifferentClocks)
 {
 	using namespace SimulationFileProfile;
 	ASSERT_EQ(6, signatureLength);
-	EXPECT_EQ(DefaultSimulationRate, replayRate(replaySignature, signatureLength));
+	// GeneralsX @feature Captain97r 12/12/2026 Both builds write the same formats for a given offline rate.
+	for (int rate : {30, 60})
+	{
+		EXPECT_EQ(rate, replayRate(replaySignatureForRate(rate), signatureLength));
+		EXPECT_EQ(rate, saveRate(saveVersionForRate(rate)));
+		EXPECT_TRUE(acceptsSave(saveVersionForRate(rate)));
+	}
 	EXPECT_EQ(30, replayRate("GENREP", signatureLength));
 	EXPECT_EQ(60, replayRate(nativeReplay, signatureLength));
 #if RTS_ZEROHOUR
@@ -18,23 +24,23 @@ TEST(FixedSimulationProfile, StockAndExperimentalFilesUseDifferentClocks)
 #else
 	EXPECT_EQ(0, replayRate("GX60Z4", signatureLength));
 #endif
-	EXPECT_EQ(0, replayRate(replaySignature, signatureLength - 1));
+	EXPECT_EQ(0, replayRate(retailReplay, signatureLength - 1));
 	EXPECT_EQ(0, replayRate("GX60RP", signatureLength));
 	EXPECT_EQ(0, replayRate("GX60R2", signatureLength));
 	EXPECT_EQ(0, replayRate("GX60Z3", signatureLength));
 	EXPECT_EQ(0, replayRate("GX60G3", signatureLength));
-	EXPECT_TRUE(acceptsSave(saveVersion));
+	EXPECT_EQ(2, saveVersionForRate(30));
+	EXPECT_EQ(30, saveRate(0));
+	EXPECT_EQ(30, saveRate(1));
+	EXPECT_FALSE(acceptsSave(3));
 	EXPECT_FALSE(acceptsSave(0x60));
 	EXPECT_FALSE(acceptsSave(0x61));
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	EXPECT_FALSE(acceptsSave(1));
-	EXPECT_FALSE(acceptsSave(2));
-#else
-	EXPECT_STREQ("GENREP", replaySignature);
-	EXPECT_EQ(2, saveVersion);
-	EXPECT_TRUE(acceptsSave(1));
-	EXPECT_FALSE(acceptsSave(0x62));
+#if RTS_ZEROHOUR
+	EXPECT_EQ(0x62, saveVersionForRate(60));
 	EXPECT_FALSE(acceptsSave(0x63));
+#else
+	EXPECT_EQ(0x63, saveVersionForRate(60));
+	EXPECT_FALSE(acceptsSave(0x62));
 #endif
 }
 

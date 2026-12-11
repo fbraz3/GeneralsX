@@ -106,6 +106,8 @@ public:
 	AsciiString mapLabel;							// pretty name of this level set in the editor
 	SaveDate date;										// date of file save
 	AsciiString campaignSide;					// which campaign side we're playing
+	// GeneralsX @feature Captain97r 12/12/2026 Read the saved clock without changing the current world.
+	Int simulationRate = 0;
 	Int missionNumber;								// mission number in campaign
 	UnicodeString description;				// user description for save game file
 	SaveFileType saveFileType;				// type of save file we're dealing with
@@ -179,6 +181,9 @@ public:
 										 SnapshotType which = SNAPSHOT_SAVELOAD );  ///< save a game
 	SaveResult missionSave();																 ///< do a in between mission save
 	SaveCode loadGame( AvailableGameInfo gameInfo );							 ///< load a save file
+	// GeneralsX @feature Captain97r 12/12/2026 Carry the current clock across mission transitions and restarts.
+	void queueOfflineSimulationRate(Int rate) { m_pendingOfflineRate = rate; }
+	Int takeOfflineSimulationRate();
 	void loadQueuedSaveGame();																 ///< load the save file requested on startup
 	SaveGameInfo *getSaveGameInfo() { return &m_gameInfo; }
 
@@ -217,7 +222,8 @@ protected:
 private:
 
 	AsciiString findNextSaveFilename( UnicodeString desc );			///< find next acceptable filename for a new save game
-	void iterateSaveFiles( IterateSaveFileCallback callback, void *userData );	///< iterate save files on disk
+	// GeneralsX @feature Captain97r 12/12/2026 Keep identically named save slots in separate directories distinct.
+	void iterateSaveFiles(const AsciiString &saveDirPath, IterateSaveFileCallback callback, void *userData);	///< iterate save files on disk
 
 	void xferSaveData( Xfer *xfer, SnapshotType which );				///< save/load the file data
 
@@ -245,6 +251,7 @@ private:
 
 	AvailableGameInfo *m_availableGames;		///< list of available games we can save over or load from
 
+	Int m_pendingOfflineRate = 0;
 	Bool m_isInLoadGame; // Brutal hack to allow bone pos validation while loading games
 };
 

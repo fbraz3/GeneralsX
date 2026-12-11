@@ -19,6 +19,7 @@
 // FILE: GeneralsXMenu.cpp /////////////////////////////////////////////////////////////////////////
 // GeneralsX @feature fbraz3 14/10/2026 GeneralsX configuration options menu
 // GeneralsX @refactor Mr. Meeseeks 12/06/2026 Organize options into tabs with vertical scroll and Audio Driver selector
+// GeneralsX @feature Captain97r 12/12/2026 Add a Gameplay tab for the simulation rate of new single-player games.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"
@@ -43,6 +44,7 @@
 #include "GameClient/Shell.h"
 #include "GameClient/View.h"
 #include "GameClient/WindowLayout.h"
+#include "GameLogic/GameLogic.h"
 
 #include <vector>
 
@@ -55,6 +57,7 @@ enum TabIndex
 	TAB_GRAPHICS,
 	TAB_AUDIO,
 	TAB_CONTROLS,
+	TAB_GAMEPLAY,
 	TAB_COUNT
 };
 
@@ -76,11 +79,11 @@ constexpr Int TAB_SCROLL_STEP = 28;
 static NameKeyType parentGeneralsXMenuID = NAMEKEY_INVALID;
 static GameWindow *parentGeneralsXMenu = nullptr;
 
-static NameKeyType tabButtonIDs[TAB_COUNT] = { NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID };
-static GameWindow *tabButtons[TAB_COUNT] = { nullptr, nullptr, nullptr, nullptr };
-static GameWindow *tabPanels[TAB_COUNT] = { nullptr, nullptr, nullptr, nullptr };
+static NameKeyType tabButtonIDs[TAB_COUNT] = {};
+static GameWindow *tabButtons[TAB_COUNT] = {};
+static GameWindow *tabPanels[TAB_COUNT] = {};
 static std::vector<TabChildEntry> tabChildren[TAB_COUNT];
-static Int tabScrollOffsets[TAB_COUNT] = { 0, 0, 0, 0 };
+static Int tabScrollOffsets[TAB_COUNT] = {};
 static TabIndex currentTab = TAB_CAMERA;
 static Int currentMaxScroll = 0;
 
@@ -119,6 +122,7 @@ static GameWindow *labelGraphicsDriverActive = nullptr;
 static GameWindow *comboAudioDriver = nullptr;
 static GameWindow *labelAudioDriverActive = nullptr;
 static GameWindow *labelControlsEmpty = nullptr;
+static GameWindow *comboSimulationRate = nullptr;
 
 static GameWindow *buttonDefaults = nullptr;
 static GameWindow *buttonAccept = nullptr;
@@ -515,6 +519,15 @@ static void saveOptions()
 		}
 	}
 
+	// GeneralsX @feature Captain97r 12/12/2026 Never copy the active match or replay rate into the user's preference.
+	if (comboSimulationRate && comboSimulationRate->winGetEnabled())
+	{
+		Int selectedIndex = -1;
+		GadgetComboBoxGetSelectedPos(comboSimulationRate, &selectedIndex);
+		if (selectedIndex == 0 || selectedIndex == 1)
+			pref->setNativeSimulationRate(selectedIndex == 1 ? 60 : 30);
+	}
+
 	pref->write();
 }
 
@@ -556,6 +569,9 @@ static void setDefaults()
 
 	if (comboAudioDriver)
 		GadgetComboBoxSetSelectedPos(comboAudioDriver, 0);
+
+	if (comboSimulationRate && comboSimulationRate->winGetEnabled())
+		GadgetComboBoxSetSelectedPos(comboSimulationRate, DefaultSimulationRate == 60 ? 1 : 0);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -568,16 +584,19 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	tabButtonIDs[TAB_GRAPHICS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabGraphics");
 	tabButtonIDs[TAB_AUDIO] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabAudio");
 	tabButtonIDs[TAB_CONTROLS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabControls");
+	tabButtonIDs[TAB_GAMEPLAY] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabGameplay");
 
 	tabButtons[TAB_CAMERA] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_CAMERA]);
 	tabButtons[TAB_GRAPHICS] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_GRAPHICS]);
 	tabButtons[TAB_AUDIO] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_AUDIO]);
 	tabButtons[TAB_CONTROLS] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_CONTROLS]);
+	tabButtons[TAB_GAMEPLAY] = TheWindowManager->winGetWindowFromId(nullptr, tabButtonIDs[TAB_GAMEPLAY]);
 
 	tabPanels[TAB_CAMERA] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabCamera"));
 	tabPanels[TAB_GRAPHICS] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabGraphics"));
 	tabPanels[TAB_AUDIO] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabAudio"));
 	tabPanels[TAB_CONTROLS] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabControls"));
+	tabPanels[TAB_GAMEPLAY] = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:PanelTabGameplay"));
 
 	sliderTabScrollID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderTabScroll");
 	sliderTabScroll = TheWindowManager->winGetWindowFromId(nullptr, sliderTabScrollID);
@@ -612,6 +631,7 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	comboAudioDriver = TheWindowManager->winGetWindowFromId(nullptr, comboAudioDriverID);
 	labelAudioDriverActive = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelAudioDriverActive"));
 	labelControlsEmpty = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelControlsEmpty"));
+	comboSimulationRate = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ComboSimulationRate"));
 
 	buttonDefaults = TheWindowManager->winGetWindowFromId(nullptr, buttonDefaultsID);
 	buttonAccept = TheWindowManager->winGetWindowFromId(nullptr, buttonAcceptID);
@@ -700,12 +720,26 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	populateGraphicsDriverCombo();
 	populateAudioDriverCombo();
 
+	// GeneralsX @feature Captain97r 12/12/2026 Show the active rate read-only during a match or replay.
+	if (comboSimulationRate)
+	{
+		const Bool inMatch = TheGameLogic->isInInteractiveGame();
+		const Int rate = inMatch ? getSimulationRate() : pref->getNativeSimulationRate();
+		const Color itemColor = GameMakeColor(255, 255, 255, 255);
+		GadgetComboBoxReset(comboSimulationRate);
+		GadgetComboBoxAddEntry(comboSimulationRate, L"30 Hz", itemColor);
+		GadgetComboBoxAddEntry(comboSimulationRate, L"60 Hz", itemColor);
+		GadgetComboBoxSetSelectedPos(comboSimulationRate, rate == 60 ? 1 : 0);
+		comboSimulationRate->winEnable(!inMatch);
+	}
+
 	// Localized texts
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelTitle", "GUI:GeneralsXTitle");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabCamera", "GUI:GeneralsXTabCamera");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabGraphics", "GUI:GeneralsXTabGraphics");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabAudio", "GUI:GeneralsXTabAudio");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabControls", "GUI:GeneralsXTabControls");
+	setButtonTextSafe("GeneralsXMenu.wnd:ButtonTabGameplay", "GUI:GeneralsXTabGameplay");
 
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelCameraTitle", "GUI:SagePatchOptions");
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelDrawDistance", "GUI:DrawDistance");
@@ -728,6 +762,10 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelControlsTitle", "GUI:ControlsOptions");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckCommandDragScroll", "GUI:CommandDragScroll");
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelControlsEmpty", "GUI:ControlsNoPlatformOptions");
+
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelGameplayTitle", "GUI:SimulationSettings");
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelSimulationRate", "GUI:SimulationRate");
+	setStaticTextSafe("GeneralsXMenu.wnd:LabelSimulationRateNote", "GUI:SimulationRateNote");
 
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckUltrawideHorPlus", "GUI:UltrawideHorPlus");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckUltrawideUI", "GUI:UltrawideUI");
@@ -781,6 +819,7 @@ void GeneralsXMenuShutdown(WindowLayout *layout, void *userData)
 	comboAudioDriver = nullptr;
 	labelAudioDriverActive = nullptr;
 	labelControlsEmpty = nullptr;
+	comboSimulationRate = nullptr;
 
 	buttonDefaults = nullptr;
 	buttonAccept = nullptr;
@@ -804,6 +843,7 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 			tabButtonIDs[TAB_GRAPHICS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabGraphics");
 			tabButtonIDs[TAB_AUDIO] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabAudio");
 			tabButtonIDs[TAB_CONTROLS] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabControls");
+			tabButtonIDs[TAB_GAMEPLAY] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabGameplay");
 			sliderTabScrollID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderTabScroll");
 			buttonDefaultsID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonDefaults");
 			buttonAcceptID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonAccept");

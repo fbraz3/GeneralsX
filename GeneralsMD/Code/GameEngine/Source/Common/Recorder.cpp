@@ -51,6 +51,7 @@
 #include "Common/RandomValue.h"
 #include "Common/CRCDebug.h"
 #include "Common/OptionPreferences.h"
+#include "Common/GameState.h"
 #include "Common/version.h"
 #include <Utility/bit_adapter.h>
 
@@ -71,7 +72,8 @@ extern NGMPGame* TheNGMPGame;
 constexpr const UnsignedInt replayBufferBytes = 8192;
 
 // GeneralsX @feature Captain97r 26/11/2026 Use the build-specific replay signature, storage directory, and CRC interval for its simulation clock.
-Int REPLAY_CRC_INTERVAL = GameInfo::defaultCRCInterval;
+// GeneralsX @feature Captain97r 12/12/2026 Zero requests the current world's interval. Explicit command-line intervals remain in ticks.
+Int REPLAY_CRC_INTERVAL = 0;
 
 const char *replayExtention = ".rep";
 const char *lastReplayFileName = "00000000";	// a name the user is unlikely to ever type, but won't cause panic & confusion
@@ -547,7 +549,9 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 	m_mode = RECORDERMODETYPE_RECORD;
 	m_originalGameMode = originalGameMode;
 
-	AsciiString filepath = getReplayDir();
+	// GeneralsX @feature Captain97r 12/12/2026 The recorder processes MSG_NEW_GAME before the map starts. Latch one rate for both.
+	m_recordingSimulationRate = originalGameMode == GAME_SKIRMISH ? TheGameState->takeOfflineSimulationRate() : DefaultSimulationRate;
+	AsciiString filepath = getRecordingDir();
 
 	// We have to make sure the replay dir exists.
 	TheFileSystem->createDirectory(filepath);
@@ -561,7 +565,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 		return;
 	}
 	// TheSuperHackers @info the null terminator needs to be ignored to maintain retail replay file layout
-	m_file->writeFormat("%s", SimulationFileProfile::replaySignature);
+	m_file->writeFormat("%s", SimulationFileProfile::replaySignatureForRate(m_recordingSimulationRate));
 
 	//
 	// save space for stats to be filled in.
@@ -641,7 +645,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 	{
     if(TheSkirmishGameInfo)
     {
-			TheSkirmishGameInfo->setCRCInterval(REPLAY_CRC_INTERVAL);
+			TheSkirmishGameInfo->setCRCInterval(REPLAY_CRC_INTERVAL, GameInfo::crcIntervalForRate(m_recordingSimulationRate));
       theSlotList = GameInfoToAsciiString(TheSkirmishGameInfo);
       DEBUG_LOG(("GameInfo String: %s",theSlotList.str()));
 			localIndex = 0;
@@ -649,7 +653,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
     else
     {
 		  // single player.  format the generic (empty) slotlist
-			m_gameInfo.setCRCInterval(REPLAY_CRC_INTERVAL);
+			m_gameInfo.setCRCInterval(REPLAY_CRC_INTERVAL, GameInfo::crcIntervalForRate(m_recordingSimulationRate));
 		  theSlotList = GameInfoToAsciiString(&m_gameInfo);
     }
 	}
@@ -760,7 +764,7 @@ void RecorderClass::archiveReplay(AsciiString fileName)
 	archiveFileName.format("%04d%02d%02d_%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 
 	AsciiString extension = getReplayExtention();
-	AsciiString sourcePath = getReplayDir();
+	AsciiString sourcePath = getRecordingDir();
 	sourcePath.concat(fileName);
 
 	if (!sourcePath.endsWith(extension))
@@ -1789,14 +1793,14 @@ AsciiString RecorderClass::getReplayPathForRead(const AsciiString& filenameOrPat
 /**
  * returns the directory that holds the archived replay files.
  */
-AsciiString RecorderClass::getReplayArchiveDir()
+AsciiString RecorderClass::getReplayArchiveDir() const
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so archived replays are stored in the actual directory.
 	tmp.concat("ArchivedReplays");
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	tmp.concat("60Hz");
-#endif
+	// GeneralsX @feature Captain97r 12/12/2026 Archive the last game alongside other recordings of the same rate.
+	if (m_recordingSimulationRate == 60)
+		tmp.concat("60Hz");
 #ifdef _WIN32
 	tmp.concat('\\');
 #else
