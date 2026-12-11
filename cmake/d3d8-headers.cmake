@@ -32,7 +32,7 @@ if(SAGE_USE_DX8)
             set_target_properties(d3d8lib PROPERTIES INTERFACE_LINK_LIBRARIES "${_dx8_link_libs}")
         endif()
     endif()
-    set(SAGE_D3D8_HEADER_INCLUDE_DIRS "${dx8_SOURCE_DIR}/include" CACHE INTERNAL "Direct3D 8 API header include directories")
+    set(SAGE_D3D8_HEADER_INCLUDE_DIRS "${dx8_SOURCE_DIR}" CACHE INTERNAL "Direct3D 8 API header include directories")
     target_include_directories(d3d8_headers INTERFACE ${SAGE_D3D8_HEADER_INCLUDE_DIRS})
     message(STATUS "Using DirectX 8 SDK (Windows native): ${dx8_SOURCE_DIR}")
 

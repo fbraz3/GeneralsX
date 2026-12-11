@@ -35,6 +35,7 @@
 #endif
 
 #include <cstdio>
+#include <string>
 
 namespace GeneralsX
 {

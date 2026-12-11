@@ -95,7 +95,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		"Metal (Native)",
 		"macOS Metal",
 		kSupportedPlatforms,
-		80,
+		100,
 		true,
 		{
 			false, // supportsNativeMSAA

@@ -102,7 +102,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		"Vulkan (Native)",
 		"Vulkan 1.1+",
 		kSupportedPlatforms,
-		70,
+		100,
 		true,
 		{
 			false,             // supportsNativeMSAA

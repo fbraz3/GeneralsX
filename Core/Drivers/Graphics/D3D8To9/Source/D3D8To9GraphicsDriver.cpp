@@ -34,6 +34,7 @@
 #endif
 
 #include <cstdio>
+#include <string>
 
 namespace GeneralsX
 {
@@ -93,7 +94,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		"Direct3D 9 (d3d8to9)",
 		"Direct3D 9",
 		kSupportedPlatforms,
-		100,
+		80,
 		true,
 		{
 			false, // supportsNativeMSAA (d3d8to9 renders without MSAA)

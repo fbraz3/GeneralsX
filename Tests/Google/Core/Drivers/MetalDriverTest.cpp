@@ -42,7 +42,7 @@ TEST(MetalDriverTest, DescriptorRegisteredWithPriorityAliasAndUI)
 	ASSERT_NE(it, drivers.end());
 	const GeneralsX::Graphics::GraphicsDriverDescriptor *desc = *it;
 	EXPECT_STREQ(desc->alias, "mtl");
-	EXPECT_EQ(desc->defaultPriority, 80);
+	EXPECT_EQ(desc->defaultPriority, 100);
 	EXPECT_TRUE(desc->selectableInUI);
 	EXPECT_TRUE(desc->caps.needsHighPixelDensity);
 	EXPECT_FALSE(desc->caps.needsVulkanLoader);

@@ -230,7 +230,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 #endif
 		"Vulkan 1.1+ (MoltenVK on macOS)",
 		kSupportedPlatforms,
-		100,
+		80,
 		true,
 		{
 			true,  // supportsNativeMSAA

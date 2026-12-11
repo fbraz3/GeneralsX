@@ -40,7 +40,7 @@ TEST(VulkanDriverTest, DescriptorRegisteredWithPriorityAliasAndUI)
 	ASSERT_NE(it, drivers.end());
 	const GeneralsX::Graphics::GraphicsDriverDescriptor *desc = *it;
 	EXPECT_STREQ(desc->alias, "vk");
-	EXPECT_EQ(desc->defaultPriority, 70);
+	EXPECT_EQ(desc->defaultPriority, 100);
 	EXPECT_TRUE(desc->selectableInUI);
 	EXPECT_TRUE(desc->caps.needsVulkanLoader);
 	EXPECT_STREQ(GeneralsX::Graphics::getGraphicsDriverDisplayName("vulkan"), "Vulkan (Native)");

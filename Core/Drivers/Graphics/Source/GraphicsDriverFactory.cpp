@@ -35,6 +35,10 @@
 #include "D3D8To9GraphicsDriver.h"
 #endif
 
+#ifdef SAGE_GFX_D3D11
+#include "D3D11GraphicsDriver.h"
+#endif
+
 #ifdef SAGE_GFX_D3D8_NATIVE
 #include "D3D8NativeGraphicsDriver.h"
 #endif
@@ -246,6 +250,9 @@ const std::vector<const GraphicsDriverDescriptor *> &getRegisteredGraphicsDriver
 #endif
 #ifdef SAGE_GFX_D3D8TO9
 		list.push_back(&D3D8To9::getDriverDescriptor());
+#endif
+#ifdef SAGE_GFX_D3D11
+		list.push_back(&D3D11::getDriverDescriptor());
 #endif
 #ifdef SAGE_GFX_WEBGPU
 		list.push_back(&WebGPU::getDriverDescriptor());

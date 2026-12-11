@@ -5,6 +5,7 @@ set(COREI_GOOGLETEST_SRC
     Drivers/D3D8FrontendTest.cpp
     Drivers/D3D8ShaderIRTest.cpp
     Drivers/D3D8VertexLayoutTest.cpp
+    Drivers/D3D11DriverTest.cpp
     Drivers/GpuSelectionTest.cpp
     Drivers/GraphicsDriverFactoryTest.cpp
     Drivers/MetalDriverTest.cpp
@@ -45,6 +46,12 @@ if(SAGE_USE_MINIAUDIO AND RTS_BUILD_OPTION_FFMPEG AND NOT EMSCRIPTEN)
     )
     target_link_libraries(corei_googletest INTERFACE
         miniaudio_lib
+    )
+endif()
+
+if(SAGE_GFX_D3D11)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/D3D11/Include
     )
 endif()
 

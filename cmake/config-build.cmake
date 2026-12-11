@@ -57,6 +57,7 @@ add_feature_info(MiniAudioAudio SAGE_USE_MINIAUDIO "Using MiniAudio for audio (L
 add_feature_info(GameSpySupport SAGE_USE_GAMESPY "Using legacy GameSpy networking")
 add_feature_info(DXVKGraphics SAGE_GFX_DXVK "Using DXVK graphics driver (Direct3D 8 -> Vulkan)")
 add_feature_info(D3D8To9Graphics SAGE_GFX_D3D8TO9 "Using embedded d3d8to9 graphics driver (Direct3D 8 -> Direct3D 9)")
+add_feature_info(D3D11Graphics SAGE_GFX_D3D11 "Native Windows Direct3D 11 graphics driver")
 add_feature_info(D3D8NativeGraphics SAGE_GFX_D3D8_NATIVE "Using native Windows Direct3D 8 (D3D8.DLL) graphics driver")
 add_feature_info(OpenGLGraphics SAGE_GFX_OPENGL "Using native OpenGL 3.3 Core graphics driver")
 add_feature_info(MetalGraphics SAGE_GFX_METAL "Native macOS Metal graphics driver")
@@ -178,6 +179,10 @@ endif()
 
 if(SAGE_GFX_D3D8TO9)
     target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D8TO9)
+endif()
+
+if(SAGE_GFX_D3D11)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_D3D11)
 endif()
 
 if(SAGE_GFX_D3D8_NATIVE)

@@ -43,6 +43,10 @@ if(SAGE_GFX_D3D8TO9)
     add_subdirectory(D3D8To9)
 endif()
 
+if(SAGE_GFX_D3D11)
+    add_subdirectory(D3D11)
+endif()
+
 if(SAGE_GFX_D3D8_NATIVE)
     add_subdirectory(D3D8Native)
 endif()
