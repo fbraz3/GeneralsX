@@ -49,6 +49,7 @@ RHI::GfxPixelFormat toCompressedGfxFormat(D3DFORMAT format);
 void decode565(uint16_t value, uint8_t rgba[4]);
 void decodeDXT(const uint8_t *source, uint32_t width, uint32_t height, D3DFORMAT format, std::vector<uint8_t> &rgba);
 void convertToRGBA8(const uint8_t *source, uint32_t width, uint32_t height, D3DFORMAT format, std::vector<uint8_t> &rgba);
+bool convertFromRGBA8(const uint8_t *rgba, uint32_t srcPitch, uint32_t width, uint32_t height, D3DFORMAT dstFormat, uint8_t *dst, uint32_t dstPitch);
 
 } // namespace Common
 } // namespace Graphics

@@ -174,11 +174,73 @@ RHI::GfxAddressMode mapAddressMode(DWORD address)
 	switch (address)
 	{
 		case D3DTADDRESS_MIRROR:     return RHI::GfxAddressMode::Mirror;
+		case D3DTADDRESS_BORDER:     return RHI::GfxAddressMode::Border;
 		case D3DTADDRESS_CLAMP:
-		case D3DTADDRESS_BORDER:
 		case D3DTADDRESS_MIRRORONCE: return RHI::GfxAddressMode::Clamp;
 		default:                     return RHI::GfxAddressMode::Wrap;
 	}
+}
+
+RHI::GfxBlendOp mapBlendOp(DWORD op)
+{
+	switch (op)
+	{
+		case D3DBLENDOP_SUBTRACT:    return RHI::GfxBlendOp::Subtract;
+		case D3DBLENDOP_REVSUBTRACT: return RHI::GfxBlendOp::RevSubtract;
+		case D3DBLENDOP_MIN:         return RHI::GfxBlendOp::Min;
+		case D3DBLENDOP_MAX:         return RHI::GfxBlendOp::Max;
+		default:                     return RHI::GfxBlendOp::Add;
+	}
+}
+
+RHI::GfxFillMode mapFillMode(DWORD mode)
+{
+	switch (mode)
+	{
+		case D3DFILL_WIREFRAME: return RHI::GfxFillMode::Wireframe;
+		case D3DFILL_POINT:     return RHI::GfxFillMode::Point;
+		default:                return RHI::GfxFillMode::Solid;
+	}
+}
+
+uint32_t computePixelShaderDwordCount(const DWORD *function)
+{
+	if (!function || function[0] < D3DPS_VERSION(1, 0) || function[0] > D3DPS_VERSION(1, 4))
+	{
+		return 0u;
+	}
+	constexpr uint32_t kMaxTokens = 4096u;
+	constexpr DWORD kParamBit = 0x80000000u;
+	constexpr DWORD kOpComment = 0xFFFEu;
+	constexpr DWORD kOpDef = 81u;
+	for (uint32_t i = 1u; i < kMaxTokens;)
+	{
+		const DWORD token = function[i++];
+		if (token == 0x0000FFFFu)
+		{
+			return i;
+		}
+		if ((token & kParamBit) != 0u)
+		{
+			continue;
+		}
+		const DWORD op = token & 0x0000FFFFu;
+		uint32_t extra = 0u;
+		if (op == kOpComment)
+		{
+			extra = (token >> 16) & 0x7FFFu;
+		}
+		else if (op == kOpDef)
+		{
+			extra = 5u;
+		}
+		if (i + extra > kMaxTokens)
+		{
+			return 0u;
+		}
+		i += extra;
+	}
+	return 0u;
 }
 
 RHI::GfxFilterMode mapFilterMode(DWORD filter)
@@ -228,6 +290,7 @@ private:
 	DWORD m_priority = 0;
 	RHI::BufferHandle m_gpuBuffer = RHI::kInvalidBuffer;
 	bool m_locked = false;
+	bool m_directMapped = false;
 	UINT m_lockOffset = 0;
 	UINT m_lockSize = 0;
 	DWORD m_lockFlags = 0;
@@ -269,6 +332,7 @@ private:
 	DWORD m_priority = 0;
 	RHI::BufferHandle m_gpuBuffer = RHI::kInvalidBuffer;
 	bool m_locked = false;
+	bool m_directMapped = false;
 	UINT m_lockOffset = 0;
 	UINT m_lockSize = 0;
 	DWORD m_lockFlags = 0;
@@ -285,7 +349,7 @@ struct TextureLevel
 class D3D8Surface final : public IDirect3DSurface8
 {
 public:
-	D3D8Surface(D3D8Device *device, UINT width, UINT height, D3DFORMAT format, DWORD usage, D3DPOOL pool, bool retainDevice = true);
+	D3D8Surface(D3D8Device *device, UINT width, UINT height, D3DFORMAT format, DWORD usage, D3DPOOL pool, bool retainDevice = true, D3DMULTISAMPLE_TYPE multiSample = D3DMULTISAMPLE_NONE);
 	D3D8Surface(D3D8Texture *texture, UINT level);
 	~D3D8Surface();
 
@@ -306,10 +370,17 @@ public:
 	D3DFORMAT format() const { return m_format; }
 	UINT width() const { return level().width; }
 	UINT height() const { return level().height; }
+	DWORD usage() const { return m_usage; }
+	D3DPOOL pool() const { return m_pool; }
+	D3D8Texture *parentTexture() const { return m_texture; }
+	UINT textureLevel() const { return m_level; }
+	bool hasGpuResource() const;
 	RHI::TextureHandle ensureRenderHandle(uint32_t &outMipLevel);
+	RHI::TextureHandle resolveGpuHandleForCopy(const D3D8Surface *backBuffer, uint32_t &outMipLevel);
 	void releaseGpuResource();
 	void detachDevice() { m_device = nullptr; m_retainsDevice = false; }
 	void markDirty();
+	void markCleanGpuOnly();
 
 private:
 	ULONG m_refs = 1;
@@ -319,6 +390,7 @@ private:
 	D3DFORMAT m_format;
 	DWORD m_usage;
 	D3DPOOL m_pool;
+	D3DMULTISAMPLE_TYPE m_multiSampleType = D3DMULTISAMPLE_NONE;
 	TextureLevel m_storage;
 	bool m_retainsDevice = true;
 	RHI::TextureHandle m_gpuTexture = RHI::kInvalidTexture;
@@ -348,18 +420,22 @@ public:
 	HRESULT STDMETHODCALLTYPE GetSurfaceLevel(UINT level, IDirect3DSurface8 **surface) override;
 	HRESULT STDMETHODCALLTYPE LockRect(UINT level, D3DLOCKED_RECT *lockedRect, const RECT *rect, DWORD flags) override;
 	HRESULT STDMETHODCALLTYPE UnlockRect(UINT level) override;
-	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { m_dirty = true; return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *) override { markDirty(); return D3D_OK; }
 
 	TextureLevel &level(UINT index) { return m_levels[index]; }
 	const TextureLevel &level(UINT index) const { return m_levels[index]; }
 	D3DFORMAT format() const { return m_format; }
+	DWORD usage() const { return m_usage; }
+	D3DPOOL pool() const { return m_pool; }
 	bool isDepthStencil() const
 	{
 		return (m_usage & D3DUSAGE_DEPTHSTENCIL) != 0 || isDepthStencilFormat(m_format);
 	}
+	bool hasGpuHandle() const { return m_gpuHandle != RHI::kInvalidTexture; }
 	RHI::TextureHandle gpuHandle();
 	void copyFrom(const D3D8Texture &source);
-	void markDirty() { m_dirty = true; }
+	void markDirty() { std::fill(m_dirtyLevels.begin(), m_dirtyLevels.end(), 1u); }
+	void markCleanGpuOnly() { std::fill(m_dirtyLevels.begin(), m_dirtyLevels.end(), 0u); }
 
 private:
 	bool upload();
@@ -367,12 +443,13 @@ private:
 	ULONG m_refs = 1;
 	D3D8Device *m_device;
 	std::vector<TextureLevel> m_levels;
+	std::vector<uint8_t> m_dirtyLevels;
+	std::vector<uint8_t> m_lockedReadOnly;
 	DWORD m_usage;
 	D3DFORMAT m_format;
 	D3DPOOL m_pool;
 	DWORD m_priority = 0;
 	DWORD m_lod = 0;
-	bool m_dirty = true;
 	RHI::TextureHandle m_gpuHandle = RHI::kInvalidTexture;
 };
 
@@ -386,7 +463,7 @@ public:
 	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **output) override;
 	ULONG STDMETHODCALLTYPE AddRef() override;
 	ULONG STDMETHODCALLTYPE Release() override;
-	HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override { return D3D_OK; }
+	HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override;
 	UINT STDMETHODCALLTYPE GetAvailableTextureMem() override;
 	HRESULT STDMETHODCALLTYPE ResourceManagerDiscardBytes(DWORD) override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D8 **direct3D) override;
@@ -401,7 +478,7 @@ public:
 	HRESULT STDMETHODCALLTYPE Present(const RECT *, const RECT *, HWND, const RGNDATA *) override;
 	HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT, D3DBACKBUFFER_TYPE, IDirect3DSurface8 **surface) override;
 	HRESULT STDMETHODCALLTYPE GetRasterStatus(D3DRASTER_STATUS *status) override;
-	void STDMETHODCALLTYPE SetGammaRamp(DWORD, const D3DGAMMARAMP *) override {}
+	void STDMETHODCALLTYPE SetGammaRamp(DWORD, const D3DGAMMARAMP *ramp) override;
 	void STDMETHODCALLTYPE GetGammaRamp(D3DGAMMARAMP *ramp) override;
 	HRESULT STDMETHODCALLTYPE CreateTexture(UINT width, UINT height, UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **texture) override;
 	HRESULT STDMETHODCALLTYPE CreateVolumeTexture(UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DVolumeTexture8 **) override { return D3DERR_INVALIDCALL; }
@@ -413,13 +490,13 @@ public:
 	HRESULT STDMETHODCALLTYPE CreateImageSurface(UINT width, UINT height, D3DFORMAT format, IDirect3DSurface8 **surface) override;
 	HRESULT STDMETHODCALLTYPE CopyRects(IDirect3DSurface8 *source, const RECT *sourceRects, UINT rectCount, IDirect3DSurface8 *destination, const POINT *destinationPoints) override;
 	HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture8 *source, IDirect3DBaseTexture8 *destination) override;
-	HRESULT STDMETHODCALLTYPE GetFrontBuffer(IDirect3DSurface8 *) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE GetFrontBuffer(IDirect3DSurface8 *destSurface) override;
 	HRESULT STDMETHODCALLTYPE SetRenderTarget(IDirect3DSurface8 *renderTarget, IDirect3DSurface8 *depthStencil) override;
 	HRESULT STDMETHODCALLTYPE GetRenderTarget(IDirect3DSurface8 **renderTarget) override;
 	HRESULT STDMETHODCALLTYPE GetDepthStencilSurface(IDirect3DSurface8 **depthStencil) override;
 	HRESULT STDMETHODCALLTYPE BeginScene() override;
 	HRESULT STDMETHODCALLTYPE EndScene() override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE Clear(DWORD, const D3DRECT *, DWORD flags, D3DCOLOR color, float z, DWORD stencil) override;
+	HRESULT STDMETHODCALLTYPE Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil) override;
 	HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *matrix) override;
 	HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix) override;
 	HRESULT STDMETHODCALLTYPE MultiplyTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *matrix) override;
@@ -431,16 +508,16 @@ public:
 	HRESULT STDMETHODCALLTYPE GetLight(DWORD index, D3DLIGHT8 *light) override;
 	HRESULT STDMETHODCALLTYPE LightEnable(DWORD index, D3D8Bool enable) override;
 	HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD index, D3D8Bool *enable) override;
-	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, const float *) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float *) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD index, const float *plane) override;
+	HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD index, float *plane) override;
 	HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD value) override;
 	HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE state, DWORD *value) override;
-	HRESULT STDMETHODCALLTYPE BeginStateBlock() override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE EndStateBlock(DWORD *token) override { if (token) *token = 1; return token ? D3D_OK : D3DERR_INVALIDCALL; }
-	HRESULT STDMETHODCALLTYPE ApplyStateBlock(DWORD) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE CaptureStateBlock(DWORD) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE DeleteStateBlock(DWORD) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE, DWORD *token) override { if (token) *token = 1; return token ? D3D_OK : D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE BeginStateBlock() override;
+	HRESULT STDMETHODCALLTYPE EndStateBlock(DWORD *token) override;
+	HRESULT STDMETHODCALLTYPE ApplyStateBlock(DWORD token) override;
+	HRESULT STDMETHODCALLTYPE CaptureStateBlock(DWORD token) override;
+	HRESULT STDMETHODCALLTYPE DeleteStateBlock(DWORD token) override;
+	HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE type, DWORD *token) override;
 	HRESULT STDMETHODCALLTYPE SetClipStatus(const D3DCLIPSTATUS8 *) override { return D3D_OK; }
 	HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS8 *) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE GetTexture(DWORD stage, IDirect3DBaseTexture8 **texture) override;
@@ -474,8 +551,8 @@ public:
 	HRESULT STDMETHODCALLTYPE SetPixelShader(DWORD handle) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShader(DWORD *handle) override { if (handle) *handle = m_pixelShader; return handle ? D3D_OK : D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE DeletePixelShader(DWORD handle) override;
-	HRESULT STDMETHODCALLTYPE SetPixelShaderConstant(DWORD, const void *, DWORD) override { return D3D_OK; }
-	HRESULT STDMETHODCALLTYPE GetPixelShaderConstant(DWORD, void *, DWORD) override { return D3DERR_INVALIDCALL; }
+	HRESULT STDMETHODCALLTYPE SetPixelShaderConstant(DWORD startRegister, const void *data, DWORD count) override;
+	HRESULT STDMETHODCALLTYPE GetPixelShaderConstant(DWORD startRegister, void *data, DWORD count) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderFunction(DWORD, void *, DWORD *) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT, const float *, const D3DRECTPATCH_INFO *) override { return D3DERR_INVALIDCALL; }
 	HRESULT STDMETHODCALLTYPE DrawTriPatch(UINT, const float *, const D3DTRIPATCH_INFO *) override { return D3DERR_INVALIDCALL; }
@@ -496,7 +573,7 @@ private:
 	RHI::GfxVertexUniforms buildVertexUniforms() const;
 	bool canUseGpuFixedFunctionDraw(D3DPRIMITIVETYPE type) const;
 	RHI::GfxSwapchainDesc buildSwapchainDesc(const D3DPRESENT_PARAMETERS &params, HWND window) const;
-	HRESULT ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil);
+	HRESULT ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil, DWORD rectCount = 0, const D3DRECT *rects = nullptr);
 	HRESULT draw(D3DPRIMITIVETYPE type, const void *vertexData, UINT vertexCount, UINT stride, const void *indexData, D3DFORMAT indexFormat, UINT indexCount, UINT baseVertex);
 	RHI::GfxCanonicalVertex convertVertex(const uint8_t *source, UINT stride) const;
 	UINT vertexCountFor(D3DPRIMITIVETYPE type, UINT primitiveCount) const;
@@ -518,13 +595,51 @@ private:
 	D3D8IndexBuffer *m_indexBuffer = nullptr;
 	UINT m_vertexStride = 0;
 	UINT m_baseVertex = 0;
+	struct StoredVertexShader
+	{
+		VertexShaderProgram program;
+		RHI::VertexShaderHandle backendHandle = RHI::kInvalidVertexShader;
+	};
+	struct StateBlockData
+	{
+		std::unordered_map<DWORD, DWORD> renderStates;
+		std::unordered_map<DWORD, DWORD> textureStageStates;
+		std::unordered_map<DWORD, D3DMATRIX> transforms;
+		bool hasMaterial = false;
+		D3DMATERIAL8 material = {};
+		std::unordered_map<DWORD, D3DLIGHT8> lights;
+		std::unordered_map<DWORD, D3D8Bool> lightEnabled;
+		bool hasViewport = false;
+		D3DVIEWPORT8 viewport = {};
+		std::unordered_map<DWORD, std::array<float, 4>> clipPlanes;
+		bool hasVertexShader = false;
+		DWORD vertexShader = D3DFVF_XYZ;
+		bool hasPixelShader = false;
+		DWORD pixelShader = 0;
+		std::unordered_map<DWORD, std::array<float, 4>> vsConstants;
+		std::unordered_map<DWORD, std::array<float, 4>> psConstants;
+		std::unordered_map<DWORD, D3D8Texture *> textures;
+	};
 	DWORD m_vertexShader = D3DFVF_XYZ;
 	DWORD m_nextVertexShader = 1;
-	std::unordered_map<DWORD, VertexShaderProgram> m_vertexShaders;
+	std::unordered_map<DWORD, StoredVertexShader> m_vertexShaders;
 	std::array<std::array<float, 4>, 96> m_vertexShaderConstants = {};
+	bool m_recordingStateBlock = false;
+	StateBlockData m_recordedStateBlock;
+	DWORD m_nextStateBlock = 1;
+	std::unordered_map<DWORD, StateBlockData> m_stateBlocks;
+	struct StoredPixelShader
+	{
+		PixelShaderProgram fixedProgram;
+		RHI::PixelShaderHandle backendHandle = RHI::kInvalidPixelShader;
+		std::vector<uint32_t> bytecode;
+	};
 	DWORD m_pixelShader = 0;
 	DWORD m_nextPixelShader = 1;
-	std::unordered_map<DWORD, PixelShaderProgram> m_pixelShaders;
+	std::unordered_map<DWORD, StoredPixelShader> m_pixelShaders;
+	std::array<std::array<float, 4>, 8> m_pixelShaderConstants = {};
+	std::array<std::array<float, 4>, 6> m_clipPlanes = {};
+	D3DGAMMARAMP m_gammaRamp = {};
 	D3D8Surface *m_backBuffer = nullptr;
 	D3D8Surface *m_depthSurface = nullptr;
 	D3D8Surface *m_renderTarget = nullptr;
@@ -533,6 +648,7 @@ private:
 	std::vector<uint32_t> m_scratchIndices;
 	mutable RHI::GfxVertexUniforms m_cachedVertexUniforms;
 	mutable bool m_vertexUniformsDirty = true;
+	mutable uint32_t m_vertexUniformVersion = 1u;
 };
 
 class D3D8Direct3D final : public IDirect3D8
@@ -629,6 +745,17 @@ D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3
 	m_renderStates[D3DRS_FOGTABLEMODE] = D3DFOG_NONE;
 	m_renderStates[D3DRS_FOGVERTEXMODE] = D3DFOG_NONE;
 	m_renderStates[D3DRS_RANGEFOGENABLE] = FALSE;
+	m_renderStates[D3DRS_FILLMODE] = D3DFILL_SOLID;
+	m_renderStates[D3DRS_BLENDOP] = D3DBLENDOP_ADD;
+	m_renderStates[D3DRS_ZBIAS] = 0;
+	m_renderStates[D3DRS_CLIPPLANEENABLE] = 0;
+	for (UINT index = 0; index < 256; ++index)
+	{
+		const WORD value = static_cast<WORD>(index * 257);
+		m_gammaRamp.red[index] = value;
+		m_gammaRamp.green[index] = value;
+		m_gammaRamp.blue[index] = value;
+	}
 	for (UINT stageIndex = 0; stageIndex < m_textureStates.size(); ++stageIndex)
 	{
 		auto &stage = m_textureStates[stageIndex];
@@ -641,9 +768,11 @@ D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3
 		stage[D3DTSS_COLOROP] = stageIndex == 0 ? D3DTOP_MODULATE : D3DTOP_DISABLE;
 		stage[D3DTSS_COLORARG1] = D3DTA_TEXTURE;
 		stage[D3DTSS_COLORARG2] = D3DTA_DIFFUSE;
+		stage[D3DTSS_COLORARG0] = D3DTA_CURRENT;
 		stage[D3DTSS_ALPHAOP] = stageIndex == 0 ? D3DTOP_MODULATE : D3DTOP_DISABLE;
 		stage[D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
 		stage[D3DTSS_ALPHAARG2] = D3DTA_DIFFUSE;
+		stage[D3DTSS_ALPHAARG0] = D3DTA_CURRENT;
 	}
 }
 
@@ -693,6 +822,38 @@ D3D8Device::~D3D8Device()
 		m_depthSurface->Release();
 		m_depthSurface = nullptr;
 	}
+	for (const auto &entry : m_pixelShaders)
+	{
+		if (entry.second.backendHandle != RHI::kInvalidPixelShader)
+		{
+			m_backend->destroyPixelShader(entry.second.backendHandle);
+		}
+	}
+	m_pixelShaders.clear();
+	for (const auto &entry : m_vertexShaders)
+	{
+		if (entry.second.backendHandle != RHI::kInvalidVertexShader)
+		{
+			m_backend->destroyVertexShader(entry.second.backendHandle);
+		}
+	}
+	m_vertexShaders.clear();
+	auto releaseSbTextures = [](StateBlockData &sb) {
+		for (auto &texEntry : sb.textures)
+		{
+			if (texEntry.second)
+			{
+				texEntry.second->Release();
+			}
+		}
+		sb.textures.clear();
+	};
+	releaseSbTextures(m_recordedStateBlock);
+	for (auto &sbEntry : m_stateBlocks)
+	{
+		releaseSbTextures(sbEntry.second);
+	}
+	m_stateBlocks.clear();
 	m_backend->destroyDevice();
 	m_parent->Release();
 }
@@ -711,18 +872,35 @@ RHI::GfxSwapchainDesc D3D8Device::buildSwapchainDesc(const D3DPRESENT_PARAMETERS
 	desc.height = params.BackBufferHeight ? params.BackBufferHeight : (info.defaultDisplayMode.height ? info.defaultDisplayMode.height : 768U);
 	desc.sampleCount = (params.MultiSampleType == D3DMULTISAMPLE_4_SAMPLES && info.supportsMSAA4x) ? 4U : 1U;
 	desc.windowed = params.Windowed != FALSE;
+	if (params.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_ONE ||
+		params.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_TWO ||
+		params.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_THREE)
+	{
+		desc.presentInterval = 1U;
+	}
+	else
+	{
+		desc.presentInterval = 0U;
+	}
 	return desc;
 }
 
 bool D3D8Device::initialize()
 {
-	if (!m_backend->createDevice(buildSwapchainDesc(m_parameters, m_creation.hFocusWindow)))
+	const RHI::GfxSwapchainDesc swapDesc = buildSwapchainDesc(m_parameters, m_creation.hFocusWindow);
+	if (!m_backend->createDevice(swapDesc))
 	{
 		return false;
 	}
-	m_backBuffer = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.BackBufferFormat, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, false);
-	m_depthSurface = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.AutoDepthStencilFormat, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, false);
+	const D3DMULTISAMPLE_TYPE msaaType = swapDesc.sampleCount == 4U ? D3DMULTISAMPLE_4_SAMPLES : D3DMULTISAMPLE_NONE;
+	m_backBuffer = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.BackBufferFormat, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, false, msaaType);
+	m_depthSurface = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.AutoDepthStencilFormat, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, false, msaaType);
 	return true;
+}
+
+HRESULT D3D8Device::TestCooperativeLevel()
+{
+	return m_backend->isDeviceLost() ? D3DERR_DEVICENOTRESET : D3D_OK;
 }
 
 HRESULT D3D8Device::QueryInterface(REFIID, void **output)
@@ -772,9 +950,10 @@ HRESULT D3D8Device::GetDisplayMode(D3DDISPLAYMODE *mode)
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	const UINT refresh = m_parent->adapterInfo().defaultDisplayMode.refreshRate;
 	mode->Width = m_parameters.BackBufferWidth;
 	mode->Height = m_parameters.BackBufferHeight;
-	mode->RefreshRate = 60;
+	mode->RefreshRate = refresh ? refresh : 60U;
 	mode->Format = m_parameters.BackBufferFormat;
 	return D3D_OK;
 }
@@ -806,9 +985,46 @@ HRESULT D3D8Device::Reset(D3DPRESENT_PARAMETERS *parameters)
 	{
 		m_parameters.BackBufferHeight = info.defaultDisplayMode.height ? info.defaultDisplayMode.height : 768U;
 	}
-	if (!m_backend->resetDevice(buildSwapchainDesc(m_parameters, m_creation.hFocusWindow)))
+	const bool wasDeviceLost = m_backend->isDeviceLost();
+	const RHI::GfxSwapchainDesc swapDesc = buildSwapchainDesc(m_parameters, m_creation.hFocusWindow);
+	if (!m_backend->resetDevice(swapDesc))
 	{
 		return D3DERR_DEVICELOST;
+	}
+	if (wasDeviceLost && m_backend->supportsCustomPixelShaders())
+	{
+		for (auto &entry : m_pixelShaders)
+		{
+			if (!entry.second.bytecode.empty())
+			{
+				entry.second.backendHandle = m_backend->createPixelShader(
+					entry.second.bytecode.data(),
+					static_cast<uint32_t>(entry.second.bytecode.size()));
+			}
+			else
+			{
+				entry.second.backendHandle = RHI::kInvalidPixelShader;
+			}
+		}
+	}
+	if (wasDeviceLost && m_backend->supportsCustomVertexShaders())
+	{
+		for (auto &entry : m_vertexShaders)
+		{
+			const auto &prog = entry.second.program;
+			if (!prog.declaration.empty() && !prog.function.empty())
+			{
+				entry.second.backendHandle = m_backend->createVertexShader(
+					reinterpret_cast<const uint32_t *>(prog.declaration.data()),
+					static_cast<uint32_t>(prog.declaration.size()),
+					reinterpret_cast<const uint32_t *>(prog.function.data()),
+					static_cast<uint32_t>(prog.function.size()));
+			}
+			else
+			{
+				entry.second.backendHandle = RHI::kInvalidVertexShader;
+			}
+		}
 	}
 	if (m_renderTarget)
 	{
@@ -832,8 +1048,9 @@ HRESULT D3D8Device::Reset(D3DPRESENT_PARAMETERS *parameters)
 		m_depthSurface->detachDevice();
 		m_depthSurface->Release();
 	}
-	m_backBuffer = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.BackBufferFormat, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, false);
-	m_depthSurface = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.AutoDepthStencilFormat, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, false);
+	const D3DMULTISAMPLE_TYPE msaaType = swapDesc.sampleCount == 4U ? D3DMULTISAMPLE_4_SAMPLES : D3DMULTISAMPLE_NONE;
+	m_backBuffer = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.BackBufferFormat, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, false, msaaType);
+	m_depthSurface = new D3D8Surface(this, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, m_parameters.AutoDepthStencilFormat, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, false, msaaType);
 	m_viewport = { 0, 0, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, 0.0f, 1.0f };
 	m_vertexUniformsDirty = true;
 	return D3D_OK;
@@ -864,19 +1081,23 @@ HRESULT D3D8Device::GetRasterStatus(D3DRASTER_STATUS *status)
 	return D3D_OK;
 }
 
+void D3D8Device::SetGammaRamp(DWORD, const D3DGAMMARAMP *ramp)
+{
+	if (!ramp)
+	{
+		return;
+	}
+	m_gammaRamp = *ramp;
+	m_backend->setGammaRamp(m_gammaRamp.red, m_gammaRamp.green, m_gammaRamp.blue);
+}
+
 void D3D8Device::GetGammaRamp(D3DGAMMARAMP *ramp)
 {
 	if (!ramp)
 	{
 		return;
 	}
-	for (UINT index = 0; index < 256; ++index)
-	{
-		const WORD value = static_cast<WORD>(index * 257);
-		ramp->red[index] = value;
-		ramp->green[index] = value;
-		ramp->blue[index] = value;
-	}
+	*ramp = m_gammaRamp;
 }
 
 HRESULT D3D8Device::CreateTexture(UINT width, UINT height, UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **texture)
@@ -947,6 +1168,104 @@ HRESULT D3D8Device::CopyRects(IDirect3DSurface8 *sourceInterface, const RECT *so
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	const bool srcIsGpu = source->hasGpuResource() || source == m_backBuffer || (source->usage() & D3DUSAGE_RENDERTARGET) != 0;
+	const bool dstIsGpu = destination == m_backBuffer || (destination->usage() & D3DUSAGE_RENDERTARGET) != 0 ||
+		(destination->parentTexture() && destination->pool() == D3DPOOL_DEFAULT);
+	if (srcIsGpu)
+	{
+		uint32_t srcMip = 0u;
+		const RHI::TextureHandle srcHandle = source->resolveGpuHandleForCopy(m_backBuffer, srcMip);
+		const UINT srcW = source->width();
+		const UINT srcH = source->height();
+		if (dstIsGpu)
+		{
+			uint32_t dstMip = 0u;
+			const RHI::TextureHandle dstHandle = destination->resolveGpuHandleForCopy(m_backBuffer, dstMip);
+			bool copied = false;
+			if (!sourceRects || !rectCount)
+			{
+				const RHI::GfxRect fullRect = { 0u, 0u, srcW, srcH };
+				copied = m_backend->copyTexture(srcHandle, srcMip, &fullRect, dstHandle, dstMip, 0u, 0u);
+			}
+			else
+			{
+				copied = true;
+				for (UINT i = 0; i < rectCount; ++i)
+				{
+					const RECT &sr = sourceRects[i];
+					const POINT dp = destinationPoints ? destinationPoints[i] : POINT { 0, 0 };
+					const RHI::GfxRect rect = {
+						static_cast<uint32_t>(sr.left),
+						static_cast<uint32_t>(sr.top),
+						static_cast<uint32_t>(sr.right),
+						static_cast<uint32_t>(sr.bottom)
+					};
+					if (!m_backend->copyTexture(srcHandle, srcMip, &rect, dstHandle, dstMip,
+						static_cast<uint32_t>(dp.x), static_cast<uint32_t>(dp.y)))
+					{
+						copied = false;
+						break;
+					}
+				}
+			}
+			if (copied)
+			{
+				destination->markCleanGpuOnly();
+				return D3D_OK;
+			}
+		}
+		else
+		{
+			TextureLevel &destinationLevel = destination->level();
+			auto copyReadbackRect = [&](const RHI::GfxRect &rect, UINT dstX, UINT dstY) -> bool {
+				const UINT w = rect.right > rect.left ? (rect.right - rect.left) : 0u;
+				const UINT h = rect.bottom > rect.top ? (rect.bottom - rect.top) : 0u;
+				if (!w || !h)
+				{
+					return true;
+				}
+				std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
+				if (!m_backend->readbackTexture(srcHandle, srcMip, &rect, rgba.data(), w * 4u))
+				{
+					return false;
+				}
+				const UINT dstBpp = destinationLevel.width ? destinationLevel.pitch / destinationLevel.width : 4u;
+				uint8_t *dstPtr = destinationLevel.data.data() + static_cast<size_t>(dstY) * destinationLevel.pitch + static_cast<size_t>(dstX) * dstBpp;
+				return convertFromRGBA8(rgba.data(), w * 4u, w, h, destination->format(), dstPtr, destinationLevel.pitch);
+			};
+			bool readOk = false;
+			if (!sourceRects || !rectCount)
+			{
+				const RHI::GfxRect fullRect = { 0u, 0u, (std::min)(srcW, destination->width()), (std::min)(srcH, destination->height()) };
+				readOk = copyReadbackRect(fullRect, 0u, 0u);
+			}
+			else
+			{
+				readOk = true;
+				for (UINT i = 0; i < rectCount; ++i)
+				{
+					const RECT &sr = sourceRects[i];
+					const POINT dp = destinationPoints ? destinationPoints[i] : POINT { 0, 0 };
+					const RHI::GfxRect rect = {
+						static_cast<uint32_t>(sr.left),
+						static_cast<uint32_t>(sr.top),
+						static_cast<uint32_t>(sr.right),
+						static_cast<uint32_t>(sr.bottom)
+					};
+					if (!copyReadbackRect(rect, static_cast<UINT>(dp.x), static_cast<UINT>(dp.y)))
+					{
+						readOk = false;
+						break;
+					}
+				}
+			}
+			if (readOk)
+			{
+				destination->markDirty();
+				return D3D_OK;
+			}
+		}
+	}
 	TextureLevel &sourceLevel = source->level();
 	TextureLevel &destinationLevel = destination->level();
 	if (!sourceRects || !rectCount)
@@ -956,17 +1275,37 @@ HRESULT D3D8Device::CopyRects(IDirect3DSurface8 *sourceInterface, const RECT *so
 		return D3D_OK;
 	}
 	const UINT bytesPerPixel = sourceLevel.width ? sourceLevel.pitch / sourceLevel.width : 0;
+	const bool compressed = isCompressedFormat(source->format());
+	const UINT blockBytes = source->format() == D3DFMT_DXT1 ? 8U : 16U;
 	for (UINT rectIndex = 0; rectIndex < rectCount; ++rectIndex)
 	{
 		const RECT &sourceRect = sourceRects[rectIndex];
 		const POINT destinationPoint = destinationPoints ? destinationPoints[rectIndex] : POINT { 0, 0 };
 		const UINT width = static_cast<UINT>(sourceRect.right - sourceRect.left);
 		const UINT height = static_cast<UINT>(sourceRect.bottom - sourceRect.top);
-		for (UINT y = 0; y < height; ++y)
+		if (compressed)
 		{
-			const uint8_t *sourceRow = sourceLevel.data.data() + static_cast<size_t>(sourceRect.top + y) * sourceLevel.pitch + sourceRect.left * bytesPerPixel;
-			uint8_t *destinationRow = destinationLevel.data.data() + static_cast<size_t>(destinationPoint.y + y) * destinationLevel.pitch + destinationPoint.x * bytesPerPixel;
-			std::memcpy(destinationRow, sourceRow, static_cast<size_t>(width) * bytesPerPixel);
+			const UINT copyBytes = (std::max)(1U, (width + 3U) / 4U) * blockBytes;
+			const UINT blockRows = (std::max)(1U, (height + 3U) / 4U);
+			const UINT srcBlockX = static_cast<UINT>(sourceRect.left) / 4U;
+			const UINT srcBlockY = static_cast<UINT>(sourceRect.top) / 4U;
+			const UINT dstBlockX = static_cast<UINT>(destinationPoint.x) / 4U;
+			const UINT dstBlockY = static_cast<UINT>(destinationPoint.y) / 4U;
+			for (UINT by = 0; by < blockRows; ++by)
+			{
+				const uint8_t *sourceRow = sourceLevel.data.data() + static_cast<size_t>(srcBlockY + by) * sourceLevel.pitch + static_cast<size_t>(srcBlockX) * blockBytes;
+				uint8_t *destinationRow = destinationLevel.data.data() + static_cast<size_t>(dstBlockY + by) * destinationLevel.pitch + static_cast<size_t>(dstBlockX) * blockBytes;
+				std::memcpy(destinationRow, sourceRow, copyBytes);
+			}
+		}
+		else
+		{
+			for (UINT y = 0; y < height; ++y)
+			{
+				const uint8_t *sourceRow = sourceLevel.data.data() + static_cast<size_t>(sourceRect.top + y) * sourceLevel.pitch + sourceRect.left * bytesPerPixel;
+				uint8_t *destinationRow = destinationLevel.data.data() + static_cast<size_t>(destinationPoint.y + y) * destinationLevel.pitch + destinationPoint.x * bytesPerPixel;
+				std::memcpy(destinationRow, sourceRow, static_cast<size_t>(width) * bytesPerPixel);
+			}
 		}
 	}
 	destination->markDirty();
@@ -980,6 +1319,34 @@ HRESULT D3D8Device::UpdateTexture(IDirect3DBaseTexture8 *source, IDirect3DBaseTe
 		return D3DERR_INVALIDCALL;
 	}
 	static_cast<D3D8Texture *>(destination)->copyFrom(*static_cast<D3D8Texture *>(source));
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::GetFrontBuffer(IDirect3DSurface8 *destSurface)
+{
+	auto *destination = static_cast<D3D8Surface *>(destSurface);
+	if (!destination || !m_backBuffer)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	TextureLevel &destinationLevel = destination->level();
+	const UINT w = (std::min)(m_backBuffer->width(), destinationLevel.width);
+	const UINT h = (std::min)(m_backBuffer->height(), destinationLevel.height);
+	if (!w || !h)
+	{
+		return D3D_OK;
+	}
+	const RHI::GfxRect rect = { 0u, 0u, w, h };
+	std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
+	if (!m_backend->readbackTexture(RHI::kInvalidTexture, 0u, &rect, rgba.data(), w * 4u))
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	if (!convertFromRGBA8(rgba.data(), w * 4u, w, h, destination->format(), destinationLevel.data.data(), destinationLevel.pitch))
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	destination->markDirty();
 	return D3D_OK;
 }
 
@@ -1003,6 +1370,12 @@ HRESULT D3D8Device::SetRenderTarget(IDirect3DSurface8 *renderTarget, IDirect3DSu
 	if (m_depthTarget)
 	{
 		m_depthTarget->AddRef();
+	}
+	D3D8Surface *activeColor = m_renderTarget ? m_renderTarget : m_backBuffer;
+	if (activeColor)
+	{
+		m_viewport = { 0u, 0u, activeColor->width(), activeColor->height(), 0.0f, 1.0f };
+		m_vertexUniformsDirty = true;
 	}
 	return D3D_OK;
 }
@@ -1065,7 +1438,7 @@ RHI::GfxViewport D3D8Device::buildViewport() const
 	};
 }
 
-HRESULT D3D8Device::ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil)
+HRESULT D3D8Device::ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil, DWORD rectCount, const D3DRECT *rects)
 {
 	const RHI::GfxRenderTargetBinding target = buildRenderTargetBinding();
 	const bool customColorTarget = m_renderTarget && m_renderTarget != m_backBuffer;
@@ -1092,7 +1465,31 @@ HRESULT D3D8Device::ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DW
 	clear.color[3] = static_cast<float>((color >> 24) & 0xff) / 255.0f;
 	clear.depth = depth;
 	clear.stencil = stencil;
-	return m_backend->beginPass(target, buildViewport(), clear) ? D3D_OK : D3DERR_DEVICELOST;
+	const RHI::GfxViewport vp = buildViewport();
+	if (clear.flags == RHI::GfxClear_None || !rectCount || !rects)
+	{
+		return m_backend->beginPass(target, vp, clear) ? D3D_OK : D3DERR_DEVICELOST;
+	}
+	for (DWORD offset = 0; offset < rectCount; offset += 8U)
+	{
+		const DWORD batch = (std::min)(DWORD{ 8 }, rectCount - offset);
+		clear.rectCount = batch;
+		for (DWORD i = 0; i < batch; ++i)
+		{
+			const D3DRECT &r = rects[offset + i];
+			clear.rects[i] = {
+				static_cast<uint32_t>(r.x1 < 0 ? 0 : r.x1),
+				static_cast<uint32_t>(r.y1 < 0 ? 0 : r.y1),
+				static_cast<uint32_t>(r.x2 < 0 ? 0 : r.x2),
+				static_cast<uint32_t>(r.y2 < 0 ? 0 : r.y2)
+			};
+		}
+		if (!m_backend->beginPass(target, vp, clear))
+		{
+			return D3DERR_DEVICELOST;
+		}
+	}
+	return D3D_OK;
 }
 
 HRESULT D3D8Device::BeginScene()
@@ -1100,9 +1497,9 @@ HRESULT D3D8Device::BeginScene()
 	return ensurePass(0, 0, 1.0f, 0);
 }
 
-HRESULT D3D8Device::Clear(DWORD, const D3DRECT *, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
+HRESULT D3D8Device::Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
-	return ensurePass(flags & (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL), color, z, stencil);
+	return ensurePass(flags & (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL), color, z, stencil, count, rects);
 }
 
 HRESULT D3D8Device::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *matrix)
@@ -1110,6 +1507,11 @@ HRESULT D3D8Device::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *m
 	if (!matrix)
 	{
 		return D3DERR_INVALIDCALL;
+	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.transforms[state] = *matrix;
+		return D3D_OK;
 	}
 	m_transforms[state] = *matrix;
 	m_vertexUniformsDirty = true;
@@ -1135,18 +1537,8 @@ HRESULT D3D8Device::MultiplyTransform(D3DTRANSFORMSTATETYPE state, const D3DMATR
 	}
 	D3DMATRIX current;
 	GetTransform(state, &current);
-	D3DMATRIX result = {};
-	for (int row = 0; row < 4; ++row)
-	{
-		for (int column = 0; column < 4; ++column)
-		{
-			for (int index = 0; index < 4; ++index)
-			{
-				result.m[row][column] += current.m[row][index] * matrix->m[index][column];
-			}
-		}
-	}
-	m_transforms[state] = result;
+	// D3D8 MultiplyTransform pre-multiplies: result = matrix * current.
+	m_transforms[state] = multiplyMatrices(*matrix, current);
 	m_vertexUniformsDirty = true;
 	return D3D_OK;
 }
@@ -1156,6 +1548,12 @@ HRESULT D3D8Device::SetViewport(const D3DVIEWPORT8 *viewport)
 	if (!viewport)
 	{
 		return D3DERR_INVALIDCALL;
+	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.hasViewport = true;
+		m_recordedStateBlock.viewport = *viewport;
+		return D3D_OK;
 	}
 	m_viewport = *viewport;
 	m_vertexUniformsDirty = true;
@@ -1179,6 +1577,12 @@ HRESULT D3D8Device::SetMaterial(const D3DMATERIAL8 *material)
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.hasMaterial = true;
+		m_recordedStateBlock.material = *material;
+		return D3D_OK;
+	}
 	m_material = *material;
 	m_vertexUniformsDirty = true;
 	return D3D_OK;
@@ -1200,6 +1604,11 @@ HRESULT D3D8Device::SetLight(DWORD index, const D3DLIGHT8 *light)
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.lights[index] = *light;
+		return D3D_OK;
+	}
 	m_lights[index] = *light;
 	m_vertexUniformsDirty = true;
 	return D3D_OK;
@@ -1217,6 +1626,11 @@ HRESULT D3D8Device::GetLight(DWORD index, D3DLIGHT8 *light)
 
 HRESULT D3D8Device::LightEnable(DWORD index, D3D8Bool enable)
 {
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.lightEnabled[index] = enable;
+		return D3D_OK;
+	}
 	m_lightEnabled[index] = enable;
 	m_vertexUniformsDirty = true;
 	return D3D_OK;
@@ -1232,11 +1646,44 @@ HRESULT D3D8Device::GetLightEnable(DWORD index, D3D8Bool *enable)
 	return D3D_OK;
 }
 
+HRESULT D3D8Device::SetClipPlane(DWORD index, const float *plane)
+{
+	if (index >= m_clipPlanes.size() || !plane)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	if (m_recordingStateBlock)
+	{
+		std::array<float, 4> p = {};
+		std::memcpy(p.data(), plane, sizeof(float) * 4);
+		m_recordedStateBlock.clipPlanes[index] = p;
+		return D3D_OK;
+	}
+	std::memcpy(m_clipPlanes[index].data(), plane, sizeof(float) * 4);
+	m_vertexUniformsDirty = true;
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::GetClipPlane(DWORD index, float *plane)
+{
+	if (index >= m_clipPlanes.size() || !plane)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	std::memcpy(plane, m_clipPlanes[index].data(), sizeof(float) * 4);
+	return D3D_OK;
+}
+
 HRESULT D3D8Device::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
 {
 	if (static_cast<UINT>(state) >= m_renderStates.size())
 	{
 		return D3DERR_INVALIDCALL;
+	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.renderStates[state] = value;
+		return D3D_OK;
 	}
 	m_renderStates[state] = value;
 	m_vertexUniformsDirty = true;
@@ -1250,6 +1697,323 @@ HRESULT D3D8Device::GetRenderState(D3DRENDERSTATETYPE state, DWORD *value)
 		return D3DERR_INVALIDCALL;
 	}
 	*value = m_renderStates[state];
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::BeginStateBlock()
+{
+	if (m_recordingStateBlock)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	for (auto &texEntry : m_recordedStateBlock.textures)
+	{
+		if (texEntry.second) texEntry.second->Release();
+	}
+	m_recordedStateBlock = {};
+	m_recordingStateBlock = true;
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::EndStateBlock(DWORD *token)
+{
+	if (!token || !m_recordingStateBlock)
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	while (!m_nextStateBlock || m_stateBlocks.contains(m_nextStateBlock))
+	{
+		++m_nextStateBlock;
+	}
+	const DWORD assigned = m_nextStateBlock++;
+	m_stateBlocks.emplace(assigned, std::move(m_recordedStateBlock));
+	m_recordedStateBlock = {};
+	m_recordingStateBlock = false;
+	*token = assigned;
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::ApplyStateBlock(DWORD token)
+{
+	const auto it = m_stateBlocks.find(token);
+	if (it == m_stateBlocks.end())
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	const StateBlockData &sb = it->second;
+	for (const auto &rs : sb.renderStates)
+	{
+		if (rs.first < m_renderStates.size())
+		{
+			m_renderStates[rs.first] = rs.second;
+		}
+	}
+	for (const auto &tss : sb.textureStageStates)
+	{
+		const DWORD stage = tss.first >> 8U;
+		const DWORD type = tss.first & 0xffU;
+		if (stage < kTextureStageCount && type < kTextureStateCount)
+		{
+			m_textureStates[stage][type] = tss.second;
+		}
+	}
+	for (const auto &tr : sb.transforms)
+	{
+		m_transforms[tr.first] = tr.second;
+	}
+	if (sb.hasMaterial)
+	{
+		m_material = sb.material;
+	}
+	for (const auto &l : sb.lights)
+	{
+		m_lights[l.first] = l.second;
+	}
+	for (const auto &le : sb.lightEnabled)
+	{
+		m_lightEnabled[le.first] = le.second;
+	}
+	if (sb.hasViewport)
+	{
+		m_viewport = sb.viewport;
+		m_backend->setViewport(buildViewport());
+	}
+	for (const auto &cp : sb.clipPlanes)
+	{
+		if (cp.first < m_clipPlanes.size())
+		{
+			m_clipPlanes[cp.first] = cp.second;
+		}
+	}
+	if (sb.hasVertexShader)
+	{
+		if (!(sb.vertexShader & 0x80000000U) || m_vertexShaders.contains(sb.vertexShader))
+		{
+			m_vertexShader = sb.vertexShader;
+		}
+	}
+	if (sb.hasPixelShader)
+	{
+		if (!sb.pixelShader || m_pixelShaders.contains(sb.pixelShader))
+		{
+			m_pixelShader = sb.pixelShader;
+		}
+	}
+	for (const auto &vc : sb.vsConstants)
+	{
+		if (vc.first < m_vertexShaderConstants.size())
+		{
+			m_vertexShaderConstants[vc.first] = vc.second;
+		}
+	}
+	for (const auto &pc : sb.psConstants)
+	{
+		if (pc.first < m_pixelShaderConstants.size())
+		{
+			m_pixelShaderConstants[pc.first] = pc.second;
+		}
+	}
+	for (const auto &texEntry : sb.textures)
+	{
+		if (texEntry.first < m_textures.size())
+		{
+			if (texEntry.second) texEntry.second->AddRef();
+			if (m_textures[texEntry.first]) m_textures[texEntry.first]->Release();
+			m_textures[texEntry.first] = texEntry.second;
+		}
+	}
+	m_vertexUniformsDirty = true;
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::CaptureStateBlock(DWORD token)
+{
+	const auto it = m_stateBlocks.find(token);
+	if (it == m_stateBlocks.end())
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	StateBlockData &sb = it->second;
+	for (auto &rs : sb.renderStates)
+	{
+		if (rs.first < m_renderStates.size()) rs.second = m_renderStates[rs.first];
+	}
+	for (auto &tss : sb.textureStageStates)
+	{
+		const DWORD stage = tss.first >> 8U;
+		const DWORD type = tss.first & 0xffU;
+		if (stage < kTextureStageCount && type < kTextureStateCount)
+		{
+			tss.second = m_textureStates[stage][type];
+		}
+	}
+	for (auto &tr : sb.transforms)
+	{
+		const auto found = m_transforms.find(tr.first);
+		tr.second = (found != m_transforms.end()) ? found->second : makeIdentityMatrix();
+	}
+	if (sb.hasMaterial)
+	{
+		sb.material = m_material;
+	}
+	for (auto &l : sb.lights)
+	{
+		const auto found = m_lights.find(l.first);
+		if (found != m_lights.end()) l.second = found->second;
+	}
+	for (auto &le : sb.lightEnabled)
+	{
+		le.second = m_lightEnabled[le.first];
+	}
+	if (sb.hasViewport)
+	{
+		sb.viewport = m_viewport;
+	}
+	for (auto &cp : sb.clipPlanes)
+	{
+		if (cp.first < m_clipPlanes.size()) cp.second = m_clipPlanes[cp.first];
+	}
+	if (sb.hasVertexShader) sb.vertexShader = m_vertexShader;
+	if (sb.hasPixelShader) sb.pixelShader = m_pixelShader;
+	for (auto &vc : sb.vsConstants)
+	{
+		if (vc.first < m_vertexShaderConstants.size()) vc.second = m_vertexShaderConstants[vc.first];
+	}
+	for (auto &pc : sb.psConstants)
+	{
+		if (pc.first < m_pixelShaderConstants.size()) pc.second = m_pixelShaderConstants[pc.first];
+	}
+	for (auto &texEntry : sb.textures)
+	{
+		if (texEntry.first < m_textures.size())
+		{
+			D3D8Texture *live = m_textures[texEntry.first];
+			if (live) live->AddRef();
+			if (texEntry.second) texEntry.second->Release();
+			texEntry.second = live;
+		}
+	}
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::DeleteStateBlock(DWORD token)
+{
+	const auto it = m_stateBlocks.find(token);
+	if (it == m_stateBlocks.end())
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	for (auto &texEntry : it->second.textures)
+	{
+		if (texEntry.second) texEntry.second->Release();
+	}
+	m_stateBlocks.erase(it);
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::CreateStateBlock(D3DSTATEBLOCKTYPE type, DWORD *token)
+{
+	if (!token || m_recordingStateBlock || (type != D3DSBT_ALL && type != D3DSBT_PIXELSTATE && type != D3DSBT_VERTEXSTATE))
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	StateBlockData sb;
+	auto isPixelRs = [](DWORD s) -> bool {
+		switch (s)
+		{
+			case D3DRS_ZENABLE: case D3DRS_FILLMODE: case D3DRS_SHADEMODE: case D3DRS_ZWRITEENABLE:
+			case D3DRS_ALPHATESTENABLE: case D3DRS_LASTPIXEL: case D3DRS_SRCBLEND: case D3DRS_DESTBLEND:
+			case D3DRS_ZFUNC: case D3DRS_ALPHAREF: case D3DRS_ALPHAFUNC: case D3DRS_DITHERENABLE:
+			case D3DRS_ALPHABLENDENABLE: case D3DRS_FOGENABLE: case D3DRS_FOGCOLOR: case D3DRS_FOGTABLEMODE:
+			case D3DRS_STENCILENABLE: case D3DRS_STENCILFAIL: case D3DRS_STENCILZFAIL: case D3DRS_STENCILPASS:
+			case D3DRS_STENCILFUNC: case D3DRS_STENCILREF: case D3DRS_STENCILMASK: case D3DRS_STENCILWRITEMASK:
+			case D3DRS_TEXTUREFACTOR: case D3DRS_COLORWRITEENABLE: case D3DRS_BLENDOP: case D3DRS_ZBIAS:
+				return true;
+			default:
+				return false;
+		}
+	};
+	auto isVertexRs = [](DWORD s) -> bool {
+		switch (s)
+		{
+			case D3DRS_CULLMODE: case D3DRS_FOGENABLE: case D3DRS_FOGCOLOR: case D3DRS_FOGSTART:
+			case D3DRS_FOGEND: case D3DRS_FOGDENSITY: case D3DRS_RANGEFOGENABLE: case D3DRS_AMBIENT:
+			case D3DRS_COLORVERTEX: case D3DRS_FOGVERTEXMODE: case D3DRS_CLIPPING: case D3DRS_LIGHTING:
+			case D3DRS_NORMALIZENORMALS: case D3DRS_LOCALVIEWER: case D3DRS_SPECULARENABLE:
+			case D3DRS_DIFFUSEMATERIALSOURCE: case D3DRS_SPECULARMATERIALSOURCE:
+			case D3DRS_AMBIENTMATERIALSOURCE: case D3DRS_EMISSIVEMATERIALSOURCE: case D3DRS_CLIPPLANEENABLE:
+				return true;
+			default:
+				return false;
+		}
+	};
+
+	for (DWORD rs = 0; rs < m_renderStates.size(); ++rs)
+	{
+		if (type == D3DSBT_ALL || (type == D3DSBT_PIXELSTATE && isPixelRs(rs)) || (type == D3DSBT_VERTEXSTATE && isVertexRs(rs)))
+		{
+			sb.renderStates[rs] = m_renderStates[rs];
+		}
+	}
+	for (DWORD stage = 0; stage < kTextureStageCount; ++stage)
+	{
+		for (DWORD ts = 0; ts < kTextureStateCount; ++ts)
+		{
+			const bool isVertTss = (ts == D3DTSS_TEXCOORDINDEX || ts == D3DTSS_TEXTURETRANSFORMFLAGS);
+			if (type == D3DSBT_ALL || (type == D3DSBT_VERTEXSTATE && isVertTss) || (type == D3DSBT_PIXELSTATE && !isVertTss))
+			{
+				sb.textureStageStates[(stage << 8U) | ts] = m_textureStates[stage][ts];
+			}
+		}
+	}
+	if (type == D3DSBT_ALL || type == D3DSBT_PIXELSTATE)
+	{
+		sb.hasPixelShader = true;
+		sb.pixelShader = m_pixelShader;
+		for (DWORD i = 0; i < m_pixelShaderConstants.size(); ++i)
+		{
+			sb.psConstants[i] = m_pixelShaderConstants[i];
+		}
+	}
+	if (type == D3DSBT_ALL || type == D3DSBT_VERTEXSTATE)
+	{
+		sb.hasVertexShader = true;
+		sb.vertexShader = m_vertexShader;
+		for (DWORD i = 0; i < m_vertexShaderConstants.size(); ++i)
+		{
+			sb.vsConstants[i] = m_vertexShaderConstants[i];
+		}
+	}
+	if (type == D3DSBT_ALL)
+	{
+		sb.transforms = m_transforms;
+		sb.hasMaterial = true;
+		sb.material = m_material;
+		sb.lights = m_lights;
+		sb.lightEnabled = m_lightEnabled;
+		sb.hasViewport = true;
+		sb.viewport = m_viewport;
+		for (DWORD i = 0; i < m_clipPlanes.size(); ++i)
+		{
+			sb.clipPlanes[i] = m_clipPlanes[i];
+		}
+		for (DWORD stage = 0; stage < m_textures.size(); ++stage)
+		{
+			if (m_textures[stage])
+			{
+				m_textures[stage]->AddRef();
+			}
+			sb.textures[stage] = m_textures[stage];
+		}
+	}
+
+	while (!m_nextStateBlock || m_stateBlocks.contains(m_nextStateBlock))
+	{
+		++m_nextStateBlock;
+	}
+	const DWORD assigned = m_nextStateBlock++;
+	m_stateBlocks.emplace(assigned, std::move(sb));
+	*token = assigned;
 	return D3D_OK;
 }
 
@@ -1276,6 +2040,14 @@ HRESULT D3D8Device::SetTexture(DWORD stage, IDirect3DBaseTexture8 *texture)
 	if (texture && texture->GetType() != D3DRTYPE_TEXTURE)
 	{
 		return D3DERR_INVALIDCALL;
+	}
+	if (m_recordingStateBlock)
+	{
+		if (texture) texture->AddRef();
+		auto &slot = m_recordedStateBlock.textures[stage];
+		if (slot) slot->Release();
+		slot = static_cast<D3D8Texture *>(texture);
+		return D3D_OK;
 	}
 	if (texture)
 	{
@@ -1305,6 +2077,11 @@ HRESULT D3D8Device::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE t
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.textureStageStates[(stage << 8U) | static_cast<DWORD>(type)] = value;
+		return D3D_OK;
+	}
 	m_textureStates[stage][type] = value;
 	if (type == D3DTSS_TEXCOORDINDEX || type == D3DTSS_TEXTURETRANSFORMFLAGS)
 	{
@@ -1319,13 +2096,21 @@ HRESULT D3D8Device::CreateVertexShader(const DWORD *declaration, const DWORD *fu
 	{
 		return D3DERR_INVALIDCALL;
 	}
-	VertexShaderProgram program;
-	if (!parseVertexShader(declaration, function, program))
+	StoredVertexShader stored;
+	if (!parseVertexShader(declaration, function, stored.program))
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (m_backend->supportsCustomVertexShaders() && !stored.program.declaration.empty() && !stored.program.function.empty())
+	{
+		stored.backendHandle = m_backend->createVertexShader(
+			reinterpret_cast<const uint32_t *>(stored.program.declaration.data()),
+			static_cast<uint32_t>(stored.program.declaration.size()),
+			reinterpret_cast<const uint32_t *>(stored.program.function.data()),
+			static_cast<uint32_t>(stored.program.function.size()));
+	}
 	const DWORD shaderHandle = 0x80000000U | m_nextVertexShader++;
-	m_vertexShaders.emplace(shaderHandle, std::move(program));
+	m_vertexShaders.emplace(shaderHandle, std::move(stored));
 	*handle = shaderHandle;
 	return D3D_OK;
 }
@@ -1336,16 +2121,28 @@ HRESULT D3D8Device::SetVertexShader(DWORD handle)
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.hasVertexShader = true;
+		m_recordedStateBlock.vertexShader = handle;
+		return D3D_OK;
+	}
 	m_vertexShader = handle;
 	return D3D_OK;
 }
 
 HRESULT D3D8Device::DeleteVertexShader(DWORD handle)
 {
-	if (!m_vertexShaders.erase(handle))
+	const auto found = m_vertexShaders.find(handle);
+	if (found == m_vertexShaders.end())
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (found->second.backendHandle != RHI::kInvalidVertexShader)
+	{
+		m_backend->destroyVertexShader(found->second.backendHandle);
+	}
+	m_vertexShaders.erase(found);
 	if (m_vertexShader == handle)
 	{
 		m_vertexShader = D3DFVF_XYZ;
@@ -1358,6 +2155,17 @@ HRESULT D3D8Device::SetVertexShaderConstant(DWORD startRegister, const void *dat
 	if (!data || startRegister + count > m_vertexShaderConstants.size())
 	{
 		return D3DERR_INVALIDCALL;
+	}
+	if (m_recordingStateBlock)
+	{
+		const float *src = static_cast<const float *>(data);
+		for (DWORD i = 0; i < count; ++i)
+		{
+			std::array<float, 4> c = {};
+			std::memcpy(c.data(), src + i * 4, sizeof(float) * 4);
+			m_recordedStateBlock.vsConstants[startRegister + i] = c;
+		}
+		return D3D_OK;
 	}
 	std::memcpy(m_vertexShaderConstants.data() + startRegister, data, count * sizeof(m_vertexShaderConstants[0]));
 	return D3D_OK;
@@ -1380,7 +2188,7 @@ HRESULT D3D8Device::GetVertexShaderDeclaration(DWORD handle, void *data, DWORD *
 	{
 		return D3DERR_INVALIDCALL;
 	}
-	const DWORD requiredSize = static_cast<DWORD>(found->second.declaration.size() * sizeof(DWORD));
+	const DWORD requiredSize = static_cast<DWORD>(found->second.program.declaration.size() * sizeof(DWORD));
 	if (!data)
 	{
 		*size = requiredSize;
@@ -1391,7 +2199,7 @@ HRESULT D3D8Device::GetVertexShaderDeclaration(DWORD handle, void *data, DWORD *
 		*size = requiredSize;
 		return D3DERR_MOREDATA;
 	}
-	std::memcpy(data, found->second.declaration.data(), requiredSize);
+	std::memcpy(data, found->second.program.declaration.data(), requiredSize);
 	*size = requiredSize;
 	return D3D_OK;
 }
@@ -1403,7 +2211,7 @@ HRESULT D3D8Device::GetVertexShaderFunction(DWORD handle, void *data, DWORD *siz
 	{
 		return D3DERR_INVALIDCALL;
 	}
-	const DWORD requiredSize = static_cast<DWORD>(found->second.function.size() * sizeof(DWORD));
+	const DWORD requiredSize = static_cast<DWORD>(found->second.program.function.size() * sizeof(DWORD));
 	if (!data)
 	{
 		*size = requiredSize;
@@ -1414,7 +2222,7 @@ HRESULT D3D8Device::GetVertexShaderFunction(DWORD handle, void *data, DWORD *siz
 		*size = requiredSize;
 		return D3DERR_MOREDATA;
 	}
-	std::memcpy(data, found->second.function.data(), requiredSize);
+	std::memcpy(data, found->second.program.function.data(), requiredSize);
 	*size = requiredSize;
 	return D3D_OK;
 }
@@ -1485,13 +2293,28 @@ HRESULT D3D8Device::GetIndices(IDirect3DIndexBuffer8 **indices, UINT *baseVertex
 
 HRESULT D3D8Device::CreatePixelShader(const DWORD *function, DWORD *handle)
 {
-	if (!handle)
+	if (!handle || !function)
 	{
 		return D3DERR_INVALIDCALL;
 	}
 	*handle = 0;
-	PixelShaderProgram program;
-	if (!parsePixelShader(function, program))
+	StoredPixelShader stored;
+	if (m_backend->supportsCustomPixelShaders())
+	{
+		const uint32_t dwordCount = computePixelShaderDwordCount(function);
+		if (dwordCount == 0u)
+		{
+			return D3DERR_INVALIDCALL;
+		}
+		const uint32_t *rawDwords = reinterpret_cast<const uint32_t *>(function);
+		stored.backendHandle = m_backend->createPixelShader(rawDwords, dwordCount);
+		if (stored.backendHandle == RHI::kInvalidPixelShader)
+		{
+			return D3DERR_INVALIDCALL;
+		}
+		stored.bytecode.assign(rawDwords, rawDwords + dwordCount);
+	}
+	else if (!parsePixelShader(function, stored.fixedProgram))
 	{
 		return D3DERR_INVALIDCALL;
 	}
@@ -1500,7 +2323,7 @@ HRESULT D3D8Device::CreatePixelShader(const DWORD *function, DWORD *handle)
 		++m_nextPixelShader;
 	}
 	*handle = m_nextPixelShader++;
-	m_pixelShaders.emplace(*handle, std::move(program));
+	m_pixelShaders.emplace(*handle, std::move(stored));
 	return D3D_OK;
 }
 
@@ -1510,19 +2333,69 @@ HRESULT D3D8Device::SetPixelShader(DWORD handle)
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (m_recordingStateBlock)
+	{
+		m_recordedStateBlock.hasPixelShader = true;
+		m_recordedStateBlock.pixelShader = handle;
+		return D3D_OK;
+	}
 	m_pixelShader = handle;
 	return D3D_OK;
 }
 
 HRESULT D3D8Device::DeletePixelShader(DWORD handle)
 {
-	if (!handle || !m_pixelShaders.erase(handle))
+	const auto found = m_pixelShaders.find(handle);
+	if (!handle || found == m_pixelShaders.end())
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (found->second.backendHandle != RHI::kInvalidPixelShader)
+	{
+		m_backend->destroyPixelShader(found->second.backendHandle);
+	}
+	m_pixelShaders.erase(found);
 	if (m_pixelShader == handle)
 	{
 		m_pixelShader = 0;
+	}
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::SetPixelShaderConstant(DWORD startRegister, const void *data, DWORD count)
+{
+	if (!data || startRegister + count > m_pixelShaderConstants.size())
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	const float *src = static_cast<const float *>(data);
+	if (m_recordingStateBlock)
+	{
+		for (DWORD i = 0; i < count; ++i)
+		{
+			std::array<float, 4> c = {};
+			std::memcpy(c.data(), src + i * 4, sizeof(float) * 4);
+			m_recordedStateBlock.psConstants[startRegister + i] = c;
+		}
+		return D3D_OK;
+	}
+	for (DWORD i = 0; i < count; ++i)
+	{
+		std::memcpy(m_pixelShaderConstants[startRegister + i].data(), src + i * 4, sizeof(float) * 4);
+	}
+	return D3D_OK;
+}
+
+HRESULT D3D8Device::GetPixelShaderConstant(DWORD startRegister, void *data, DWORD count)
+{
+	if (!data || startRegister + count > m_pixelShaderConstants.size())
+	{
+		return D3DERR_INVALIDCALL;
+	}
+	float *dst = static_cast<float *>(data);
+	for (DWORD i = 0; i < count; ++i)
+	{
+		std::memcpy(dst + i * 4, m_pixelShaderConstants[startRegister + i].data(), sizeof(float) * 4);
 	}
 	return D3D_OK;
 }
@@ -1565,6 +2438,7 @@ RHI::GfxPipelineState D3D8Device::buildPipelineState(D3DPRIMITIVETYPE type, bool
 	state.alphaBlendEnable = m_renderStates[D3DRS_ALPHABLENDENABLE] != FALSE;
 	state.srcBlend = mapBlendFactor(m_renderStates[D3DRS_SRCBLEND]);
 	state.dstBlend = mapBlendFactor(m_renderStates[D3DRS_DESTBLEND]);
+	state.blendOp = mapBlendOp(m_renderStates[D3DRS_BLENDOP]);
 	state.colorWriteMask = m_renderStates[D3DRS_COLORWRITEENABLE] & 0x0fU;
 	state.depthTestEnable = m_renderStates[D3DRS_ZENABLE] != D3DZB_FALSE;
 	state.depthWriteEnable = m_renderStates[D3DRS_ZWRITEENABLE] != FALSE;
@@ -1575,6 +2449,9 @@ RHI::GfxPipelineState D3D8Device::buildPipelineState(D3DPRIMITIVETYPE type, bool
 		case D3DCULL_CCW: state.cullMode = RHI::GfxCullMode::Back; break;
 		default:          state.cullMode = RHI::GfxCullMode::None; break;
 	}
+	state.fillMode = mapFillMode(m_renderStates[D3DRS_FILLMODE]);
+	state.zBias = static_cast<int32_t>(m_renderStates[D3DRS_ZBIAS]);
+	state.clipPlaneMask = m_renderStates[D3DRS_CLIPPLANEENABLE] & 0x3fU;
 	state.stencilEnable = m_renderStates[D3DRS_STENCILENABLE] != FALSE;
 	state.stencilFunc = mapCompareFunc(m_renderStates[D3DRS_STENCILFUNC]);
 	state.stencilFail = mapStencilOp(m_renderStates[D3DRS_STENCILFAIL]);
@@ -1590,7 +2467,7 @@ RHI::GfxSamplerState D3D8Device::buildSamplerState(UINT stage) const
 {
 	const auto &states = m_textureStates[stage];
 	const DWORD maxAnisotropy = std::clamp(states[D3DTSS_MAXANISOTROPY], DWORD{ 1 }, DWORD{ 16 });
-	const bool anisotropic = states[D3DTSS_MINFILTER] == D3DTEXF_ANISOTROPIC;
+	const bool anisotropic = states[D3DTSS_MINFILTER] == D3DTEXF_ANISOTROPIC || states[D3DTSS_MAGFILTER] == D3DTEXF_ANISOTROPIC;
 	RHI::GfxSamplerState sampler;
 	sampler.addressU = mapAddressMode(states[D3DTSS_ADDRESSU]);
 	sampler.addressV = mapAddressMode(states[D3DTSS_ADDRESSV]);
@@ -1601,6 +2478,8 @@ RHI::GfxSamplerState D3D8Device::buildSamplerState(UINT stage) const
 	sampler.anisotropic = anisotropic;
 	sampler.maxMipLevel = states[D3DTSS_MAXMIPLEVEL];
 	sampler.maxAnisotropy = anisotropic ? maxAnisotropy : 1U;
+	sampler.mipLodBias = std::bit_cast<float>(static_cast<uint32_t>(states[D3DTSS_MIPMAPLODBIAS]));
+	sampler.borderColor = static_cast<uint32_t>(states[D3DTSS_BORDERCOLOR]);
 	return sampler;
 }
 
@@ -1614,6 +2493,19 @@ RHI::GfxDrawBindings D3D8Device::buildDrawBindings() const
 			bindings.textures[stage] = m_textures[stage]->gpuHandle();
 		}
 		bindings.samplers[stage] = buildSamplerState(stage);
+		bindings.colorArg0[stage] = m_textureStates[stage][D3DTSS_COLORARG0];
+		bindings.alphaArg0[stage] = m_textureStates[stage][D3DTSS_ALPHAARG0];
+		bindings.texTransformFlags[stage] = m_textureStates[stage][D3DTSS_TEXTURETRANSFORMFLAGS];
+		bindings.bumpEnvMat[stage] = {
+			std::bit_cast<float>(static_cast<uint32_t>(m_textureStates[stage][D3DTSS_BUMPENVMAT00])),
+			std::bit_cast<float>(static_cast<uint32_t>(m_textureStates[stage][D3DTSS_BUMPENVMAT01])),
+			std::bit_cast<float>(static_cast<uint32_t>(m_textureStates[stage][D3DTSS_BUMPENVMAT10])),
+			std::bit_cast<float>(static_cast<uint32_t>(m_textureStates[stage][D3DTSS_BUMPENVMAT11]))
+		};
+		bindings.bumpEnvLum[stage] = {
+			std::bit_cast<float>(static_cast<uint32_t>(m_textureStates[stage][D3DTSS_BUMPENVLSCALE])),
+			std::bit_cast<float>(static_cast<uint32_t>(m_textureStates[stage][D3DTSS_BUMPENVLOFFSET]))
+		};
 	}
 
 	uint32_t pixelShaderMode = 0;
@@ -1623,9 +2515,11 @@ RHI::GfxDrawBindings D3D8Device::buildDrawBindings() const
 		const auto program = m_pixelShaders.find(m_pixelShader);
 		if (program != m_pixelShaders.end())
 		{
-			pixelShaderMode = program->second.mode;
-			pixelShaderTextureCount = program->second.textureCount;
+			bindings.pixelShader = program->second.backendHandle;
+			pixelShaderMode = program->second.fixedProgram.mode;
+			pixelShaderTextureCount = program->second.fixedProgram.textureCount;
 		}
+		bindings.pixelShaderConstants = m_pixelShaderConstants;
 	}
 	const DWORD textureFactor = m_renderStates[D3DRS_TEXTUREFACTOR];
 	const DWORD fogColor = m_renderStates[D3DRS_FOGCOLOR];
@@ -1683,6 +2577,7 @@ const RHI::GfxVertexUniforms &D3D8Device::getVertexUniforms() const
 	if (m_vertexUniformsDirty)
 	{
 		m_cachedVertexUniforms = buildVertexUniforms();
+		m_cachedVertexUniforms.version = m_vertexUniformVersion++;
 		m_vertexUniformsDirty = false;
 	}
 	return m_cachedVertexUniforms;
@@ -1762,6 +2657,12 @@ RHI::GfxVertexUniforms D3D8Device::buildVertexUniforms() const
 	uniforms.colorVertex = (m_renderStates[D3DRS_COLORVERTEX] != FALSE) ? 1u : 0u;
 	uniforms.normalizeNormals = (m_renderStates[D3DRS_NORMALIZENORMALS] != FALSE) ? 1u : 0u;
 	uniforms.specularEnable = (m_renderStates[D3DRS_SPECULARENABLE] != FALSE) ? 1u : 0u;
+	uniforms.localViewer = (m_renderStates[D3DRS_LOCALVIEWER] != FALSE) ? 1u : 0u;
+	uniforms.clipPlaneMask = m_renderStates[D3DRS_CLIPPLANEENABLE] & 0x3fu;
+	for (uint32_t planeIdx = 0u; planeIdx < 6u; ++planeIdx)
+	{
+		std::memcpy(uniforms.clipPlanes[planeIdx], m_clipPlanes[planeIdx].data(), sizeof(float) * 4);
+	}
 	uniforms.diffuseSource = m_renderStates[D3DRS_DIFFUSEMATERIALSOURCE];
 	uniforms.ambientSource = m_renderStates[D3DRS_AMBIENTMATERIALSOURCE];
 	uniforms.emissiveSource = m_renderStates[D3DRS_EMISSIVEMATERIALSOURCE];
@@ -1822,13 +2723,18 @@ RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT st
 	const auto programmableShader = m_vertexShaders.find(m_vertexShader);
 	if (programmableShader != m_vertexShaders.end())
 	{
-		return evaluateVertexShader(
-			programmableShader->second,
+		RHI::GfxCanonicalVertex evaluated = evaluateVertexShader(
+			programmableShader->second.program,
 			m_vertexShaderConstants,
 			m_viewport.Width,
 			m_viewport.Height,
 			source,
 			stride);
+		if (m_renderStates[D3DRS_FOGENABLE] == FALSE)
+		{
+			evaluated.fog = 1.0f;
+		}
+		return evaluated;
 	}
 
 	RHI::GfxCanonicalVertex output = {};
@@ -2003,7 +2909,7 @@ RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT st
 		offset += sizeof(DWORD);
 	}
 	std::copy(diffuse.begin(), diffuse.end(), output.color);
-	if (positionType != D3DFVF_XYZRHW && (fvf & D3DFVF_NORMAL) && m_renderStates[D3DRS_LIGHTING] != FALSE)
+	if (positionType != D3DFVF_XYZRHW && m_renderStates[D3DRS_LIGHTING] != FALSE)
 	{
 		auto colorValue = [](const D3DCOLORVALUE &value) {
 			return std::array<float, 4>{ value.r, value.g, value.b, value.a };
@@ -2080,8 +2986,9 @@ RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT st
 				}
 				attenuation *= std::clamp(spot, 0.0f, 1.0f);
 			}
-			const float diffuseFactor = std::clamp(
-				cameraNormal[0] * hitDirection[0] + cameraNormal[1] * hitDirection[1] + cameraNormal[2] * hitDirection[2], 0.0f, 1.0f) * attenuation;
+			const float diffuseFactor = (fvf & D3DFVF_NORMAL)
+				? std::clamp(cameraNormal[0] * hitDirection[0] + cameraNormal[1] * hitDirection[1] + cameraNormal[2] * hitDirection[2], 0.0f, 1.0f) * attenuation
+				: 0.0f;
 			const auto ambient = colorValue(light.Ambient);
 			const auto direct = colorValue(light.Diffuse);
 			for (int component = 0; component < 4; ++component)
@@ -2132,11 +3039,31 @@ RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT st
 		{
 			coordinates = cameraPosition;
 		}
+		else if (positionType != D3DFVF_XYZRHW && generationMode == D3DTSS_TCI_CAMERASPACENORMAL)
+		{
+			coordinates = { cameraNormal[0], cameraNormal[1], cameraNormal[2], 1.0f };
+		}
+		else if (positionType != D3DFVF_XYZRHW && generationMode == D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR)
+		{
+			const float camLen = std::sqrt(cameraPosition[0] * cameraPosition[0] + cameraPosition[1] * cameraPosition[1] + cameraPosition[2] * cameraPosition[2]);
+			const float viewVec[3] = {
+				camLen > 0.0f ? cameraPosition[0] / camLen : 0.0f,
+				camLen > 0.0f ? cameraPosition[1] / camLen : 0.0f,
+				camLen > 0.0f ? cameraPosition[2] / camLen : 1.0f
+			};
+			const float dotNV = viewVec[0] * cameraNormal[0] + viewVec[1] * cameraNormal[1] + viewVec[2] * cameraNormal[2];
+			coordinates = {
+				viewVec[0] - 2.0f * dotNV * cameraNormal[0],
+				viewVec[1] - 2.0f * dotNV * cameraNormal[1],
+				viewVec[2] - 2.0f * dotNV * cameraNormal[2],
+				1.0f
+			};
+		}
 		else
 		{
 			const UINT coordinateIndex = coordinateState & 0xffffU;
 			const auto &selected = sourceUV[coordinateIndex < sourceUV.size() ? coordinateIndex : 0];
-			coordinates = { selected[0], selected[1], 0.0f, 1.0f };
+			coordinates = { selected[0], selected[1], 1.0f, 0.0f };
 		}
 		const DWORD transformFlags = m_textureStates[stage][D3DTSS_TEXTURETRANSFORMFLAGS];
 		if (transformFlags != D3DTTFF_DISABLE)
@@ -2153,6 +3080,16 @@ RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT st
 					}
 				}
 				coordinates = transformed;
+			}
+			if ((transformFlags & D3DTTFF_PROJECTED) != 0)
+			{
+				const DWORD count = transformFlags & 0xffU;
+				const float q = (count == D3DTTFF_COUNT4) ? coordinates[3] : coordinates[2];
+				if (std::abs(q) > 1.0e-20f)
+				{
+					coordinates[0] /= q;
+					coordinates[1] /= q;
+				}
 			}
 		}
 		output.uv[stage][0] = coordinates[0];
@@ -2297,6 +3234,37 @@ HRESULT D3D8Device::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 		return D3DERR_INVALIDCALL;
 	}
 
+	if (const auto vsIt = m_vertexShaders.find(m_vertexShader);
+		vsIt != m_vertexShaders.end() &&
+		vsIt->second.backendHandle != RHI::kInvalidVertexShader &&
+		m_parent->adapterInfo().supportsGpuFixedFunction &&
+		type != D3DPT_TRIANGLEFAN)
+	{
+		const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
+		if (vbHandle != RHI::kInvalidBuffer)
+		{
+			if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+			{
+				return D3DERR_INVALIDCALL;
+			}
+			RHI::GfxGpuDrawDesc drawDesc;
+			drawDesc.pipeline = buildPipelineState(type, true);
+			drawDesc.bindings = buildDrawBindings();
+			drawDesc.vertexLayout.stride = m_vertexStride;
+			drawDesc.vertexUniforms.viewport[0] = static_cast<float>(m_viewport.X);
+			drawDesc.vertexUniforms.viewport[1] = static_cast<float>(m_viewport.Y);
+			drawDesc.vertexUniforms.viewport[2] = static_cast<float>(m_viewport.Width);
+			drawDesc.vertexUniforms.viewport[3] = static_cast<float>(m_viewport.Height);
+			drawDesc.vertexUniforms.fogEnable = (m_renderStates[D3DRS_FOGENABLE] != FALSE) ? 1u : 0u;
+			drawDesc.vertexShader = vsIt->second.backendHandle;
+			drawDesc.vertexShaderConstants = &m_vertexShaderConstants;
+			drawDesc.vertexBuffer = vbHandle;
+			drawDesc.vertexOffsetBytes = static_cast<uint32_t>(offset);
+			drawDesc.vertexCount = count;
+			return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+		}
+	}
+
 	if (canUseGpuFixedFunctionDraw(type))
 	{
 		const DWORD fvf = m_vertexShader ? m_vertexShader : (m_vertexBuffer ? m_vertexBuffer->fvf() : D3DFVF_XYZ);
@@ -2340,6 +3308,43 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 		vertexOffset + static_cast<size_t>(vertexCount) * m_vertexStride > m_vertexBuffer->size())
 	{
 		return D3DERR_INVALIDCALL;
+	}
+
+	if (const auto vsIt = m_vertexShaders.find(m_vertexShader);
+		vsIt != m_vertexShaders.end() &&
+		vsIt->second.backendHandle != RHI::kInvalidVertexShader &&
+		m_parent->adapterInfo().supportsGpuFixedFunction &&
+		type != D3DPT_TRIANGLEFAN)
+	{
+		const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
+		const RHI::BufferHandle ibHandle = m_indexBuffer->ensureGpuBuffer();
+		if (vbHandle != RHI::kInvalidBuffer && ibHandle != RHI::kInvalidBuffer)
+		{
+			if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+			{
+				return D3DERR_INVALIDCALL;
+			}
+			RHI::GfxGpuDrawDesc drawDesc;
+			drawDesc.pipeline = buildPipelineState(type, true);
+			drawDesc.bindings = buildDrawBindings();
+			drawDesc.vertexLayout.stride = m_vertexStride;
+			drawDesc.vertexUniforms.viewport[0] = static_cast<float>(m_viewport.X);
+			drawDesc.vertexUniforms.viewport[1] = static_cast<float>(m_viewport.Y);
+			drawDesc.vertexUniforms.viewport[2] = static_cast<float>(m_viewport.Width);
+			drawDesc.vertexUniforms.viewport[3] = static_cast<float>(m_viewport.Height);
+			drawDesc.vertexUniforms.fogEnable = (m_renderStates[D3DRS_FOGENABLE] != FALSE) ? 1u : 0u;
+			drawDesc.vertexShader = vsIt->second.backendHandle;
+			drawDesc.vertexShaderConstants = &m_vertexShaderConstants;
+			drawDesc.vertexBuffer = vbHandle;
+			drawDesc.vertexOffsetBytes = 0u;
+			drawDesc.vertexCount = vertexCount;
+			drawDesc.indexBuffer = ibHandle;
+			drawDesc.indexFormat = m_indexBuffer->format() == D3DFMT_INDEX32 ? RHI::GfxIndexFormat::UInt32 : RHI::GfxIndexFormat::UInt16;
+			drawDesc.indexStart = startIndex;
+			drawDesc.indexCount = indexCount;
+			drawDesc.baseVertex = static_cast<int32_t>(m_baseVertex);
+			return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+		}
 	}
 
 	if (canUseGpuFixedFunctionDraw(type))
@@ -2404,6 +3409,11 @@ D3D8VertexBuffer::D3D8VertexBuffer(D3D8Device *device, UINT length, DWORD usage,
 
 D3D8VertexBuffer::~D3D8VertexBuffer()
 {
+	if (m_directMapped && m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		m_device->backend()->unmapBuffer(m_gpuBuffer);
+		m_directMapped = false;
+	}
 	if (m_gpuBuffer != RHI::kInvalidBuffer)
 	{
 		m_device->backend()->destroyBuffer(m_gpuBuffer);
@@ -2443,10 +3453,36 @@ HRESULT D3D8VertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	const UINT lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
 	m_locked = true;
+	m_directMapped = false;
 	m_lockOffset = offset;
-	m_lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
+	m_lockSize = lockSize;
 	m_lockFlags = flags;
+	if ((m_usage & D3DUSAGE_DYNAMIC) != 0 &&
+		!(flags & D3DLOCK_READONLY) &&
+		(flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) != 0 &&
+		m_device->adapterInfo().supportsGpuFixedFunction)
+	{
+		if (m_gpuBuffer == RHI::kInvalidBuffer)
+		{
+			RHI::GfxBufferDesc desc;
+			desc.type = RHI::GfxBufferType::Vertex;
+			desc.usage = RHI::GfxBufferUsage::Dynamic;
+			desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+			m_gpuBuffer = m_device->backend()->createBuffer(desc);
+		}
+		if (m_gpuBuffer != RHI::kInvalidBuffer)
+		{
+			void *mapped = m_device->backend()->mapBuffer(m_gpuBuffer, offset, lockSize, mapBufferUpdateMode(flags));
+			if (mapped)
+			{
+				*data = static_cast<BYTE *>(mapped);
+				m_directMapped = true;
+				return D3D_OK;
+			}
+		}
+	}
 	*data = m_data.data() + offset;
 	return D3D_OK;
 }
@@ -2456,6 +3492,15 @@ HRESULT D3D8VertexBuffer::Unlock()
 	if (m_locked)
 	{
 		m_locked = false;
+		if (m_directMapped)
+		{
+			m_directMapped = false;
+			if (m_gpuBuffer != RHI::kInvalidBuffer)
+			{
+				m_device->backend()->unmapBuffer(m_gpuBuffer);
+			}
+			return D3D_OK;
+		}
 		if (!(m_lockFlags & D3DLOCK_READONLY) && m_device->adapterInfo().supportsGpuFixedFunction)
 		{
 			const bool newlyCreated = (m_gpuBuffer == RHI::kInvalidBuffer);
@@ -2539,6 +3584,11 @@ D3D8IndexBuffer::D3D8IndexBuffer(D3D8Device *device, UINT length, DWORD usage, D
 
 D3D8IndexBuffer::~D3D8IndexBuffer()
 {
+	if (m_directMapped && m_gpuBuffer != RHI::kInvalidBuffer)
+	{
+		m_device->backend()->unmapBuffer(m_gpuBuffer);
+		m_directMapped = false;
+	}
 	if (m_gpuBuffer != RHI::kInvalidBuffer)
 	{
 		m_device->backend()->destroyBuffer(m_gpuBuffer);
@@ -2578,10 +3628,36 @@ HRESULT D3D8IndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	const UINT lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
 	m_locked = true;
+	m_directMapped = false;
 	m_lockOffset = offset;
-	m_lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
+	m_lockSize = lockSize;
 	m_lockFlags = flags;
+	if ((m_usage & D3DUSAGE_DYNAMIC) != 0 &&
+		!(flags & D3DLOCK_READONLY) &&
+		(flags & (D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE)) != 0 &&
+		m_device->adapterInfo().supportsGpuFixedFunction)
+	{
+		if (m_gpuBuffer == RHI::kInvalidBuffer)
+		{
+			RHI::GfxBufferDesc desc;
+			desc.type = RHI::GfxBufferType::Index;
+			desc.usage = RHI::GfxBufferUsage::Dynamic;
+			desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+			m_gpuBuffer = m_device->backend()->createBuffer(desc);
+		}
+		if (m_gpuBuffer != RHI::kInvalidBuffer)
+		{
+			void *mapped = m_device->backend()->mapBuffer(m_gpuBuffer, offset, lockSize, mapBufferUpdateMode(flags));
+			if (mapped)
+			{
+				*data = static_cast<BYTE *>(mapped);
+				m_directMapped = true;
+				return D3D_OK;
+			}
+		}
+	}
 	*data = m_data.data() + offset;
 	return D3D_OK;
 }
@@ -2591,6 +3667,15 @@ HRESULT D3D8IndexBuffer::Unlock()
 	if (m_locked)
 	{
 		m_locked = false;
+		if (m_directMapped)
+		{
+			m_directMapped = false;
+			if (m_gpuBuffer != RHI::kInvalidBuffer)
+			{
+				m_device->backend()->unmapBuffer(m_gpuBuffer);
+			}
+			return D3D_OK;
+		}
 		if (!(m_lockFlags & D3DLOCK_READONLY) && m_device->adapterInfo().supportsGpuFixedFunction)
 		{
 			const bool newlyCreated = (m_gpuBuffer == RHI::kInvalidBuffer);
@@ -2677,6 +3762,8 @@ D3D8Texture::D3D8Texture(D3D8Device *device, UINT width, UINT height, UINT level
 		}
 	}
 	m_levels.reserve(levels);
+	m_dirtyLevels.assign(levels, 1u);
+	m_lockedReadOnly.assign(levels, 0u);
 	for (UINT levelIndex = 0; levelIndex < levels; ++levelIndex)
 	{
 		TextureLevel storage;
@@ -2756,7 +3843,7 @@ HRESULT D3D8Texture::GetSurfaceLevel(UINT levelIndex, IDirect3DSurface8 **surfac
 	return D3D_OK;
 }
 
-HRESULT D3D8Texture::LockRect(UINT levelIndex, D3DLOCKED_RECT *lockedRect, const RECT *rect, DWORD)
+HRESULT D3D8Texture::LockRect(UINT levelIndex, D3DLOCKED_RECT *lockedRect, const RECT *rect, DWORD flags)
 {
 	if (!lockedRect || levelIndex >= m_levels.size())
 	{
@@ -2769,10 +3856,23 @@ HRESULT D3D8Texture::LockRect(UINT levelIndex, D3DLOCKED_RECT *lockedRect, const
 	}
 	const UINT x = rect ? static_cast<UINT>(rect->left) : 0;
 	const UINT y = rect ? static_cast<UINT>(rect->top) : 0;
-	const UINT bytesPerPixel = storage.width ? storage.pitch / storage.width : 0;
 	lockedRect->Pitch = storage.pitch;
-	lockedRect->pBits = storage.data.data() + static_cast<size_t>(y) * storage.pitch + x * bytesPerPixel;
-	m_dirty = true;
+	if (isCompressedFormat(m_format))
+	{
+		const UINT blockBytes = (m_format == D3DFMT_DXT1) ? 8U : 16U;
+		lockedRect->pBits = storage.data.data() + static_cast<size_t>(y / 4U) * storage.pitch + static_cast<size_t>(x / 4U) * blockBytes;
+	}
+	else
+	{
+		const UINT bytesPerPixel = storage.width ? storage.pitch / storage.width : 0;
+		lockedRect->pBits = storage.data.data() + static_cast<size_t>(y) * storage.pitch + x * bytesPerPixel;
+	}
+	const bool readOnly = (flags & D3DLOCK_READONLY) != 0;
+	m_lockedReadOnly[levelIndex] = readOnly ? 1u : 0u;
+	if (!readOnly)
+	{
+		m_dirtyLevels[levelIndex] = 1u;
+	}
 	return D3D_OK;
 }
 
@@ -2782,13 +3882,18 @@ HRESULT D3D8Texture::UnlockRect(UINT levelIndex)
 	{
 		return D3DERR_INVALIDCALL;
 	}
-	m_dirty = true;
+	if (!m_lockedReadOnly[levelIndex])
+	{
+		m_dirtyLevels[levelIndex] = 1u;
+	}
+	m_lockedReadOnly[levelIndex] = 0u;
 	return D3D_OK;
 }
 
 bool D3D8Texture::upload()
 {
-	if (!m_dirty && m_gpuHandle != RHI::kInvalidTexture)
+	const bool anyDirty = std::any_of(m_dirtyLevels.begin(), m_dirtyLevels.end(), [](uint8_t d) { return d != 0; });
+	if (!anyDirty && m_gpuHandle != RHI::kInvalidTexture)
 	{
 		return true;
 	}
@@ -2808,22 +3913,27 @@ bool D3D8Texture::upload()
 				return false;
 			}
 		}
-		m_dirty = false;
+		markCleanGpuOnly();
 		return true;
 	}
 
-	const RHI::GfxPixelFormat compressedFormat = m_device->adapterInfo().supportsBCCompression
+	const bool blockMultiple4 = (m_levels[0].width & 3U) == 0U && (m_levels[0].height & 3U) == 0U;
+	const RHI::GfxPixelFormat compressedFormat = (m_device->adapterInfo().supportsBCCompression && blockMultiple4)
 		? toCompressedGfxFormat(m_format)
 		: RHI::GfxPixelFormat::Unknown;
 	const bool compressed = compressedFormat != RHI::GfxPixelFormat::Unknown;
-	if (m_gpuHandle == RHI::kInvalidTexture)
+	const bool bgraDirect = !compressed && !(m_usage & D3DUSAGE_RENDERTARGET) && m_pool != D3DPOOL_DEFAULT &&
+		m_device->adapterInfo().supportsBgraTextures && m_format == D3DFMT_A8R8G8B8;
+	const bool fullUpload = (m_gpuHandle == RHI::kInvalidTexture);
+	if (fullUpload)
 	{
 		RHI::GfxTextureDesc desc;
 		desc.width = m_levels[0].width;
 		desc.height = m_levels[0].height;
 		desc.mipLevels = static_cast<uint32_t>(m_levels.size());
-		desc.format = compressed ? compressedFormat : RHI::GfxPixelFormat::RGBA8Unorm;
-		desc.usage = RHI::GfxTextureUsage_Sampled | (compressed ? 0U : RHI::GfxTextureUsage_RenderTarget);
+		desc.format = compressed ? compressedFormat : (bgraDirect ? RHI::GfxPixelFormat::BGRA8Unorm : RHI::GfxPixelFormat::RGBA8Unorm);
+		const bool isRenderTarget = !compressed && (m_usage & D3DUSAGE_RENDERTARGET) != 0;
+		desc.usage = RHI::GfxTextureUsage_Sampled | (isRenderTarget ? RHI::GfxTextureUsage_RenderTarget : 0U);
 		m_gpuHandle = m_device->backend()->createTexture(desc);
 		if (m_gpuHandle == RHI::kInvalidTexture)
 		{
@@ -2834,11 +3944,15 @@ bool D3D8Texture::upload()
 	std::vector<uint8_t> rgba;
 	for (UINT levelIndex = 0; levelIndex < m_levels.size(); ++levelIndex)
 	{
+		if (!fullUpload && !m_dirtyLevels[levelIndex])
+		{
+			continue;
+		}
 		const TextureLevel &storage = m_levels[levelIndex];
 		const uint8_t *source = storage.data.data();
 		uint32_t rowBytes = storage.pitch;
 		uint32_t rowCount = formatRowCount(m_format, storage.height);
-		if (!compressed)
+		if (!compressed && !bgraDirect)
 		{
 			convertToRGBA8(source, storage.width, storage.height, m_format, rgba);
 			source = rgba.data();
@@ -2857,7 +3971,7 @@ bool D3D8Texture::upload()
 			return false;
 		}
 	}
-	m_dirty = false;
+	markCleanGpuOnly();
 	return true;
 }
 
@@ -2872,19 +3986,20 @@ void D3D8Texture::copyFrom(const D3D8Texture &source)
 	for (size_t index = 0; index < count; ++index)
 	{
 		m_levels[index].data = source.m_levels[index].data;
+		m_dirtyLevels[index] = 1u;
 	}
-	m_dirty = true;
 }
 
 // ============================================================================
 // D3D8Surface implementation
 // ============================================================================
 
-D3D8Surface::D3D8Surface(D3D8Device *device, UINT width, UINT height, D3DFORMAT format, DWORD usage, D3DPOOL pool, bool retainDevice) :
+D3D8Surface::D3D8Surface(D3D8Device *device, UINT width, UINT height, D3DFORMAT format, DWORD usage, D3DPOOL pool, bool retainDevice, D3DMULTISAMPLE_TYPE multiSample) :
 	m_device(device),
 	m_format(format),
 	m_usage(usage),
 	m_pool(pool),
+	m_multiSampleType(multiSample),
 	m_retainsDevice(retainDevice)
 {
 	if (m_retainsDevice && m_device)
@@ -2901,8 +4016,8 @@ D3D8Surface::D3D8Surface(D3D8Texture *texture, UINT levelIndex) :
 	m_texture(texture),
 	m_level(levelIndex),
 	m_format(texture->format()),
-	m_usage(0),
-	m_pool(D3DPOOL_DEFAULT)
+	m_usage(texture->usage()),
+	m_pool(texture->pool())
 {
 	m_texture->AddRef();
 	IDirect3DDevice8 *device = nullptr;
@@ -2977,6 +4092,7 @@ HRESULT D3D8Surface::GetDesc(D3DSURFACE_DESC *desc)
 	desc->Type = D3DRTYPE_SURFACE;
 	desc->Usage = m_usage;
 	desc->Pool = m_pool;
+	desc->MultiSampleType = m_multiSampleType;
 	desc->Size = static_cast<UINT>(storage.data.size());
 	desc->Width = storage.width;
 	desc->Height = storage.height;
@@ -3019,6 +4135,38 @@ void D3D8Surface::markDirty()
 	{
 		m_texture->markDirty();
 	}
+}
+
+void D3D8Surface::markCleanGpuOnly()
+{
+	if (m_texture)
+	{
+		m_texture->markCleanGpuOnly();
+	}
+}
+
+bool D3D8Surface::hasGpuResource() const
+{
+	if (m_texture)
+	{
+		return m_texture->hasGpuHandle();
+	}
+	return m_gpuTexture != RHI::kInvalidTexture;
+}
+
+RHI::TextureHandle D3D8Surface::resolveGpuHandleForCopy(const D3D8Surface *backBuffer, uint32_t &outMipLevel)
+{
+	if (this == backBuffer)
+	{
+		outMipLevel = 0;
+		return RHI::kInvalidTexture;
+	}
+	if (m_texture)
+	{
+		outMipLevel = m_level;
+		return m_texture->gpuHandle();
+	}
+	return ensureRenderHandle(outMipLevel);
 }
 
 RHI::TextureHandle D3D8Surface::ensureRenderHandle(uint32_t &outMipLevel)
@@ -3159,8 +4307,12 @@ HRESULT D3D8Direct3D::CheckDeviceFormat(UINT adapter, D3DDEVTYPE, D3DFORMAT, DWO
 		case D3DFMT_A8R8G8B8:
 		case D3DFMT_X8R8G8B8:
 		case D3DFMT_R5G6B5:
+			return D3D_OK;
+		case D3DFMT_R8G8B8:
 		case D3DFMT_A4R4G4B4:
+		case D3DFMT_X4R4G4B4:
 		case D3DFMT_A1R5G5B5:
+		case D3DFMT_X1R5G5B5:
 		case D3DFMT_L8:
 		case D3DFMT_A8:
 		case D3DFMT_A8L8:
@@ -3169,7 +4321,9 @@ HRESULT D3D8Direct3D::CheckDeviceFormat(UINT adapter, D3DDEVTYPE, D3DFORMAT, DWO
 		case D3DFMT_DXT3:
 		case D3DFMT_DXT4:
 		case D3DFMT_DXT5:
-			return D3D_OK;
+			return (usage & D3DUSAGE_RENDERTARGET) ? D3DERR_NOTAVAILABLE : D3D_OK;
+		case D3DFMT_V8U8:
+			return (!m_adapterInfo.supportsBumpEnvMap || (usage & D3DUSAGE_RENDERTARGET)) ? D3DERR_NOTAVAILABLE : D3D_OK;
 		default:
 			return D3DERR_NOTAVAILABLE;
 	}
@@ -3208,9 +4362,32 @@ HRESULT D3D8Direct3D::GetDeviceCaps(UINT adapter, D3DDEVTYPE type, D3DCAPS8 *cap
 	caps->AdapterOrdinal = adapter;
 	caps->Caps = D3DCAPS_READ_SCANLINE;
 	caps->DevCaps = D3DDEVCAPS_HWRASTERIZATION | D3DDEVCAPS_DRAWPRIMTLVERTEX | D3DDEVCAPS_DRAWPRIMITIVES2 | D3DDEVCAPS_DRAWPRIMITIVES2EX;
+	if (m_adapterInfo.supportsGpuFixedFunction)
+	{
+		caps->DevCaps |= D3DDEVCAPS_HWTRANSFORMANDLIGHT;
+		caps->VertexProcessingCaps = D3DVTXPCAPS_TEXGEN | D3DVTXPCAPS_MATERIALSOURCE7 |
+			D3DVTXPCAPS_DIRECTIONALLIGHTS | D3DVTXPCAPS_POSITIONALLIGHTS;
+		if (m_adapterInfo.supportsSpecular)
+		{
+			caps->VertexProcessingCaps |= D3DVTXPCAPS_LOCALVIEWER;
+		}
+	}
 	caps->PrimitiveMiscCaps = D3DPMISCCAPS_CULLNONE | D3DPMISCCAPS_CULLCW | D3DPMISCCAPS_CULLCCW | D3DPMISCCAPS_COLORWRITEENABLE;
-	caps->RasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_FOGVERTEX;
-	caps->ZCmpCaps = D3DPCMPCAPS_ALWAYS | D3DPCMPCAPS_LESSEQUAL | D3DPCMPCAPS_LESS | D3DPCMPCAPS_EQUAL | D3DPCMPCAPS_GREATER | D3DPCMPCAPS_GREATEREQUAL;
+	if (m_adapterInfo.supportsBlendOp)
+	{
+		caps->PrimitiveMiscCaps |= D3DPMISCCAPS_BLENDOP;
+	}
+	caps->RasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_FOGVERTEX | D3DPRASTERCAPS_FOGRANGE;
+	if (m_adapterInfo.supportsZBias)
+	{
+		caps->RasterCaps |= D3DPRASTERCAPS_ZBIAS;
+	}
+	if (m_adapterInfo.supportsGammaRamp)
+	{
+		caps->Caps2 = D3DCAPS2_FULLSCREENGAMMA;
+	}
+	caps->ZCmpCaps = D3DPCMPCAPS_NEVER | D3DPCMPCAPS_ALWAYS | D3DPCMPCAPS_LESSEQUAL | D3DPCMPCAPS_LESS |
+		D3DPCMPCAPS_EQUAL | D3DPCMPCAPS_NOTEQUAL | D3DPCMPCAPS_GREATER | D3DPCMPCAPS_GREATEREQUAL;
 	caps->SrcBlendCaps = D3DPBLENDCAPS_ZERO | D3DPBLENDCAPS_ONE | D3DPBLENDCAPS_SRCCOLOR | D3DPBLENDCAPS_INVSRCCOLOR |
 		D3DPBLENDCAPS_SRCALPHA | D3DPBLENDCAPS_INVSRCALPHA | D3DPBLENDCAPS_DESTALPHA |
 		D3DPBLENDCAPS_INVDESTALPHA | D3DPBLENDCAPS_DESTCOLOR | D3DPBLENDCAPS_INVDESTCOLOR;
@@ -3220,9 +4397,25 @@ HRESULT D3D8Direct3D::GetDeviceCaps(UINT adapter, D3DDEVTYPE type, D3DCAPS8 *cap
 		D3DSTENCILCAPS_INCRSAT | D3DSTENCILCAPS_DECRSAT | D3DSTENCILCAPS_INVERT |
 		D3DSTENCILCAPS_INCR | D3DSTENCILCAPS_DECR;
 	caps->ShadeCaps = D3DPSHADECAPS_COLORGOURAUDRGB | D3DPSHADECAPS_ALPHAGOURAUDBLEND;
+	if (m_adapterInfo.supportsSpecular)
+	{
+		caps->ShadeCaps |= D3DPSHADECAPS_SPECULARGOURAUDRGB;
+	}
 	caps->TextureCaps = D3DPTEXTURECAPS_ALPHA | D3DPTEXTURECAPS_MIPMAP | D3DPTEXTURECAPS_PERSPECTIVE;
+	if (m_adapterInfo.supportsGpuFixedFunction)
+	{
+		caps->TextureCaps |= D3DPTEXTURECAPS_PROJECTED;
+	}
 	caps->TextureFilterCaps = D3DPTFILTERCAPS_MINFPOINT | D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MAGFPOINT | D3DPTFILTERCAPS_MAGFLINEAR | D3DPTFILTERCAPS_MIPFPOINT | D3DPTFILTERCAPS_MIPFLINEAR;
+	if (m_adapterInfo.maxAnisotropy > 1u)
+	{
+		caps->TextureFilterCaps |= D3DPTFILTERCAPS_MINFANISOTROPIC | D3DPTFILTERCAPS_MAGFANISOTROPIC;
+	}
 	caps->TextureAddressCaps = D3DPTADDRESSCAPS_WRAP | D3DPTADDRESSCAPS_CLAMP | D3DPTADDRESSCAPS_MIRROR;
+	if (m_adapterInfo.supportsBorderAddress)
+	{
+		caps->TextureAddressCaps |= D3DPTADDRESSCAPS_BORDER;
+	}
 	caps->TextureOpCaps = D3DTEXOPCAPS_DISABLE | D3DTEXOPCAPS_SELECTARG1 | D3DTEXOPCAPS_SELECTARG2 |
 		D3DTEXOPCAPS_MODULATE | D3DTEXOPCAPS_MODULATE2X | D3DTEXOPCAPS_MODULATE4X | D3DTEXOPCAPS_ADD |
 		D3DTEXOPCAPS_ADDSIGNED | D3DTEXOPCAPS_ADDSIGNED2X | D3DTEXOPCAPS_SUBTRACT | D3DTEXOPCAPS_ADDSMOOTH |
@@ -3231,6 +4424,14 @@ HRESULT D3D8Direct3D::GetDeviceCaps(UINT adapter, D3DDEVTYPE type, D3DCAPS8 *cap
 		D3DTEXOPCAPS_MODULATEALPHA_ADDCOLOR | D3DTEXOPCAPS_MODULATECOLOR_ADDALPHA |
 		D3DTEXOPCAPS_MODULATEINVALPHA_ADDCOLOR | D3DTEXOPCAPS_MODULATEINVCOLOR_ADDALPHA |
 		D3DTEXOPCAPS_MULTIPLYADD | D3DTEXOPCAPS_LERP;
+	if (m_adapterInfo.supportsDot3)
+	{
+		caps->TextureOpCaps |= D3DTEXOPCAPS_DOTPRODUCT3;
+	}
+	if (m_adapterInfo.supportsBumpEnvMap)
+	{
+		caps->TextureOpCaps |= D3DTEXOPCAPS_BUMPENVMAP | D3DTEXOPCAPS_BUMPENVMAPLUMINANCE;
+	}
 	caps->MaxTextureWidth = m_adapterInfo.maxTextureSize;
 	caps->MaxTextureHeight = m_adapterInfo.maxTextureSize;
 	caps->MaxTextureRepeat = m_adapterInfo.maxTextureSize;
@@ -3242,15 +4443,17 @@ HRESULT D3D8Direct3D::GetDeviceCaps(UINT adapter, D3DDEVTYPE type, D3DCAPS8 *cap
 	caps->GuardBandRight = 1.0e10f;
 	caps->GuardBandBottom = 1.0e10f;
 	caps->MaxActiveLights = 8;
-	caps->MaxUserClipPlanes = 0;
+	caps->MaxUserClipPlanes = m_adapterInfo.supportsGpuFixedFunction ? 6 : 0;
 	caps->MaxVertexBlendMatrices = 1;
 	caps->MaxPrimitiveCount = 0x00ffffff;
 	caps->MaxVertexIndex = 0x00ffffff;
 	caps->MaxStreams = 1;
 	caps->MaxStreamStride = 255;
+	caps->VertexShaderVersion = D3DVS_VERSION(1, 1);
+	caps->MaxVertexShaderConst = 96;
 	caps->MaxSimultaneousTextures = 4;
 	caps->MaxTextureBlendStages = 4;
-	caps->PixelShaderVersion = D3DPS_VERSION(1, 1);
+	caps->PixelShaderVersion = m_backend->supportsCustomPixelShaders() ? D3DPS_VERSION(1, 4) : D3DPS_VERSION(1, 1);
 	caps->MaxPixelShaderValue = 1.0f;
 	caps->MaxPointSize = 1.0f;
 	return D3D_OK;

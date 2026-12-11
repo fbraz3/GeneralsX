@@ -29,6 +29,8 @@
 #include "GraphicsDriver/IGfxBackend.h"
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace GeneralsX
 {
@@ -42,7 +44,11 @@ enum D3D11FvfFlagBits : uint32_t
 	kD3D11FvfFlag_PreTransformed = 1u << 0,
 	kD3D11FvfFlag_HasNormal      = 1u << 1,
 	kD3D11FvfFlag_HasDiffuse     = 1u << 2,
-	kD3D11FvfFlag_HasSpecular    = 1u << 3
+	kD3D11FvfFlag_HasSpecular    = 1u << 3,
+	kD3D11FvfFlag_Tex0Is2D       = 1u << 4,
+	kD3D11FvfFlag_Tex1Is2D       = 1u << 5,
+	kD3D11FvfFlag_Tex2Is2D       = 1u << 6,
+	kD3D11FvfFlag_Tex3Is2D       = 1u << 7
 };
 
 struct D3D11LightBlock
@@ -77,18 +83,62 @@ struct alignas(16) D3D11VertexUniformBlock
 	uint32_t lightFlags[4]        = {}; // lightingEnable, colorVertex, normalizeNormals, specularEnable
 	uint32_t materialSources[4]   = {}; // diffuseSource, ambientSource, emissiveSource, specularSource
 	uint32_t fogFlags[4]          = {}; // fogEnable, fogVertexMode, rangeFogEnable, fvfFlags
-	float fogParams[4]            = {}; // fogStart, fogEnd, fogDensity, unused
+	float fogParams[4]            = {}; // fogStart, fogEnd, fogDensity, materialPower
+	uint32_t miscFlags[4]         = {}; // localViewer, clipPlaneMask, 0, 0
+	float clipPlanes[6][4]        = {};
 	D3D11LightBlock lights[8]     = {};
 };
 
+struct alignas(16) D3D11CombinerUniformBlock
+{
+	RHI::GfxCombinerUniforms base;
+	uint32_t colorArg0[4]         = { 1u, 1u, 1u, 1u };
+	uint32_t alphaArg0[4]         = { 1u, 1u, 1u, 1u };
+	uint32_t texTransformFlags[4] = {};
+	uint32_t gammaFlags[4]        = {}; // gammaEnable, 0, 0, 0
+	float bumpEnvMat[4][4]        = {};
+	float bumpEnvLum[4][4]        = {}; // lscale, loffset, 0, 0
+};
+
+struct alignas(16) D3D11VsCustomConstantsBlock
+{
+	float constants[96][4] = {};
+	float viewport[4]      = {};
+	uint32_t flags[4]      = {}; // x=fogEnable
+};
+
+struct alignas(16) D3D11PsConstantsBlock
+{
+	float constants[8][4] = {};
+};
+
+struct D3D11VsInputElement
+{
+	uint32_t semanticIndex = 0u;
+	uint32_t dataType      = 0u;
+	uint32_t offset        = 0u;
+};
+
 static_assert(sizeof(D3D11VertexUniformBlock) % 16 == 0, "D3D11VertexUniformBlock must be 16-byte aligned for cbuffer");
-static_assert(sizeof(RHI::GfxCombinerUniforms) % 16 == 0, "GfxCombinerUniforms must be 16-byte aligned for cbuffer");
+static_assert(sizeof(D3D11CombinerUniformBlock) % 16 == 0, "D3D11CombinerUniformBlock must be 16-byte aligned for cbuffer");
+static_assert(sizeof(D3D11VsCustomConstantsBlock) % 16 == 0, "D3D11VsCustomConstantsBlock must be 16-byte aligned for cbuffer");
+static_assert(sizeof(D3D11PsConstantsBlock) % 16 == 0, "D3D11PsConstantsBlock must be 16-byte aligned for cbuffer");
 
 D3D11VertexUniformBlock packD3D11VertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
+D3D11CombinerUniformBlock packD3D11CombinerUniformBlock(const RHI::GfxDrawBindings &bindings, bool gammaEnable);
 
 const char *getCanonicalVertexShaderHlsl();
 const char *getFfpVertexShaderHlsl();
 const char *getCombinerPixelShaderHlsl();
+bool translateD3D8PixelShaderToHlsl(const uint32_t *bytecode, uint32_t dwordCount, std::string &outHlsl, std::string *outError = nullptr);
+bool translateD3D8VertexShaderToHlsl(
+	const uint32_t *declaration,
+	uint32_t declDwordCount,
+	const uint32_t *function,
+	uint32_t funcDwordCount,
+	std::string &outHlsl,
+	std::vector<D3D11VsInputElement> &outInputs,
+	std::string *outError = nullptr);
 
 } // namespace D3D11
 } // namespace Graphics

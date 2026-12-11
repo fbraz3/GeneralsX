@@ -108,7 +108,22 @@
 
 ---
 
-## 6. Prioritized Remediation Checklist (`Vulkan`)
+## 6. Shared Infrastructure Ready & Lessons Learned (from D3D11 1:1 Pass)
+
+> [!NOTE]
+> **Shared Layer Now Ready**: `IGfxBackend.h`, `D3D8Frontend.cpp`, `D3D8FormatUtils.{h,cpp}`, and `D3D8ShaderIR.cpp` already implement `PixelShaderHandle` / `createPixelShader()`, `VertexShaderHandle` / `createVertexShader()`, zero-copy dynamic `mapBuffer()`/`unmapBuffer()`, `supportsBgraTextures`, `supportsBumpEnvMap`, `GfxClearParams::rects`, `presentInterval`, `blendOp` / `fillMode` / `zBias` / `clipPlaneMask`, `mipLodBias` / `borderColor` / `GfxAddressMode::Border`, `localViewer` / `clipPlanes` / `version`, `colorArg0` / `alphaArg0` / `texTransformFlags` / `bumpEnvMat` / `bumpEnvLum`, `isDeviceLost()`, `copyTexture()`, `readbackTexture()`, `setGammaRamp()`, `D3DCAPS8` fixes, `CheckDeviceFormat`, `DXT2`/`DXT4` un-premultiply, `V8U8`, granular dirty mips, DXT block-aligned `LockRect`/`CopyRects`, and real `StateBlock`s. Only Vulkan backend wiring and SPIR-V shader updates remain.
+
+Apply these concrete lessons learned when upgrading `Core/Drivers/Graphics/Vulkan/`:
+1. **FVF-driven 2D UV expansion (no value heuristic)**: Pass `Tex0Is2D`..`Tex3Is2D` bits from `GfxVertexLayout` into `ffp.vert` instead of checking `coords.z == 0 && coords.w == 1` (since dummy omitted UVs feed `(0,0,0,0)` and real 3D UVs may have `z == 0`).
+2. **Gate custom `vs_1_x` `oFog` on `D3DRS_FOGENABLE`**: Pass `fogEnable` into translated `Trees.vso`/`wave.vso` SPIR-V shaders and emit `1.0` when `D3DRS_FOGENABLE == FALSE` so un-fogged wireframe/overlay passes stay un-tinted; keep `wroteFog` tracking in `oFog` outputs (`0.0f` is valid 100% fog).
+3. **Multiplicative alpha blend mapping (Fog of War)**: Map `SrcColor`/`InvSrcColor`/`DstColor`/`InvDstColor` in `srcAlphaBlendFactor` / `dstAlphaBlendFactor` safely to `SRC_ALPHA` / `DST_ALPHA` variants (`ShroudTextureShader` uses `D3DBLEND_ZERO`, `D3DBLEND_SRCCOLOR`).
+4. **Safe `BGRA8` zero-swizzle + `copyTexture` matching**: If enabling `supportsBgraTextures = true`, keep `D3DUSAGE_RENDERTARGET` and `D3DPOOL_DEFAULT` copy-target textures in the swapchain's native format (already handled in `D3D8Frontend::upload()`), validate matching `VkFormat` & `VkSampleCountFlagBits` in `copyTexture()`, and always target 1x swapchain images rather than MSAA render buffers when blitting from 1x textures.
+5. **Partial `Clear(pRects)` & zero-length `normalize()` NaN guards**: When implementing scissor-clipped partial clear draws in Vulkan, iterate per rect cleanly (note Vulkan viewport 0 uses `pScissors[0]`), disable gamma LUT during clears so clear colors are not double-gammad, and guard all `normalize()` / `length()` divisions (`camNormal`, `lightDir`, `halfVec`, `eyeVec`) to prevent NaN propagation on zero vectors.
+6. **Live SPIR-V compilation / validation test**: Add a `VulkanDriverTest` validating `glslc` / `vkCreateShaderModule` parity across `ffp.vert`, `combiner.frag`, translated `ps_1_4`, and `vs_1_1` variants.
+
+---
+
+## 7. Prioritized Remediation Checklist (`Vulkan`)
 
 ### P0 — Safety, Deadlocks & Stability
 - [ ] Fix CPU UAF in `VulkanGraphicsDriver.cpp:73-81` (extract error before releasing or pass `std::string* outError`).

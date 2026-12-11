@@ -61,6 +61,9 @@ struct MockBufferRecord
 	std::vector<uint8_t> data;
 	GfxBufferUpdateMode lastUpdateMode = GfxBufferUpdateMode::Default;
 	uint32_t updateCount = 0;
+	uint32_t mapCount = 0;
+	uint32_t unmapCount = 0;
+	bool mapped = false;
 };
 
 struct MockState
@@ -69,6 +72,7 @@ struct MockState
 	bool supportsBCCompression = false;
 	bool enableBCInCreateDevice = false;
 	bool supportsGpuFixedFunction = false;
+	bool supportsDirectMap = false;
 	bool adapterInitialized = false;
 	bool deviceCreated = false;
 	bool deviceDestroyed = false;
@@ -239,6 +243,35 @@ public:
 		it->second.lastUpdateMode = mode;
 		++it->second.updateCount;
 		return true;
+	}
+
+	void *mapBuffer(BufferHandle handle, uint32_t offsetBytes, uint32_t sizeBytes, GfxBufferUpdateMode mode) override
+	{
+		if (!m_state->supportsDirectMap)
+		{
+			return nullptr;
+		}
+		auto it = m_state->liveBuffers.find(handle);
+		if (it == m_state->liveBuffers.end() || it->second.desc.usage != GfxBufferUsage::Dynamic ||
+			it->second.mapped || static_cast<size_t>(offsetBytes) + sizeBytes > it->second.data.size())
+		{
+			return nullptr;
+		}
+		it->second.mapped = true;
+		it->second.lastUpdateMode = mode;
+		++it->second.mapCount;
+		return it->second.data.data() + offsetBytes;
+	}
+
+	void unmapBuffer(BufferHandle handle) override
+	{
+		auto it = m_state->liveBuffers.find(handle);
+		if (it == m_state->liveBuffers.end() || !it->second.mapped)
+		{
+			return;
+		}
+		it->second.mapped = false;
+		++it->second.unmapCount;
 	}
 
 	bool drawGpuBuffers(const GfxGpuDrawDesc &drawDesc) override
@@ -522,6 +555,102 @@ TEST(D3D8FrontendTest, RefreshesAdapterCapabilitiesAfterCreateDeviceForS3TC)
 	EXPECT_EQ(record.desc.format, GfxPixelFormat::BC1RGBAUnorm);
 
 	tex->Release();
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, StateBlockRecordApplyCaptureAndDelete)
+{
+	auto state = std::make_shared<MockState>();
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	ASSERT_EQ(device->SetRenderState(D3DRS_ZBIAS, 2), D3D_OK);
+	ASSERT_EQ(device->BeginStateBlock(), D3D_OK);
+	ASSERT_EQ(device->SetRenderState(D3DRS_ZBIAS, 9), D3D_OK);
+	DWORD liveZBias = 0;
+	ASSERT_EQ(device->GetRenderState(D3DRS_ZBIAS, &liveZBias), D3D_OK);
+	EXPECT_EQ(liveZBias, 2u); // Recording must not mutate live state
+
+	DWORD token = 0;
+	ASSERT_EQ(device->EndStateBlock(&token), D3D_OK);
+	ASSERT_NE(token, 0u);
+
+	ASSERT_EQ(device->ApplyStateBlock(token), D3D_OK);
+	ASSERT_EQ(device->GetRenderState(D3DRS_ZBIAS, &liveZBias), D3D_OK);
+	EXPECT_EQ(liveZBias, 9u);
+
+	ASSERT_EQ(device->SetRenderState(D3DRS_ZBIAS, 4), D3D_OK);
+	ASSERT_EQ(device->CaptureStateBlock(token), D3D_OK);
+	ASSERT_EQ(device->SetRenderState(D3DRS_ZBIAS, 1), D3D_OK);
+	ASSERT_EQ(device->ApplyStateBlock(token), D3D_OK);
+	ASSERT_EQ(device->GetRenderState(D3DRS_ZBIAS, &liveZBias), D3D_OK);
+	EXPECT_EQ(liveZBias, 4u);
+
+	ASSERT_EQ(device->DeleteStateBlock(token), D3D_OK);
+	EXPECT_EQ(device->ApplyStateBlock(token), D3DERR_INVALIDCALL);
+
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, DynamicBuffersUseZeroCopyDirectMap)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	state->supportsDirectMap = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	IDirect3DVertexBuffer8 *vb = nullptr;
+	ASSERT_EQ(device->CreateVertexBuffer(64, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFVF_XYZ, D3DPOOL_DEFAULT, &vb), D3D_OK);
+	BYTE *vbPtr = nullptr;
+	ASSERT_EQ(vb->Lock(0, 64, &vbPtr, D3DLOCK_DISCARD), D3D_OK);
+	ASSERT_NE(vbPtr, nullptr);
+	vbPtr[0] = 0x5Au;
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+
+	IDirect3DIndexBuffer8 *ib = nullptr;
+	ASSERT_EQ(device->CreateIndexBuffer(12, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib), D3D_OK);
+	BYTE *ibPtr = nullptr;
+	ASSERT_EQ(ib->Lock(0, 12, &ibPtr, D3DLOCK_NOOVERWRITE), D3D_OK);
+	ASSERT_NE(ibPtr, nullptr);
+	ibPtr[2] = 0xA5u;
+	ASSERT_EQ(ib->Unlock(), D3D_OK);
+
+	ASSERT_EQ(state->liveBuffers.size(), 2U);
+	for (const auto &kv : state->liveBuffers)
+	{
+		EXPECT_EQ(kv.second.updateCount, 0U);
+		EXPECT_EQ(kv.second.mapCount, 1U);
+		EXPECT_EQ(kv.second.unmapCount, 1U);
+		EXPECT_FALSE(kv.second.mapped);
+	}
+	EXPECT_EQ(state->liveBuffers.at(1).data[0], 0x5Au);
+	EXPECT_EQ(state->liveBuffers.at(2).data[2], 0xA5u);
+
+	ib->Release();
+	vb->Release();
 	device->Release();
 	d3d8->Release();
 }

@@ -43,11 +43,12 @@
 
 #include <windows.h>
 #include <d3d11.h>
-#include <dxgi.h>
+#include <dxgi1_6.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -68,6 +69,10 @@ namespace
 
 using PfnCreateDXGIFactory1 = HRESULT(WINAPI *)(REFIID riid, void **ppFactory);
 
+constexpr size_t kMaxStateCacheEntries = 3800u;
+std::atomic<D3D11Backend *> g_activeD3D11Backend{ nullptr };
+std::unordered_map<uint64_t, std::vector<uint8_t>> g_dxbcBytecodeCache;
+
 template <typename T>
 void safeRelease(T *&ptr)
 {
@@ -76,6 +81,31 @@ void safeRelease(T *&ptr)
 		ptr->Release();
 		ptr = nullptr;
 	}
+}
+
+template <typename MapT>
+void trimStateCache(MapT &cache)
+{
+	if (cache.size() >= kMaxStateCacheEntries)
+	{
+		for (auto &kv : cache)
+		{
+			safeRelease(kv.second);
+		}
+		cache.clear();
+	}
+}
+
+uint64_t fnv1a64(const void *data, size_t len, uint64_t seed = 14695981039346656037ull)
+{
+	const uint8_t *bytes = static_cast<const uint8_t *>(data);
+	uint64_t h = seed;
+	for (size_t i = 0; i < len; ++i)
+	{
+		h ^= bytes[i];
+		h *= 1099511628211ull;
+	}
+	return h;
 }
 
 void writeReason(char *reasonBuffer, size_t reasonSize, const char *message)
@@ -160,12 +190,19 @@ HMODULE loadD3DCompilerModule(pD3DCompile &outCompile)
 
 GpuDeviceKind classifyDxgiAdapter(const DXGI_ADAPTER_DESC1 &desc)
 {
-	if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u)
+	if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u ||
+		(desc.Flags & DXGI_ADAPTER_FLAG_REMOTE) != 0u)
 	{
 		return GpuDeviceKind::Cpu;
 	}
-	// Intel integrated GPUs typically report small dedicated VRAM (<= 256 MB) and share system RAM.
-	if (desc.VendorId == 0x8086u && desc.DedicatedVideoMemory <= (256ull * 1024ull * 1024ull))
+	if (desc.VendorId == 0x8086u && desc.DedicatedVideoMemory <= (512ull * 1024ull * 1024ull))
+	{
+		return GpuDeviceKind::Integrated;
+	}
+	// AMD/ARM APUs allocate >= 512 MB carved-out UMA while shared RAM far exceeds dedicated VRAM.
+	if ((desc.VendorId == 0x1002u || desc.VendorId == 0x5143u || desc.VendorId == 0x13B5u) &&
+		desc.DedicatedVideoMemory <= (2048ull * 1024ull * 1024ull) &&
+		desc.SharedSystemMemory > desc.DedicatedVideoMemory * 2ull)
 	{
 		return GpuDeviceKind::Integrated;
 	}
@@ -187,13 +224,13 @@ DXGI_FORMAT toDxgiFormat(RHI::GfxPixelFormat format)
 {
 	switch (format)
 	{
-		case RHI::GfxPixelFormat::RGBA8Unorm:    return DXGI_FORMAT_R8G8B8A8_UNORM;
-		case RHI::GfxPixelFormat::BGRA8Unorm:    return DXGI_FORMAT_B8G8R8A8_UNORM;
-		case RHI::GfxPixelFormat::BC1RGBAUnorm:  return DXGI_FORMAT_BC1_UNORM;
-		case RHI::GfxPixelFormat::BC2RGBAUnorm:  return DXGI_FORMAT_BC2_UNORM;
-		case RHI::GfxPixelFormat::BC3RGBAUnorm:  return DXGI_FORMAT_BC3_UNORM;
+		case RHI::GfxPixelFormat::RGBA8Unorm:      return DXGI_FORMAT_R8G8B8A8_UNORM;
+		case RHI::GfxPixelFormat::BGRA8Unorm:      return DXGI_FORMAT_B8G8R8A8_UNORM;
+		case RHI::GfxPixelFormat::BC1RGBAUnorm:    return DXGI_FORMAT_BC1_UNORM;
+		case RHI::GfxPixelFormat::BC2RGBAUnorm:    return DXGI_FORMAT_BC2_UNORM;
+		case RHI::GfxPixelFormat::BC3RGBAUnorm:    return DXGI_FORMAT_BC3_UNORM;
 		case RHI::GfxPixelFormat::Depth24Stencil8: return DXGI_FORMAT_D24_UNORM_S8_UINT;
-		default:                                 return DXGI_FORMAT_UNKNOWN;
+		default:                                   return DXGI_FORMAT_UNKNOWN;
 	}
 }
 
@@ -254,6 +291,19 @@ D3D11_BLEND toD3D11AlphaBlend(RHI::GfxBlendFactor factor)
 	}
 }
 
+D3D11_BLEND_OP toD3D11BlendOp(RHI::GfxBlendOp op)
+{
+	switch (op)
+	{
+		case RHI::GfxBlendOp::Subtract:    return D3D11_BLEND_OP_SUBTRACT;
+		case RHI::GfxBlendOp::RevSubtract: return D3D11_BLEND_OP_REV_SUBTRACT;
+		case RHI::GfxBlendOp::Min:         return D3D11_BLEND_OP_MIN;
+		case RHI::GfxBlendOp::Max:         return D3D11_BLEND_OP_MAX;
+		case RHI::GfxBlendOp::Add:
+		default:                           return D3D11_BLEND_OP_ADD;
+	}
+}
+
 D3D11_COMPARISON_FUNC toD3D11CompareFunc(RHI::GfxCompareFunc func)
 {
 	switch (func)
@@ -303,6 +353,7 @@ D3D11_TEXTURE_ADDRESS_MODE toD3D11AddressMode(RHI::GfxAddressMode mode)
 	{
 		case RHI::GfxAddressMode::Mirror: return D3D11_TEXTURE_ADDRESS_MIRROR;
 		case RHI::GfxAddressMode::Clamp:  return D3D11_TEXTURE_ADDRESS_CLAMP;
+		case RHI::GfxAddressMode::Border: return D3D11_TEXTURE_ADDRESS_BORDER;
 		case RHI::GfxAddressMode::Wrap:
 		default:                          return D3D11_TEXTURE_ADDRESS_WRAP;
 	}
@@ -334,14 +385,35 @@ D3D11_FILTER toD3D11Filter(const RHI::GfxSamplerState &state)
 
 uint32_t fvfFlagsFromLayout(const RHI::GfxVertexLayout &layout)
 {
-	uint32_t flags = layout.preTransformed ? kD3D11FvfFlag_PreTransformed : 0u;
+	// Default all 4 UV slots to 2D expansion (covers dummy/omitted slots too),
+	// clearing the bit only when a slot carries 3D/4D coordinates.
+	uint32_t flags = (layout.preTransformed ? kD3D11FvfFlag_PreTransformed : 0u) |
+		kD3D11FvfFlag_Tex0Is2D |
+		kD3D11FvfFlag_Tex1Is2D |
+		kD3D11FvfFlag_Tex2Is2D |
+		kD3D11FvfFlag_Tex3Is2D;
 	for (uint32_t i = 0u; i < layout.attributeCount; ++i)
 	{
-		switch (layout.attributes[i].semantic)
+		const auto &attr = layout.attributes[i];
+		switch (attr.semantic)
 		{
 			case RHI::GfxVertexAttrSemantic::Normal:   flags |= kD3D11FvfFlag_HasNormal; break;
 			case RHI::GfxVertexAttrSemantic::Diffuse:  flags |= kD3D11FvfFlag_HasDiffuse; break;
 			case RHI::GfxVertexAttrSemantic::Specular: flags |= kD3D11FvfFlag_HasSpecular; break;
+			case RHI::GfxVertexAttrSemantic::TexCoord0:
+			case RHI::GfxVertexAttrSemantic::TexCoord1:
+			case RHI::GfxVertexAttrSemantic::TexCoord2:
+			case RHI::GfxVertexAttrSemantic::TexCoord3:
+			{
+				if (attr.format == RHI::GfxVertexAttrFormat::Float3 ||
+					attr.format == RHI::GfxVertexAttrFormat::Float4)
+				{
+					const uint32_t stage = static_cast<uint32_t>(attr.semantic) -
+						static_cast<uint32_t>(RHI::GfxVertexAttrSemantic::TexCoord0);
+					flags &= ~(1u << (4u + stage));
+				}
+				break;
+			}
 			default: break;
 		}
 	}
@@ -353,7 +425,8 @@ uint32_t blendKeyFromPipeline(const RHI::GfxPipelineState &pipeline)
 	return (pipeline.alphaBlendEnable ? 1u : 0u) |
 		((static_cast<uint32_t>(pipeline.srcBlend) & 0x1fu) << 1u) |
 		((static_cast<uint32_t>(pipeline.dstBlend) & 0x1fu) << 6u) |
-		((pipeline.colorWriteMask & 0x0fu) << 11u);
+		((static_cast<uint32_t>(pipeline.blendOp) & 0x7u) << 11u) |
+		((pipeline.colorWriteMask & 0x0fu) << 14u);
 }
 
 uint64_t depthStencilKeyFromPipeline(const RHI::GfxPipelineState &pipeline)
@@ -372,19 +445,32 @@ uint64_t depthStencilKeyFromPipeline(const RHI::GfxPipelineState &pipeline)
 	return key;
 }
 
+uint64_t rasterizerKeyFromPipeline(const RHI::GfxPipelineState &pipeline)
+{
+	uint64_t key = static_cast<uint64_t>(pipeline.cullMode) & 0x3ull;
+	key |= (static_cast<uint64_t>(pipeline.fillMode) & 0x3ull) << 2u;
+	key |= (static_cast<uint64_t>(static_cast<uint32_t>(pipeline.zBias)) << 8u);
+	return key;
+}
+
 uint64_t samplerKeyFromState(const RHI::GfxSamplerState &state)
 {
-	uint64_t key = 0u;
-	key |= (static_cast<uint64_t>(state.addressU) & 0x3ull);
-	key |= (static_cast<uint64_t>(state.addressV) & 0x3ull) << 2u;
-	key |= (static_cast<uint64_t>(state.magFilter) & 0x3ull) << 4u;
-	key |= (static_cast<uint64_t>(state.minFilter) & 0x3ull) << 6u;
-	key |= (static_cast<uint64_t>(state.mipFilter) & 0x3ull) << 8u;
-	key |= (state.mipDisable ? 1ull : 0ull) << 10u;
-	key |= (state.anisotropic ? 1ull : 0ull) << 11u;
-	key |= (static_cast<uint64_t>(state.maxMipLevel) & 0xffull) << 12u;
-	key |= (static_cast<uint64_t>(state.maxAnisotropy) & 0xffull) << 20u;
-	return key;
+	uint32_t lodBiasBits = 0u;
+	std::memcpy(&lodBiasBits, &state.mipLodBias, sizeof(lodBiasBits));
+	const uint64_t packed[] = {
+		static_cast<uint64_t>(state.addressU) |
+		(static_cast<uint64_t>(state.addressV) << 4u) |
+		(static_cast<uint64_t>(state.magFilter) << 8u) |
+		(static_cast<uint64_t>(state.minFilter) << 10u) |
+		(static_cast<uint64_t>(state.mipFilter) << 12u) |
+		(state.mipDisable ? (1ull << 14u) : 0ull) |
+		(state.anisotropic ? (1ull << 15u) : 0ull) |
+		(static_cast<uint64_t>(state.maxMipLevel) << 16u) |
+		(static_cast<uint64_t>(state.maxAnisotropy) << 24u) |
+		(static_cast<uint64_t>(lodBiasBits) << 32u),
+		static_cast<uint64_t>(state.borderColor)
+	};
+	return fnv1a64(packed, sizeof(packed));
 }
 
 HWND resolveTargetWindow(void *nativeWindow)
@@ -407,6 +493,54 @@ HWND resolveTargetWindow(void *nativeWindow)
 	return nullptr;
 }
 
+void collectOutputsModes(IDXGIAdapter1 *adapter, std::vector<RHI::GfxDisplayMode> &modes)
+{
+	if (!adapter)
+	{
+		return;
+	}
+	for (UINT outIdx = 0u; outIdx < 8u; ++outIdx)
+	{
+		IDXGIOutput *output = nullptr;
+		if (adapter->EnumOutputs(outIdx, &output) == DXGI_ERROR_NOT_FOUND || !output)
+		{
+			break;
+		}
+		UINT modeCount = 0u;
+		if (SUCCEEDED(output->GetDisplayModeList(DXGI_FORMAT_R8G8B8A8_UNORM, 0u, &modeCount, nullptr)) && modeCount > 0u)
+		{
+			std::vector<DXGI_MODE_DESC> dxgiModes(modeCount);
+			if (SUCCEEDED(output->GetDisplayModeList(DXGI_FORMAT_R8G8B8A8_UNORM, 0u, &modeCount, dxgiModes.data())))
+			{
+				for (UINT m = 0u; m < modeCount; ++m)
+				{
+					const uint32_t w = dxgiModes[m].Width;
+					const uint32_t h = dxgiModes[m].Height;
+					const uint32_t hz = dxgiModes[m].RefreshRate.Denominator > 0u
+						? static_cast<uint32_t>((static_cast<double>(dxgiModes[m].RefreshRate.Numerator) / dxgiModes[m].RefreshRate.Denominator) + 0.5)
+						: 60u;
+					if (w < 640u || h < 480u)
+					{
+						continue;
+					}
+					const uint32_t normHz = hz ? hz : 60u;
+					const bool duplicate = std::any_of(
+						modes.begin(),
+						modes.end(),
+						[w, h, normHz](const RHI::GfxDisplayMode &existing) {
+							return existing.width == w && existing.height == h && existing.refreshRate == normHz;
+						});
+					if (!duplicate)
+					{
+						modes.push_back({ w, h, normHz });
+					}
+				}
+			}
+		}
+		output->Release();
+	}
+}
+
 struct D3D11TextureResource
 {
 	RHI::GfxTextureDesc desc = {};
@@ -423,12 +557,21 @@ struct D3D11BufferResource
 	RHI::GfxBufferDesc desc = {};
 	ID3D11Buffer *buffer = nullptr;
 	std::vector<uint8_t> shadow;
+	bool mapped = false;
+};
+
+struct D3D11CustomVertexShader
+{
+	ID3D11VertexShader *shader = nullptr;
+	ID3D11InputLayout *inputLayout = nullptr;
 };
 
 } // namespace
 
 struct D3D11Backend::Impl
 {
+	std::string *externalErrorSink = nullptr;
+
 	HMODULE dxgiLib = nullptr;
 	HMODULE d3d11Lib = nullptr;
 	HMODULE d3dCompilerLib = nullptr;
@@ -443,9 +586,17 @@ struct D3D11Backend::Impl
 	ID3D11Device *device = nullptr;
 	ID3D11DeviceContext *context = nullptr;
 	IDXGISwapChain *swapChain = nullptr;
+	HWND targetHwnd = nullptr;
+	bool flipModelActive = false;
+	bool allowTearingSupported = false;
 
 	ID3D11Texture2D *backbufferTex = nullptr;
 	ID3D11RenderTargetView *backbufferRTV = nullptr;
+	ID3D11Texture2D *msaaColorTex = nullptr;
+	ID3D11RenderTargetView *msaaColorRTV = nullptr;
+	bool msaaActive = false;
+	bool msaaNeedsResolve = false;
+
 	ID3D11Texture2D *defaultDepthTex = nullptr;
 	ID3D11DepthStencilView *defaultDSV = nullptr;
 
@@ -454,14 +605,27 @@ struct D3D11Backend::Impl
 	uint32_t offscreenDepthW = 0u;
 	uint32_t offscreenDepthH = 0u;
 
+	ID3D11Texture2D *stagingReadTex = nullptr;
+	uint32_t stagingReadW = 0u;
+	uint32_t stagingReadH = 0u;
+	DXGI_FORMAT stagingReadFmt = DXGI_FORMAT_UNKNOWN;
+
+	ID3D11Texture1D *gammaLutTex = nullptr;
+	ID3D11ShaderResourceView *gammaLutSRV = nullptr;
+	ID3D11SamplerState *gammaSampler = nullptr;
+	bool gammaEnable = false;
+
 	ID3D11VertexShader *canonicalVS = nullptr;
 	ID3D11VertexShader *ffpVS = nullptr;
 	ID3D11PixelShader *combinerPS = nullptr;
-	ID3DBlob *ffpVSBytecode = nullptr;
+	std::vector<uint8_t> ffpVSBytecode;
 	ID3D11InputLayout *canonicalInputLayout = nullptr;
 	ID3D11Buffer *dummyAttrVB = nullptr;
 	ID3D11Buffer *vsCB = nullptr;
+	ID3D11Buffer *vsCustomConstCB = nullptr;
 	ID3D11Buffer *psCB = nullptr;
+	ID3D11Buffer *psConstCB = nullptr;
+	ID3D11RasterizerState *scissorClearRS = nullptr;
 
 	ID3D11Texture2D *fallbackTexture = nullptr;
 	ID3D11ShaderResourceView *fallbackSRV = nullptr;
@@ -476,14 +640,18 @@ struct D3D11Backend::Impl
 
 	std::unordered_map<uint32_t, ID3D11BlendState *> blendCache;
 	std::unordered_map<uint64_t, ID3D11DepthStencilState *> depthStencilCache;
-	std::unordered_map<uint32_t, ID3D11RasterizerState *> rasterizerCache;
+	std::unordered_map<uint64_t, ID3D11RasterizerState *> rasterizerCache;
 	std::unordered_map<uint64_t, ID3D11SamplerState *> samplerCache;
 	std::unordered_map<uint32_t, ID3D11InputLayout *> ffpInputLayoutCache;
 
 	std::unordered_map<RHI::TextureHandle, D3D11TextureResource> textures;
 	std::unordered_map<RHI::BufferHandle, D3D11BufferResource> buffers;
+	std::unordered_map<RHI::PixelShaderHandle, ID3D11PixelShader *> customPixelShaders;
+	std::unordered_map<RHI::VertexShaderHandle, D3D11CustomVertexShader> customVertexShaders;
 	RHI::TextureHandle nextTextureHandle = 1u;
 	RHI::BufferHandle nextBufferHandle = 1u;
+	RHI::PixelShaderHandle nextPixelShaderHandle = 1u;
+	RHI::VertexShaderHandle nextVertexShaderHandle = 1u;
 
 	RHI::GfxAdapterInfo adapterInfo = {};
 	RHI::GfxSwapchainDesc swapchainDesc = {};
@@ -491,19 +659,24 @@ struct D3D11Backend::Impl
 	uint32_t swapchainHeight = 768u;
 	bool adapterInitialized = false;
 	bool deviceReady = false;
+	bool deviceLost = false;
+	bool swapOccluded = false;
 	bool renderPassActive = false;
 	RHI::GfxRenderTargetBinding activeTarget = {};
 	RHI::GfxViewport activeViewport = {};
 	bool hasActiveViewport = false;
 
-	D3D11VertexUniformBlock lastVsBlock = {};
+	uint32_t lastVertexUniformVersion = 0u;
+	uint32_t lastVertexUniformFvfFlags = UINT32_MAX;
 	bool hasLastVsBlock = false;
-	RHI::GfxCombinerUniforms lastPsUniforms = {};
-	bool hasLastPsUniforms = false;
+	D3D11CombinerUniformBlock lastPsBlock = {};
+	bool hasLastPsBlock = false;
+	std::array<std::array<float, 4>, 8> lastPsConsts = {};
+	bool hasLastPsConsts = false;
 	uint32_t boundBlendKey = UINT32_MAX;
 	uint64_t boundDepthStencilKey = UINT64_MAX;
 	uint32_t boundStencilRef = UINT32_MAX;
-	uint32_t boundCullKey = UINT32_MAX;
+	uint64_t boundRasterizerKey = UINT64_MAX;
 	ID3D11InputLayout *boundInputLayout = nullptr;
 	ID3D11VertexShader *boundVS = nullptr;
 	ID3D11PixelShader *boundPS = nullptr;
@@ -513,6 +686,15 @@ struct D3D11Backend::Impl
 
 	std::string lastError;
 
+	void setError(const std::string &err)
+	{
+		lastError = err;
+		if (externalErrorSink)
+		{
+			*externalErrorSink = err;
+		}
+	}
+
 	bool loadModules()
 	{
 		if (!dxgiLib)
@@ -520,14 +702,14 @@ struct D3D11Backend::Impl
 			dxgiLib = loadSystemDll(L"dxgi.dll", &loadedDxgiPath);
 			if (!dxgiLib)
 			{
-				lastError = "Failed to load System32\\dxgi.dll";
+				setError("Failed to load System32\\dxgi.dll");
 				return false;
 			}
 			createDXGIFactory1 = reinterpret_cast<PfnCreateDXGIFactory1>(
 				GetProcAddress(dxgiLib, "CreateDXGIFactory1"));
 			if (!createDXGIFactory1)
 			{
-				lastError = "Failed to resolve CreateDXGIFactory1 in dxgi.dll";
+				setError("Failed to resolve CreateDXGIFactory1 in dxgi.dll");
 				return false;
 			}
 		}
@@ -537,14 +719,14 @@ struct D3D11Backend::Impl
 			d3d11Lib = loadSystemDll(L"d3d11.dll", &loadedD3D11Path);
 			if (!d3d11Lib)
 			{
-				lastError = "Failed to load System32\\d3d11.dll";
+				setError("Failed to load System32\\d3d11.dll");
 				return false;
 			}
 			d3d11CreateDevice = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(
 				GetProcAddress(d3d11Lib, "D3D11CreateDevice"));
 			if (!d3d11CreateDevice)
 			{
-				lastError = "Failed to resolve D3D11CreateDevice in d3d11.dll";
+				setError("Failed to resolve D3D11CreateDevice in d3d11.dll");
 				return false;
 			}
 		}
@@ -554,7 +736,7 @@ struct D3D11Backend::Impl
 			d3dCompilerLib = loadD3DCompilerModule(d3dCompile);
 			if (!d3dCompilerLib || !d3dCompile)
 			{
-				lastError = "Failed to load d3dcompiler_47.dll (D3DCompile)";
+				setError("Failed to load d3dcompiler_47.dll (D3DCompile)");
 				return false;
 			}
 		}
@@ -588,12 +770,15 @@ struct D3D11Backend::Impl
 
 	void resetCachedState()
 	{
+		lastVertexUniformVersion = 0u;
+		lastVertexUniformFvfFlags = UINT32_MAX;
 		hasLastVsBlock = false;
-		hasLastPsUniforms = false;
+		hasLastPsBlock = false;
+		hasLastPsConsts = false;
 		boundBlendKey = UINT32_MAX;
 		boundDepthStencilKey = UINT64_MAX;
 		boundStencilRef = UINT32_MAX;
-		boundCullKey = UINT32_MAX;
+		boundRasterizerKey = UINT64_MAX;
 		boundInputLayout = nullptr;
 		boundVS = nullptr;
 		boundPS = nullptr;
@@ -601,18 +786,37 @@ struct D3D11Backend::Impl
 		boundSRVs.fill(nullptr);
 		boundSamplers.fill(nullptr);
 		hasActiveViewport = false;
+		if (context && gammaLutSRV && gammaSampler)
+		{
+			context->PSSetShaderResources(4u, 1u, &gammaLutSRV);
+			context->PSSetSamplers(4u, 1u, &gammaSampler);
+		}
 	}
 
-	bool compileShader(const char *source, const char *target, ID3DBlob **outBlob)
+	bool compileOrGetCachedDxbc(const char *cacheTag, const char *source, const char *target, std::vector<uint8_t> &outDxbc)
 	{
-		if (!d3dCompile || !source || !target || !outBlob)
+		if (!source || !target)
 		{
 			return false;
 		}
+		const size_t srcLen = std::strlen(source);
+		const uint64_t key = fnv1a64(target, std::strlen(target), fnv1a64(source, srcLen, fnv1a64(cacheTag, std::strlen(cacheTag))));
+		const auto cachedIt = g_dxbcBytecodeCache.find(key);
+		if (cachedIt != g_dxbcBytecodeCache.end() && !cachedIt->second.empty())
+		{
+			outDxbc = cachedIt->second;
+			return true;
+		}
+
+		if (!d3dCompile)
+		{
+			return false;
+		}
+		ID3DBlob *blob = nullptr;
 		ID3DBlob *errBlob = nullptr;
 		const HRESULT hr = d3dCompile(
 			source,
-			std::strlen(source),
+			srcLen,
 			nullptr,
 			nullptr,
 			nullptr,
@@ -620,55 +824,50 @@ struct D3D11Backend::Impl
 			target,
 			D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
 			0u,
-			outBlob,
+			&blob,
 			&errBlob);
-		if (FAILED(hr))
+		if (FAILED(hr) || !blob)
 		{
 			if (errBlob && errBlob->GetBufferPointer())
 			{
-				lastError = static_cast<const char *>(errBlob->GetBufferPointer());
+				setError(static_cast<const char *>(errBlob->GetBufferPointer()));
 				fprintf(stderr, "ERROR: D3D11 shader compile (%s) failed: %s\n", target, lastError.c_str());
 			}
 			else
 			{
-				lastError = "D3DCompile failed";
+				setError("D3DCompile failed");
 			}
 			safeRelease(errBlob);
+			safeRelease(blob);
 			return false;
 		}
 		safeRelease(errBlob);
+
+		const uint8_t *bytes = static_cast<const uint8_t *>(blob->GetBufferPointer());
+		outDxbc.assign(bytes, bytes + blob->GetBufferSize());
+		safeRelease(blob);
+		g_dxbcBytecodeCache[key] = outDxbc;
 		return true;
 	}
 
 	bool createShadersAndSharedResources()
 	{
-		ID3DBlob *canonBlob = nullptr;
-		ID3DBlob *psBlob = nullptr;
-		if (!compileShader(getCanonicalVertexShaderHlsl(), "vs_4_0", &canonBlob))
+		std::vector<uint8_t> canonDxbc;
+		std::vector<uint8_t> psDxbc;
+		if (!compileOrGetCachedDxbc("canon_vs", getCanonicalVertexShaderHlsl(), "vs_4_0", canonDxbc) ||
+			!compileOrGetCachedDxbc("ffp_vs", getFfpVertexShaderHlsl(), "vs_4_0", ffpVSBytecode) ||
+			!compileOrGetCachedDxbc("combiner_ps", getCombinerPixelShaderHlsl(), "ps_4_0", psDxbc))
 		{
-			return false;
-		}
-		if (!compileShader(getFfpVertexShaderHlsl(), "vs_4_0", &ffpVSBytecode))
-		{
-			safeRelease(canonBlob);
-			return false;
-		}
-		if (!compileShader(getCombinerPixelShaderHlsl(), "ps_4_0", &psBlob))
-		{
-			safeRelease(canonBlob);
 			return false;
 		}
 
-		if (FAILED(device->CreateVertexShader(canonBlob->GetBufferPointer(), canonBlob->GetBufferSize(), nullptr, &canonicalVS)) ||
-			FAILED(device->CreateVertexShader(ffpVSBytecode->GetBufferPointer(), ffpVSBytecode->GetBufferSize(), nullptr, &ffpVS)) ||
-			FAILED(device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &combinerPS)))
+		if (FAILED(device->CreateVertexShader(canonDxbc.data(), canonDxbc.size(), nullptr, &canonicalVS)) ||
+			FAILED(device->CreateVertexShader(ffpVSBytecode.data(), ffpVSBytecode.size(), nullptr, &ffpVS)) ||
+			FAILED(device->CreatePixelShader(psDxbc.data(), psDxbc.size(), nullptr, &combinerPS)))
 		{
-			safeRelease(canonBlob);
-			safeRelease(psBlob);
-			lastError = "Failed to create D3D11 shader objects";
+			setError("Failed to create D3D11 shader objects");
 			return false;
 		}
-		safeRelease(psBlob);
 
 		static constexpr D3D11_INPUT_ELEMENT_DESC kCanonicalElements[] = {
 			{ "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(RHI::GfxCanonicalVertex, position), D3D11_INPUT_PER_VERTEX_DATA, 0 },
@@ -679,16 +878,14 @@ struct D3D11Backend::Impl
 			{ "TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT,       0, offsetof(RHI::GfxCanonicalVertex, uv[3]),    D3D11_INPUT_PER_VERTEX_DATA, 0 },
 			{ "TEXCOORD", 4, DXGI_FORMAT_R32_FLOAT,          0, offsetof(RHI::GfxCanonicalVertex, fog),      D3D11_INPUT_PER_VERTEX_DATA, 0 },
 		};
-		const HRESULT ilHr = device->CreateInputLayout(
-			kCanonicalElements,
-			static_cast<UINT>(std::size(kCanonicalElements)),
-			canonBlob->GetBufferPointer(),
-			canonBlob->GetBufferSize(),
-			&canonicalInputLayout);
-		safeRelease(canonBlob);
-		if (FAILED(ilHr))
+		if (FAILED(device->CreateInputLayout(
+				kCanonicalElements,
+				static_cast<UINT>(std::size(kCanonicalElements)),
+				canonDxbc.data(),
+				canonDxbc.size(),
+				&canonicalInputLayout)))
 		{
-			lastError = "Failed to create canonical D3D11 input layout";
+			setError("Failed to create canonical D3D11 input layout");
 			return false;
 		}
 
@@ -701,7 +898,7 @@ struct D3D11Backend::Impl
 		D3D11_SUBRESOURCE_DATA dummyInit = { dummyData, 0u, 0u };
 		if (FAILED(device->CreateBuffer(&dummyDesc, &dummyInit, &dummyAttrVB)))
 		{
-			lastError = "Failed to create dummy vertex buffer";
+			setError("Failed to create dummy vertex buffer");
 			return false;
 		}
 
@@ -714,9 +911,11 @@ struct D3D11Backend::Impl
 			return SUCCEEDED(device->CreateBuffer(&desc, nullptr, outBuf));
 		};
 		if (!createDynamicCB(sizeof(D3D11VertexUniformBlock), &vsCB) ||
-			!createDynamicCB(sizeof(RHI::GfxCombinerUniforms), &psCB))
+			!createDynamicCB(sizeof(D3D11VsCustomConstantsBlock), &vsCustomConstCB) ||
+			!createDynamicCB(sizeof(D3D11CombinerUniformBlock), &psCB) ||
+			!createDynamicCB(sizeof(D3D11PsConstantsBlock), &psConstCB))
 		{
-			lastError = "Failed to create D3D11 constant buffers";
+			setError("Failed to create D3D11 constant buffers");
 			return false;
 		}
 
@@ -734,45 +933,119 @@ struct D3D11Backend::Impl
 		if (FAILED(device->CreateTexture2D(&texDesc, &texInit, &fallbackTexture)) ||
 			FAILED(device->CreateShaderResourceView(fallbackTexture, nullptr, &fallbackSRV)))
 		{
-			lastError = "Failed to create fallback 1x1 texture";
+			setError("Failed to create fallback 1x1 texture");
+			return false;
+		}
+
+		std::array<uint16_t, 256 * 4> identityLut = {};
+		for (uint32_t i = 0u; i < 256u; ++i)
+		{
+			const uint16_t val = static_cast<uint16_t>(i * 257u);
+			identityLut[i * 4u + 0u] = val;
+			identityLut[i * 4u + 1u] = val;
+			identityLut[i * 4u + 2u] = val;
+			identityLut[i * 4u + 3u] = 65535u;
+		}
+		D3D11_TEXTURE1D_DESC gammaDesc = {};
+		gammaDesc.Width = 256u;
+		gammaDesc.MipLevels = 1u;
+		gammaDesc.ArraySize = 1u;
+		gammaDesc.Format = DXGI_FORMAT_R16G16B16A16_UNORM;
+		gammaDesc.Usage = D3D11_USAGE_DEFAULT;
+		gammaDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA gammaInit = { identityLut.data(), static_cast<UINT>(sizeof(identityLut)), 0u };
+		if (FAILED(device->CreateTexture1D(&gammaDesc, &gammaInit, &gammaLutTex)) ||
+			FAILED(device->CreateShaderResourceView(gammaLutTex, nullptr, &gammaLutSRV)))
+		{
+			setError("Failed to create gamma LUT texture");
+			return false;
+		}
+		D3D11_SAMPLER_DESC gammaSampDesc = {};
+		gammaSampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		gammaSampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+		gammaSampDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+		gammaSampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+		gammaSampDesc.MaxAnisotropy = 1u;
+		gammaSampDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		gammaSampDesc.MaxLOD = D3D11_FLOAT32_MAX;
+		if (FAILED(device->CreateSamplerState(&gammaSampDesc, &gammaSampler)))
+		{
+			setError("Failed to create gamma sampler");
 			return false;
 		}
 
 		return true;
 	}
 
-	bool createBackbufferResources(uint32_t width, uint32_t height)
+	bool createBackbufferResources(uint32_t width, uint32_t height, uint32_t requestedSamples)
 	{
+		const uint32_t w = (std::max)(1u, width);
+		const uint32_t h = (std::max)(1u, height);
 		if (FAILED(swapChain->GetBuffer(0u, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&backbufferTex))) ||
 			FAILED(device->CreateRenderTargetView(backbufferTex, nullptr, &backbufferRTV)))
 		{
-			lastError = "Failed to create D3D11 backbuffer render target view";
+			setError("Failed to create D3D11 backbuffer render target view");
 			return false;
 		}
 
+		uint32_t sampleCount = 1u;
+		if (requestedSamples == 4u && adapterInfo.supportsMSAA4x)
+		{
+			sampleCount = 4u;
+		}
+
+		if (sampleCount > 1u)
+		{
+			D3D11_TEXTURE2D_DESC msaaDesc = {};
+			msaaDesc.Width = w;
+			msaaDesc.Height = h;
+			msaaDesc.MipLevels = 1u;
+			msaaDesc.ArraySize = 1u;
+			msaaDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			msaaDesc.SampleDesc.Count = sampleCount;
+			msaaDesc.SampleDesc.Quality = 0u;
+			msaaDesc.Usage = D3D11_USAGE_DEFAULT;
+			msaaDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+			if (FAILED(device->CreateTexture2D(&msaaDesc, nullptr, &msaaColorTex)) ||
+				FAILED(device->CreateRenderTargetView(msaaColorTex, nullptr, &msaaColorRTV)))
+			{
+				safeRelease(msaaColorRTV);
+				safeRelease(msaaColorTex);
+				sampleCount = 1u;
+			}
+		}
+
+		msaaActive = (sampleCount > 1u);
+		msaaNeedsResolve = false;
+
 		D3D11_TEXTURE2D_DESC depthDesc = {};
-		depthDesc.Width = (std::max)(1u, width);
-		depthDesc.Height = (std::max)(1u, height);
+		depthDesc.Width = w;
+		depthDesc.Height = h;
 		depthDesc.MipLevels = 1u;
 		depthDesc.ArraySize = 1u;
 		depthDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-		depthDesc.SampleDesc.Count = 1u;
+		depthDesc.SampleDesc.Count = sampleCount;
+		depthDesc.SampleDesc.Quality = 0u;
 		depthDesc.Usage = D3D11_USAGE_DEFAULT;
 		depthDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
 		if (FAILED(device->CreateTexture2D(&depthDesc, nullptr, &defaultDepthTex)) ||
 			FAILED(device->CreateDepthStencilView(defaultDepthTex, nullptr, &defaultDSV)))
 		{
-			lastError = "Failed to create D3D11 default depth-stencil buffer";
+			setError("Failed to create D3D11 default depth-stencil buffer");
 			return false;
 		}
 
-		swapchainWidth = (std::max)(1u, width);
-		swapchainHeight = (std::max)(1u, height);
+		swapchainWidth = w;
+		swapchainHeight = h;
 		return true;
 	}
 
 	void releaseBackbufferResources()
 	{
+		safeRelease(msaaColorRTV);
+		safeRelease(msaaColorTex);
+		msaaActive = false;
+		msaaNeedsResolve = false;
 		safeRelease(backbufferRTV);
 		safeRelease(backbufferTex);
 		safeRelease(defaultDSV);
@@ -781,6 +1054,15 @@ struct D3D11Backend::Impl
 		safeRelease(offscreenDepthTex);
 		offscreenDepthW = 0u;
 		offscreenDepthH = 0u;
+	}
+
+	void resolveMsaaBackbufferIfNeeded()
+	{
+		if (msaaActive && msaaNeedsResolve && backbufferTex && msaaColorTex && context)
+		{
+			context->ResolveSubresource(backbufferTex, 0u, msaaColorTex, 0u, DXGI_FORMAT_R8G8B8A8_UNORM);
+			msaaNeedsResolve = false;
+		}
 	}
 
 	ID3D11DepthStencilView *getOrCreateOffscreenDepth(uint32_t width, uint32_t height)
@@ -815,6 +1097,36 @@ struct D3D11Backend::Impl
 		offscreenDepthW = w;
 		offscreenDepthH = h;
 		return offscreenDepthDSV;
+	}
+
+	ID3D11Texture2D *getOrCreateStagingTexture(uint32_t width, uint32_t height, DXGI_FORMAT fmt)
+	{
+		if (stagingReadTex && stagingReadW == width && stagingReadH == height && stagingReadFmt == fmt)
+		{
+			return stagingReadTex;
+		}
+		safeRelease(stagingReadTex);
+		stagingReadW = 0u;
+		stagingReadH = 0u;
+		stagingReadFmt = DXGI_FORMAT_UNKNOWN;
+
+		D3D11_TEXTURE2D_DESC desc = {};
+		desc.Width = (std::max)(1u, width);
+		desc.Height = (std::max)(1u, height);
+		desc.MipLevels = 1u;
+		desc.ArraySize = 1u;
+		desc.Format = fmt;
+		desc.SampleDesc.Count = 1u;
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		if (FAILED(device->CreateTexture2D(&desc, nullptr, &stagingReadTex)) || !stagingReadTex)
+		{
+			return nullptr;
+		}
+		stagingReadW = width;
+		stagingReadH = height;
+		stagingReadFmt = fmt;
+		return stagingReadTex;
 	}
 
 	bool ensureDynamicBuffer(ID3D11Buffer *&buf, uint32_t &capacity, uint32_t &offset, UINT bindFlag, uint32_t requiredBytes)
@@ -893,14 +1205,19 @@ struct D3D11Backend::Impl
 		{
 			return it->second;
 		}
+		if (blendCache.size() >= kMaxStateCacheEntries)
+		{
+			trimStateCache(blendCache);
+			boundBlendKey = UINT32_MAX;
+		}
 		D3D11_BLEND_DESC desc = {};
 		desc.RenderTarget[0].BlendEnable = pipeline.alphaBlendEnable ? TRUE : FALSE;
 		desc.RenderTarget[0].SrcBlend = toD3D11Blend(pipeline.srcBlend);
 		desc.RenderTarget[0].DestBlend = toD3D11Blend(pipeline.dstBlend);
-		desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		desc.RenderTarget[0].BlendOp = toD3D11BlendOp(pipeline.blendOp);
 		desc.RenderTarget[0].SrcBlendAlpha = toD3D11AlphaBlend(pipeline.srcBlend);
 		desc.RenderTarget[0].DestBlendAlpha = toD3D11AlphaBlend(pipeline.dstBlend);
-		desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		desc.RenderTarget[0].BlendOpAlpha = toD3D11BlendOp(pipeline.blendOp);
 		UINT8 writeMask = 0u;
 		if (pipeline.colorWriteMask & RHI::GfxColorWrite_Red)   writeMask |= D3D11_COLOR_WRITE_ENABLE_RED;
 		if (pipeline.colorWriteMask & RHI::GfxColorWrite_Green) writeMask |= D3D11_COLOR_WRITE_ENABLE_GREEN;
@@ -912,14 +1229,6 @@ struct D3D11Backend::Impl
 		const HRESULT hr = device->CreateBlendState(&desc, &state);
 		if (FAILED(hr) || !state)
 		{
-			fprintf(stderr, "[GXGFX] CreateBlendState failed hr=0x%08lx enable=%d src=%d dst=%d srcA=%d dstA=%d\n",
-				static_cast<unsigned long>(hr),
-				static_cast<int>(desc.RenderTarget[0].BlendEnable),
-				static_cast<int>(desc.RenderTarget[0].SrcBlend),
-				static_cast<int>(desc.RenderTarget[0].DestBlend),
-				static_cast<int>(desc.RenderTarget[0].SrcBlendAlpha),
-				static_cast<int>(desc.RenderTarget[0].DestBlendAlpha));
-			fflush(stderr);
 			return nullptr;
 		}
 		blendCache.emplace(key, state);
@@ -933,9 +1242,16 @@ struct D3D11Backend::Impl
 		{
 			return it->second;
 		}
+		if (depthStencilCache.size() >= kMaxStateCacheEntries)
+		{
+			trimStateCache(depthStencilCache);
+			boundDepthStencilKey = UINT64_MAX;
+		}
 		D3D11_DEPTH_STENCIL_DESC desc = {};
 		desc.DepthEnable = pipeline.depthTestEnable ? TRUE : FALSE;
-		desc.DepthWriteMask = pipeline.depthWriteEnable ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+		desc.DepthWriteMask = (pipeline.depthTestEnable && pipeline.depthWriteEnable)
+			? D3D11_DEPTH_WRITE_MASK_ALL
+			: D3D11_DEPTH_WRITE_MASK_ZERO;
 		desc.DepthFunc = toD3D11CompareFunc(pipeline.depthFunc);
 		desc.StencilEnable = pipeline.stencilEnable ? TRUE : FALSE;
 		desc.StencilReadMask = static_cast<UINT8>(pipeline.stencilReadMask & 0xffu);
@@ -956,19 +1272,29 @@ struct D3D11Backend::Impl
 		return state;
 	}
 
-	ID3D11RasterizerState *getOrCreateRasterizerState(RHI::GfxCullMode cullMode)
+	ID3D11RasterizerState *getOrCreateRasterizerState(const RHI::GfxPipelineState &pipeline, uint64_t key)
 	{
-		const uint32_t key = static_cast<uint32_t>(cullMode);
 		const auto it = rasterizerCache.find(key);
 		if (it != rasterizerCache.end())
 		{
 			return it->second;
 		}
+		if (rasterizerCache.size() >= kMaxStateCacheEntries)
+		{
+			trimStateCache(rasterizerCache);
+			boundRasterizerKey = UINT64_MAX;
+		}
 		D3D11_RASTERIZER_DESC desc = {};
-		desc.FillMode = D3D11_FILL_SOLID;
-		desc.CullMode = toD3D11CullMode(cullMode);
+		desc.FillMode = (pipeline.fillMode == RHI::GfxFillMode::Wireframe) ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
+		desc.CullMode = toD3D11CullMode(pipeline.cullMode);
 		desc.FrontCounterClockwise = FALSE; // D3D8 clockwise front faces
 		desc.DepthClipEnable = TRUE;
+		if (pipeline.zBias != 0)
+		{
+			desc.DepthBias = -pipeline.zBias * 2;
+			desc.SlopeScaledDepthBias = -1.0f;
+			desc.DepthBiasClamp = 0.0f;
+		}
 
 		ID3D11RasterizerState *state = nullptr;
 		if (FAILED(device->CreateRasterizerState(&desc, &state)))
@@ -987,14 +1313,24 @@ struct D3D11Backend::Impl
 		{
 			return it->second;
 		}
+		if (samplerCache.size() >= kMaxStateCacheEntries)
+		{
+			trimStateCache(samplerCache);
+			boundSamplers.fill(nullptr);
+		}
 		D3D11_SAMPLER_DESC desc = {};
 		desc.Filter = toD3D11Filter(state);
 		desc.AddressU = toD3D11AddressMode(state.addressU);
 		desc.AddressV = toD3D11AddressMode(state.addressV);
 		desc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		desc.MipLODBias = state.mipLodBias;
 		desc.MaxAnisotropy = state.anisotropic ? (std::max)(1u, (std::min)(state.maxAnisotropy, 16u)) : 1u;
 		desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-		desc.MinLOD = 0.0f;
+		desc.BorderColor[0] = static_cast<float>((state.borderColor >> 16) & 0xffu) / 255.0f;
+		desc.BorderColor[1] = static_cast<float>((state.borderColor >> 8) & 0xffu) / 255.0f;
+		desc.BorderColor[2] = static_cast<float>(state.borderColor & 0xffu) / 255.0f;
+		desc.BorderColor[3] = static_cast<float>((state.borderColor >> 24) & 0xffu) / 255.0f;
+		desc.MinLOD = state.mipDisable ? 0.0f : static_cast<FLOAT>((std::min)(state.maxMipLevel, 31u));
 		desc.MaxLOD = state.mipDisable ? 0.0f : D3D11_FLOAT32_MAX;
 
 		ID3D11SamplerState *sampler = nullptr;
@@ -1012,6 +1348,11 @@ struct D3D11Backend::Impl
 		if (it != ffpInputLayoutCache.end())
 		{
 			return it->second;
+		}
+		if (ffpInputLayoutCache.size() >= kMaxStateCacheEntries)
+		{
+			trimStateCache(ffpInputLayoutCache);
+			boundInputLayout = nullptr;
 		}
 
 		struct SemanticSlotInfo
@@ -1071,8 +1412,8 @@ struct D3D11Backend::Impl
 		if (FAILED(device->CreateInputLayout(
 				elements.data(),
 				static_cast<UINT>(elements.size()),
-				ffpVSBytecode->GetBufferPointer(),
-				ffpVSBytecode->GetBufferSize(),
+				ffpVSBytecode.data(),
+				ffpVSBytecode.size(),
 				&il)))
 		{
 			return nullptr;
@@ -1086,11 +1427,25 @@ struct D3D11Backend::Impl
 		const RHI::GfxPipelineState &pipeline,
 		const RHI::GfxVertexLayout *vertexLayout,
 		const RHI::GfxDrawBindings &bindings,
-		const RHI::GfxVertexUniforms *vertexUniforms)
+		const RHI::GfxVertexUniforms *vertexUniforms,
+		RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader)
 	{
+		ID3D11VertexShader *targetVS = isFfp ? ffpVS : canonicalVS;
 		ID3D11InputLayout *inputLayout = isFfp
 			? (vertexLayout ? getOrCreateFfpInputLayout(*vertexLayout) : nullptr)
 			: canonicalInputLayout;
+		bool usingCustomVS = false;
+		if (isFfp && customVertexShader != RHI::kInvalidVertexShader)
+		{
+			const auto vsIt = customVertexShaders.find(customVertexShader);
+			if (vsIt == customVertexShaders.end() || !vsIt->second.shader || !vsIt->second.inputLayout)
+			{
+				return false;
+			}
+			targetVS = vsIt->second.shader;
+			inputLayout = vsIt->second.inputLayout;
+			usingCustomVS = true;
+		}
 		if (!inputLayout)
 		{
 			return false;
@@ -1108,16 +1463,27 @@ struct D3D11Backend::Impl
 			boundTopology = topo;
 		}
 
-		ID3D11VertexShader *vs = isFfp ? ffpVS : canonicalVS;
-		if (boundVS != vs)
+		if (boundVS != targetVS)
 		{
-			context->VSSetShader(vs, nullptr, 0u);
-			boundVS = vs;
+			context->VSSetShader(targetVS, nullptr, 0u);
+			boundVS = targetVS;
 		}
-		if (boundPS != combinerPS)
+
+		ID3D11PixelShader *targetPS = combinerPS;
+		bool usingCustomPS = false;
+		if (bindings.pixelShader != RHI::kInvalidPixelShader)
 		{
-			context->PSSetShader(combinerPS, nullptr, 0u);
-			boundPS = combinerPS;
+			const auto psIt = customPixelShaders.find(bindings.pixelShader);
+			if (psIt != customPixelShaders.end() && psIt->second)
+			{
+				targetPS = psIt->second;
+				usingCustomPS = true;
+			}
+		}
+		if (boundPS != targetPS)
+		{
+			context->PSSetShader(targetPS, nullptr, 0u);
+			boundPS = targetPS;
 		}
 
 		const uint32_t blendKey = blendKeyFromPipeline(pipeline);
@@ -1147,44 +1513,66 @@ struct D3D11Backend::Impl
 			boundStencilRef = stencilRef;
 		}
 
-		const uint32_t cullKey = static_cast<uint32_t>(pipeline.cullMode);
-		if (boundCullKey != cullKey)
+		const uint64_t rsKey = rasterizerKeyFromPipeline(pipeline);
+		if (boundRasterizerKey != rsKey)
 		{
-			ID3D11RasterizerState *rs = getOrCreateRasterizerState(pipeline.cullMode);
+			ID3D11RasterizerState *rs = getOrCreateRasterizerState(pipeline, rsKey);
 			if (!rs)
 			{
 				return false;
 			}
 			context->RSSetState(rs);
-			boundCullKey = cullKey;
+			boundRasterizerKey = rsKey;
 		}
 
-		if (isFfp && vertexUniforms && vertexLayout)
+		if (!usingCustomVS && isFfp && vertexUniforms && vertexLayout)
 		{
 			const uint32_t fvfFlags = fvfFlagsFromLayout(*vertexLayout);
-			const D3D11VertexUniformBlock vsBlock = packD3D11VertexUniformBlock(*vertexUniforms, fvfFlags);
-			if (!hasLastVsBlock || std::memcmp(&vsBlock, &lastVsBlock, sizeof(vsBlock)) != 0)
+			const bool versionMatches =
+				hasLastVsBlock &&
+				vertexUniforms->version != 0u &&
+				vertexUniforms->version == lastVertexUniformVersion &&
+				fvfFlags == lastVertexUniformFvfFlags;
+			if (!versionMatches)
 			{
+				const D3D11VertexUniformBlock vsBlock = packD3D11VertexUniformBlock(*vertexUniforms, fvfFlags);
 				if (!uploadConstantBuffer(vsCB, vsBlock))
 				{
 					return false;
 				}
 				context->VSSetConstantBuffers(0u, 1u, &vsCB);
-				lastVsBlock = vsBlock;
+				lastVertexUniformVersion = vertexUniforms->version;
+				lastVertexUniformFvfFlags = fvfFlags;
 				hasLastVsBlock = true;
 			}
 		}
 
-		if (!hasLastPsUniforms ||
-			std::memcmp(&bindings.uniforms, &lastPsUniforms, sizeof(bindings.uniforms)) != 0)
+		const D3D11CombinerUniformBlock psBlock = packD3D11CombinerUniformBlock(bindings, gammaEnable);
+		if (!hasLastPsBlock || std::memcmp(&psBlock, &lastPsBlock, sizeof(psBlock)) != 0)
 		{
-			if (!uploadConstantBuffer(psCB, bindings.uniforms))
+			if (!uploadConstantBuffer(psCB, psBlock))
 			{
 				return false;
 			}
 			context->PSSetConstantBuffers(0u, 1u, &psCB);
-			lastPsUniforms = bindings.uniforms;
-			hasLastPsUniforms = true;
+			lastPsBlock = psBlock;
+			hasLastPsBlock = true;
+		}
+
+		if (usingCustomPS)
+		{
+			if (!hasLastPsConsts || std::memcmp(&bindings.pixelShaderConstants, &lastPsConsts, sizeof(lastPsConsts)) != 0)
+			{
+				D3D11PsConstantsBlock constBlock;
+				std::memcpy(constBlock.constants, bindings.pixelShaderConstants.data(), sizeof(constBlock.constants));
+				if (!uploadConstantBuffer(psConstCB, constBlock))
+				{
+					return false;
+				}
+				context->PSSetConstantBuffers(1u, 1u, &psConstCB);
+				lastPsConsts = bindings.pixelShaderConstants;
+				hasLastPsConsts = true;
+			}
 		}
 
 		std::array<ID3D11ShaderResourceView *, 4> srvs = {};
@@ -1220,6 +1608,105 @@ struct D3D11Backend::Impl
 		}
 
 		return true;
+	}
+
+	void destroyDeviceObjectsOnly()
+	{
+		if (context)
+		{
+			context->ClearState();
+			context->Flush();
+		}
+
+		for (auto &kv : customPixelShaders)
+		{
+			safeRelease(kv.second);
+		}
+		customPixelShaders.clear();
+
+		for (auto &kv : customVertexShaders)
+		{
+			safeRelease(kv.second.shader);
+			safeRelease(kv.second.inputLayout);
+		}
+		customVertexShaders.clear();
+
+		for (auto &kv : textures)
+		{
+			for (ID3D11RenderTargetView *rtv : kv.second.mipRtvs)
+			{
+				safeRelease(rtv);
+			}
+			safeRelease(kv.second.dsv);
+			safeRelease(kv.second.srv);
+			safeRelease(kv.second.texture);
+		}
+		textures.clear();
+
+		for (auto &kv : buffers)
+		{
+			if (kv.second.mapped && kv.second.buffer && context)
+			{
+				context->Unmap(kv.second.buffer, 0u);
+				kv.second.mapped = false;
+			}
+			safeRelease(kv.second.buffer);
+		}
+		buffers.clear();
+
+		for (auto &kv : blendCache)          { safeRelease(kv.second); }
+		for (auto &kv : depthStencilCache)   { safeRelease(kv.second); }
+		for (auto &kv : rasterizerCache)     { safeRelease(kv.second); }
+		for (auto &kv : samplerCache)        { safeRelease(kv.second); }
+		for (auto &kv : ffpInputLayoutCache) { safeRelease(kv.second); }
+		blendCache.clear();
+		depthStencilCache.clear();
+		rasterizerCache.clear();
+		samplerCache.clear();
+		ffpInputLayoutCache.clear();
+
+		safeRelease(stagingReadTex);
+		stagingReadW = 0u;
+		stagingReadH = 0u;
+		stagingReadFmt = DXGI_FORMAT_UNKNOWN;
+
+		safeRelease(gammaSampler);
+		safeRelease(gammaLutSRV);
+		safeRelease(gammaLutTex);
+
+		safeRelease(canonicalVB);
+		safeRelease(canonicalIB);
+		canonicalVBCapacity = 0u;
+		canonicalVBOffset = 0u;
+		canonicalIBCapacity = 0u;
+		canonicalIBOffset = 0u;
+
+		safeRelease(fallbackSRV);
+		safeRelease(fallbackTexture);
+		safeRelease(scissorClearRS);
+		safeRelease(psConstCB);
+		safeRelease(vsCustomConstCB);
+		safeRelease(vsCB);
+		safeRelease(psCB);
+		safeRelease(dummyAttrVB);
+		safeRelease(canonicalInputLayout);
+		ffpVSBytecode.clear();
+		safeRelease(combinerPS);
+		safeRelease(ffpVS);
+		safeRelease(canonicalVS);
+
+		releaseBackbufferResources();
+
+		safeRelease(swapChain);
+		safeRelease(context);
+		safeRelease(device);
+		targetHwnd = nullptr;
+		flipModelActive = false;
+		deviceReady = false;
+		deviceLost = false;
+		swapOccluded = false;
+		renderPassActive = false;
+		resetCachedState();
 	}
 };
 
@@ -1272,10 +1759,17 @@ bool probeD3D11Support(char *reasonBuffer, size_t reasonSize)
 	if (SUCCEEDED(createFactoryFn(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory))) && factory)
 	{
 		IDXGIAdapter1 *adapter = nullptr;
-		if (SUCCEEDED(factory->EnumAdapters1(0u, &adapter)) && adapter)
+		for (UINT idx = 0u; factory->EnumAdapters1(idx, &adapter) != DXGI_ERROR_NOT_FOUND; ++idx)
 		{
-			hasAdapter = true;
+			DXGI_ADAPTER_DESC1 desc = {};
+			if (SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0u)
+			{
+				hasAdapter = true;
+				adapter->Release();
+				break;
+			}
 			adapter->Release();
+			adapter = nullptr;
 		}
 		factory->Release();
 	}
@@ -1286,26 +1780,59 @@ bool probeD3D11Support(char *reasonBuffer, size_t reasonSize)
 
 	if (!hasAdapter)
 	{
-		writeReason(reasonBuffer, reasonSize, "No DXGI graphics adapter available");
+		writeReason(reasonBuffer, reasonSize, "No hardware DXGI graphics adapter available");
 		return false;
 	}
 	writeReason(reasonBuffer, reasonSize, "");
 	return true;
 }
 
-D3D11Backend::D3D11Backend() :
+D3D11Backend::D3D11Backend(std::string *externalErrorSink) :
 	m_impl(std::make_unique<Impl>())
 {
+	m_impl->externalErrorSink = externalErrorSink;
+	g_activeD3D11Backend.store(this, std::memory_order_release);
 }
 
 D3D11Backend::~D3D11Backend()
 {
+	D3D11Backend *expected = this;
+	g_activeD3D11Backend.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 	destroyDevice();
 }
 
 const std::string &D3D11Backend::lastError() const
 {
 	return m_impl->lastError;
+}
+
+bool D3D11Backend::canSubmitFrameActive()
+{
+	D3D11Backend *active = g_activeD3D11Backend.load(std::memory_order_acquire);
+	return active ? active->canSubmitFrame() : true;
+}
+
+bool D3D11Backend::canSubmitFrame() const
+{
+	if (m_impl->targetHwnd && IsIconic(m_impl->targetHwnd))
+	{
+		return false;
+	}
+	if (m_impl->swapOccluded && m_impl->swapChain)
+	{
+		const HRESULT hr = m_impl->swapChain->Present(0u, DXGI_PRESENT_TEST);
+		if (hr == DXGI_STATUS_OCCLUDED)
+		{
+			return false;
+		}
+		m_impl->swapOccluded = false;
+	}
+	return true;
+}
+
+bool D3D11Backend::isDeviceLost() const
+{
+	return m_impl->deviceLost;
 }
 
 bool D3D11Backend::initializeAdapter()
@@ -1327,34 +1854,81 @@ bool D3D11Backend::initializeAdapter()
 			reinterpret_cast<void **>(&m_impl->factory))) ||
 		!m_impl->factory)
 	{
-		m_impl->lastError = "CreateDXGIFactory1 failed";
+		m_impl->setError("CreateDXGIFactory1 failed");
 		m_impl->unloadModules();
 		return false;
+	}
+
+	IDXGIFactory5 *factory5 = nullptr;
+	if (SUCCEEDED(m_impl->factory->QueryInterface(__uuidof(IDXGIFactory5), reinterpret_cast<void **>(&factory5))) && factory5)
+	{
+		BOOL allowTearing = FALSE;
+		if (SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))))
+		{
+			m_impl->allowTearingSupported = (allowTearing == TRUE);
+		}
+		factory5->Release();
 	}
 
 	std::vector<IDXGIAdapter1 *> adapters;
 	std::vector<DXGI_ADAPTER_DESC1> descs;
 	std::vector<GpuCandidate> candidates;
 
-	IDXGIAdapter1 *enumAdapter = nullptr;
-	for (UINT idx = 0u; m_impl->factory->EnumAdapters1(idx, &enumAdapter) != DXGI_ERROR_NOT_FOUND; ++idx)
+	// Prefer DXGI 1.6 high-performance ordering when available (respects Windows per-app GPU setting / Optimus).
+	IDXGIFactory6 *factory6 = nullptr;
+	if (SUCCEEDED(m_impl->factory->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void **>(&factory6))) && factory6)
 	{
-		DXGI_ADAPTER_DESC1 desc = {};
-		if (SUCCEEDED(enumAdapter->GetDesc1(&desc)))
+		IDXGIAdapter1 *enumAdapter = nullptr;
+		for (UINT idx = 0u;
+			factory6->EnumAdapterByGpuPreference(
+				idx,
+				DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+				__uuidof(IDXGIAdapter1),
+				reinterpret_cast<void **>(&enumAdapter)) != DXGI_ERROR_NOT_FOUND;
+			++idx)
 		{
-			GpuCandidate candidate;
-			candidate.kind = classifyDxgiAdapter(desc);
-			candidate.dedicatedVideoMemory = desc.DedicatedVideoMemory;
-			candidate.name = wideToUtf8(desc.Description);
-			adapters.push_back(enumAdapter);
-			descs.push_back(desc);
-			candidates.push_back(std::move(candidate));
+			DXGI_ADAPTER_DESC1 desc = {};
+			if (SUCCEEDED(enumAdapter->GetDesc1(&desc)))
+			{
+				GpuCandidate candidate;
+				candidate.kind = classifyDxgiAdapter(desc);
+				candidate.dedicatedVideoMemory = desc.DedicatedVideoMemory;
+				candidate.name = wideToUtf8(desc.Description);
+				adapters.push_back(enumAdapter);
+				descs.push_back(desc);
+				candidates.push_back(std::move(candidate));
+			}
+			else
+			{
+				enumAdapter->Release();
+			}
+			enumAdapter = nullptr;
 		}
-		else
+		factory6->Release();
+	}
+
+	if (adapters.empty())
+	{
+		IDXGIAdapter1 *enumAdapter = nullptr;
+		for (UINT idx = 0u; m_impl->factory->EnumAdapters1(idx, &enumAdapter) != DXGI_ERROR_NOT_FOUND; ++idx)
 		{
-			enumAdapter->Release();
+			DXGI_ADAPTER_DESC1 desc = {};
+			if (SUCCEEDED(enumAdapter->GetDesc1(&desc)))
+			{
+				GpuCandidate candidate;
+				candidate.kind = classifyDxgiAdapter(desc);
+				candidate.dedicatedVideoMemory = desc.DedicatedVideoMemory;
+				candidate.name = wideToUtf8(desc.Description);
+				adapters.push_back(enumAdapter);
+				descs.push_back(desc);
+				candidates.push_back(std::move(candidate));
+			}
+			else
+			{
+				enumAdapter->Release();
+			}
+			enumAdapter = nullptr;
 		}
-		enumAdapter = nullptr;
 	}
 
 	const int chosenIdx = chooseBestGpu(candidates.data(), candidates.size());
@@ -1366,17 +1940,13 @@ bool D3D11Backend::initializeAdapter()
 		}
 		safeRelease(m_impl->factory);
 		m_impl->unloadModules();
-		m_impl->lastError = "No usable DXGI adapters enumerated";
+		m_impl->setError("No usable DXGI adapters enumerated");
 		return false;
 	}
 
 	const size_t chosen = static_cast<size_t>(chosenIdx);
 	m_impl->adapter = adapters[chosen];
 	m_impl->adapter->AddRef();
-	for (IDXGIAdapter1 *ad : adapters)
-	{
-		ad->Release();
-	}
 
 	const DXGI_ADAPTER_DESC1 &chosenDesc = descs[chosen];
 	RHI::GfxAdapterInfo &info = m_impl->adapterInfo;
@@ -1392,43 +1962,30 @@ bool D3D11Backend::initializeAdapter()
 		? static_cast<uint32_t>((std::min<uint64_t>)(chosenDesc.DedicatedVideoMemory, 2147483647ull))
 		: (256u * 1024u * 1024u);
 	info.supportsBCCompression = true;
-	info.supportsMSAA4x = false;
+	info.supportsMSAA4x = true; // Mandatory for R8G8B8A8_UNORM on FL10_0+, verified on device creation.
 	info.supportsGpuFixedFunction = true;
+	info.supportsZBias = true;
+	info.supportsBlendOp = true;
+	info.supportsBorderAddress = true;
+	info.supportsGammaRamp = true;
+	info.supportsDot3 = true;
+	info.supportsSpecular = true;
+	info.supportsBgraTextures = true;
+	info.supportsBumpEnvMap = true;
 
-	IDXGIOutput *output = nullptr;
-	if (SUCCEEDED(m_impl->adapter->EnumOutputs(0u, &output)) && output)
+	collectOutputsModes(m_impl->adapter, info.displayModes);
+	// On Optimus / Switchable laptops, discrete adapters often have 0 outputs; scan other adapters for display modes.
+	if (info.displayModes.empty())
 	{
-		UINT modeCount = 0u;
-		if (SUCCEEDED(output->GetDisplayModeList(DXGI_FORMAT_B8G8R8A8_UNORM, 0u, &modeCount, nullptr)) && modeCount > 0u)
+		for (IDXGIAdapter1 *ad : adapters)
 		{
-			std::vector<DXGI_MODE_DESC> dxgiModes(modeCount);
-			if (SUCCEEDED(output->GetDisplayModeList(DXGI_FORMAT_B8G8R8A8_UNORM, 0u, &modeCount, dxgiModes.data())))
-			{
-				for (UINT m = 0u; m < modeCount; ++m)
-				{
-					const uint32_t w = dxgiModes[m].Width;
-					const uint32_t h = dxgiModes[m].Height;
-					const uint32_t hz = dxgiModes[m].RefreshRate.Denominator > 0u
-						? (dxgiModes[m].RefreshRate.Numerator / dxgiModes[m].RefreshRate.Denominator)
-						: 60u;
-					if (w < 640u || h < 480u)
-					{
-						continue;
-					}
-					const bool duplicate = std::any_of(
-						info.displayModes.begin(),
-						info.displayModes.end(),
-						[w, h, hz](const RHI::GfxDisplayMode &existing) {
-							return existing.width == w && existing.height == h && existing.refreshRate == hz;
-						});
-					if (!duplicate)
-					{
-						info.displayModes.push_back({ w, h, hz ? hz : 60u });
-					}
-				}
-			}
+			collectOutputsModes(ad, info.displayModes);
 		}
-		output->Release();
+	}
+
+	for (IDXGIAdapter1 *ad : adapters)
+	{
+		ad->Release();
 	}
 
 	if (info.displayModes.empty())
@@ -1440,7 +1997,23 @@ bool D3D11Backend::initializeAdapter()
 			{ 1920u, 1080u, 60u }
 		};
 	}
-	info.defaultDisplayMode = { 1024u, 768u, 60u };
+
+	DEVMODEW desktopMode = {};
+	desktopMode.dmSize = sizeof(desktopMode);
+	if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &desktopMode) &&
+		desktopMode.dmPelsWidth > 0u && desktopMode.dmPelsHeight > 0u)
+	{
+		info.defaultDisplayMode = {
+			static_cast<uint32_t>(desktopMode.dmPelsWidth),
+			static_cast<uint32_t>(desktopMode.dmPelsHeight),
+			desktopMode.dmDisplayFrequency ? static_cast<uint32_t>(desktopMode.dmDisplayFrequency) : 60u
+		};
+	}
+	else
+	{
+		info.defaultDisplayMode = info.displayModes.back();
+	}
+
 	m_impl->adapterInitialized = true;
 	return true;
 }
@@ -1456,17 +2029,12 @@ bool D3D11Backend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	{
 		return false;
 	}
-	destroyDevice();
-
-	if (!m_impl->adapterInitialized && !initializeAdapter())
-	{
-		return false;
-	}
+	m_impl->destroyDeviceObjectsOnly();
 
 	HWND hwnd = resolveTargetWindow(desc.nativeWindow);
 	if (!hwnd)
 	{
-		m_impl->lastError = "No valid HWND provided for Direct3D 11 swapchain";
+		m_impl->setError("No valid HWND provided for Direct3D 11 swapchain");
 		return false;
 	}
 
@@ -1494,7 +2062,6 @@ bool D3D11Backend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		&m_impl->context);
 	if (FAILED(hr) && (createFlags & D3D11_CREATE_DEVICE_DEBUG) != 0u)
 	{
-		// Retry without debug layer if Graphics Tools optional feature is not installed.
 		hr = m_impl->d3d11CreateDevice(
 			m_impl->adapter,
 			m_impl->adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
@@ -1511,55 +2078,96 @@ bool D3D11Backend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	{
 		char errBuf[128] = "";
 		std::snprintf(errBuf, sizeof(errBuf), "D3D11CreateDevice failed (hr=0x%08lx)", static_cast<unsigned long>(hr));
-		m_impl->lastError = errBuf;
+		m_impl->setError(errBuf);
 		fprintf(stderr, "[GXGFX] d3d11=%ls dxgi=%ls FAILED: %s\n",
 			m_impl->loadedD3D11Path.c_str(), m_impl->loadedDxgiPath.c_str(), errBuf);
 		fflush(stderr);
-		destroyDevice();
+		m_impl->destroyDeviceObjectsOnly();
 		return false;
 	}
+
+	m_impl->adapterInfo.maxTextureSize = (achievedLevel >= D3D_FEATURE_LEVEL_11_0) ? 16384u : 8192u;
+	UINT msaaQuality = 0u;
+	const HRESULT msaaHr = m_impl->device->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, 4u, &msaaQuality);
+	m_impl->adapterInfo.supportsMSAA4x = (SUCCEEDED(msaaHr) && msaaQuality > 0u);
 
 	const uint32_t width = (std::max)(1u, desc.width);
 	const uint32_t height = (std::max)(1u, desc.height);
+	const bool wantFlipTearing = m_impl->allowTearingSupported;
 
-	DXGI_SWAP_CHAIN_DESC scDesc = {};
-	scDesc.BufferDesc.Width = width;
-	scDesc.BufferDesc.Height = height;
-	scDesc.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-	scDesc.SampleDesc.Count = 1u;
-	scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	scDesc.BufferCount = 2u;
-	scDesc.OutputWindow = hwnd;
-	scDesc.Windowed = TRUE;
-	scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-	scDesc.Flags = 0u;
-
-	hr = m_impl->factory->CreateSwapChain(m_impl->device, &scDesc, &m_impl->swapChain);
-	if (FAILED(hr) || !m_impl->swapChain)
+	IDXGIFactory2 *factory2 = nullptr;
+	if (SUCCEEDED(m_impl->factory->QueryInterface(__uuidof(IDXGIFactory2), reinterpret_cast<void **>(&factory2))) && factory2)
 	{
-		// Fallback for Windows 7 / older DXGI runtimes without FLIP_DISCARD.
-		scDesc.BufferCount = 1u;
-		scDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-		hr = m_impl->factory->CreateSwapChain(m_impl->device, &scDesc, &m_impl->swapChain);
+		DXGI_SWAP_CHAIN_DESC1 scDesc1 = {};
+		scDesc1.Width = width;
+		scDesc1.Height = height;
+		scDesc1.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		scDesc1.SampleDesc.Count = 1u;
+		scDesc1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		scDesc1.BufferCount = 2u;
+		scDesc1.Scaling = DXGI_SCALING_STRETCH;
+		scDesc1.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+		scDesc1.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+		scDesc1.Flags = wantFlipTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+
+		IDXGISwapChain1 *swapChain1 = nullptr;
+		hr = factory2->CreateSwapChainForHwnd(m_impl->device, hwnd, &scDesc1, nullptr, nullptr, &swapChain1);
+		if (SUCCEEDED(hr) && swapChain1)
+		{
+			m_impl->swapChain = swapChain1;
+			m_impl->flipModelActive = true;
+		}
+		factory2->Release();
 	}
+
+	if (!m_impl->swapChain)
+	{
+		DXGI_SWAP_CHAIN_DESC scDesc = {};
+		scDesc.BufferDesc.Width = width;
+		scDesc.BufferDesc.Height = height;
+		scDesc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		scDesc.SampleDesc.Count = 1u;
+		scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		scDesc.BufferCount = 2u;
+		scDesc.OutputWindow = hwnd;
+		scDesc.Windowed = TRUE;
+		scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+		scDesc.Flags = wantFlipTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+
+		hr = m_impl->factory->CreateSwapChain(m_impl->device, &scDesc, &m_impl->swapChain);
+		if (SUCCEEDED(hr) && m_impl->swapChain)
+		{
+			m_impl->flipModelActive = true;
+		}
+		else
+		{
+			scDesc.BufferCount = 1u;
+			scDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+			scDesc.Flags = 0u;
+			m_impl->flipModelActive = false;
+			hr = m_impl->factory->CreateSwapChain(m_impl->device, &scDesc, &m_impl->swapChain);
+		}
+	}
+
 	if (FAILED(hr) || !m_impl->swapChain)
 	{
 		char errBuf[128] = "";
-		std::snprintf(errBuf, sizeof(errBuf), "IDXGIFactory1::CreateSwapChain failed (hr=0x%08lx)", static_cast<unsigned long>(hr));
-		m_impl->lastError = errBuf;
+		std::snprintf(errBuf, sizeof(errBuf), "CreateSwapChain failed (hr=0x%08lx)", static_cast<unsigned long>(hr));
+		m_impl->setError(errBuf);
 		fprintf(stderr, "[GXGFX] d3d11=%ls dxgi=%ls FAILED: %s\n",
 			m_impl->loadedD3D11Path.c_str(), m_impl->loadedDxgiPath.c_str(), errBuf);
 		fflush(stderr);
-		destroyDevice();
+		m_impl->destroyDeviceObjectsOnly();
 		return false;
 	}
 
+	m_impl->targetHwnd = hwnd;
 	m_impl->factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
 
-	if (!m_impl->createBackbufferResources(width, height) ||
+	if (!m_impl->createBackbufferResources(width, height, desc.sampleCount) ||
 		!m_impl->createShadersAndSharedResources())
 	{
-		destroyDevice();
+		m_impl->destroyDeviceObjectsOnly();
 		return false;
 	}
 
@@ -1567,91 +2175,35 @@ bool D3D11Backend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_impl->swapchainDesc.width = width;
 	m_impl->swapchainDesc.height = height;
 	m_impl->deviceReady = true;
+	m_impl->deviceLost = false;
+	m_impl->swapOccluded = false;
 	m_impl->resetCachedState();
 
 	fprintf(stderr, "[GXGFX] d3d11=%ls dxgi=%ls\n",
 		m_impl->loadedD3D11Path.c_str(),
 		m_impl->loadedDxgiPath.c_str());
-	fprintf(stderr, "[GXGFX] backend=d3d11 adapter=\"%s\" feature_level=0x%x\n",
+	fprintf(stderr, "[GXGFX] backend=d3d11 adapter=\"%s\" feature_level=0x%x msaa=%ux tearing=%u\n",
 		m_impl->adapterInfo.description.c_str(),
-		static_cast<unsigned>(achievedLevel));
+		static_cast<unsigned>(achievedLevel),
+		m_impl->msaaActive ? 4u : 1u,
+		(m_impl->flipModelActive && m_impl->allowTearingSupported) ? 1u : 0u);
 	fflush(stderr);
 	return true;
 }
 
 void D3D11Backend::destroyDevice()
 {
-	if (m_impl->context)
-	{
-		m_impl->context->ClearState();
-		m_impl->context->Flush();
-	}
-
-	for (auto &kv : m_impl->textures)
-	{
-		for (ID3D11RenderTargetView *rtv : kv.second.mipRtvs)
-		{
-			safeRelease(rtv);
-		}
-		safeRelease(kv.second.dsv);
-		safeRelease(kv.second.srv);
-		safeRelease(kv.second.texture);
-	}
-	m_impl->textures.clear();
-
-	for (auto &kv : m_impl->buffers)
-	{
-		safeRelease(kv.second.buffer);
-	}
-	m_impl->buffers.clear();
-
-	for (auto &kv : m_impl->blendCache)        { safeRelease(kv.second); }
-	for (auto &kv : m_impl->depthStencilCache) { safeRelease(kv.second); }
-	for (auto &kv : m_impl->rasterizerCache)   { safeRelease(kv.second); }
-	for (auto &kv : m_impl->samplerCache)      { safeRelease(kv.second); }
-	for (auto &kv : m_impl->ffpInputLayoutCache) { safeRelease(kv.second); }
-	m_impl->blendCache.clear();
-	m_impl->depthStencilCache.clear();
-	m_impl->rasterizerCache.clear();
-	m_impl->samplerCache.clear();
-	m_impl->ffpInputLayoutCache.clear();
-
-	safeRelease(m_impl->canonicalVB);
-	safeRelease(m_impl->canonicalIB);
-	m_impl->canonicalVBCapacity = 0u;
-	m_impl->canonicalVBOffset = 0u;
-	m_impl->canonicalIBCapacity = 0u;
-	m_impl->canonicalIBOffset = 0u;
-
-	safeRelease(m_impl->fallbackSRV);
-	safeRelease(m_impl->fallbackTexture);
-	safeRelease(m_impl->vsCB);
-	safeRelease(m_impl->psCB);
-	safeRelease(m_impl->dummyAttrVB);
-	safeRelease(m_impl->canonicalInputLayout);
-	safeRelease(m_impl->ffpVSBytecode);
-	safeRelease(m_impl->combinerPS);
-	safeRelease(m_impl->ffpVS);
-	safeRelease(m_impl->canonicalVS);
-
-	m_impl->releaseBackbufferResources();
-
-	safeRelease(m_impl->swapChain);
-	safeRelease(m_impl->context);
-	safeRelease(m_impl->device);
+	m_impl->destroyDeviceObjectsOnly();
 	safeRelease(m_impl->adapter);
 	safeRelease(m_impl->factory);
 	m_impl->unloadModules();
-
 	m_impl->adapterInitialized = false;
-	m_impl->deviceReady = false;
-	m_impl->renderPassActive = false;
-	m_impl->resetCachedState();
 }
 
 bool D3D11Backend::resetDevice(const RHI::GfxSwapchainDesc &desc)
 {
-	if (!m_impl->deviceReady || !m_impl->swapChain)
+	HWND hwnd = resolveTargetWindow(desc.nativeWindow);
+	if (!m_impl->deviceReady || !m_impl->swapChain || m_impl->deviceLost || (hwnd && hwnd != m_impl->targetHwnd))
 	{
 		return createDevice(desc);
 	}
@@ -1663,18 +2215,26 @@ bool D3D11Backend::resetDevice(const RHI::GfxSwapchainDesc &desc)
 
 	const uint32_t width = (std::max)(1u, desc.width);
 	const uint32_t height = (std::max)(1u, desc.height);
-	const HRESULT hr = m_impl->swapChain->ResizeBuffers(0u, width, height, DXGI_FORMAT_UNKNOWN, 0u);
+	const UINT scFlags = (m_impl->flipModelActive && m_impl->allowTearingSupported)
+		? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+		: 0u;
+	const HRESULT hr = m_impl->swapChain->ResizeBuffers(0u, width, height, DXGI_FORMAT_UNKNOWN, scFlags);
 	if (FAILED(hr))
 	{
+		if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+		{
+			m_impl->deviceLost = true;
+			return createDevice(desc);
+		}
 		char errBuf[128] = "";
 		std::snprintf(errBuf, sizeof(errBuf), "IDXGISwapChain::ResizeBuffers failed (hr=0x%08lx)", static_cast<unsigned long>(hr));
-		m_impl->lastError = errBuf;
+		m_impl->setError(errBuf);
 		fprintf(stderr, "[GXGFX] %s\n", errBuf);
 		fflush(stderr);
 		return false;
 	}
 
-	if (!m_impl->createBackbufferResources(width, height))
+	if (!m_impl->createBackbufferResources(width, height, desc.sampleCount))
 	{
 		return false;
 	}
@@ -1682,8 +2242,172 @@ bool D3D11Backend::resetDevice(const RHI::GfxSwapchainDesc &desc)
 	m_impl->swapchainDesc = desc;
 	m_impl->swapchainDesc.width = width;
 	m_impl->swapchainDesc.height = height;
+	m_impl->swapOccluded = false;
 	m_impl->resetCachedState();
 	return true;
+}
+
+RHI::PixelShaderHandle D3D11Backend::createPixelShader(const uint32_t *bytecode, uint32_t dwordCount)
+{
+	if (!m_impl->deviceReady || !bytecode || dwordCount < 2u)
+	{
+		return RHI::kInvalidPixelShader;
+	}
+
+	std::string hlsl;
+	std::string err;
+	if (!translateD3D8PixelShaderToHlsl(bytecode, dwordCount, hlsl, &err))
+	{
+		fprintf(stderr, "[GXGFX] ps_1_x translation failed: %s\n", err.c_str());
+		fflush(stderr);
+		return RHI::kInvalidPixelShader;
+	}
+
+	std::vector<uint8_t> psDxbc;
+	if (!m_impl->compileOrGetCachedDxbc("d3d8_ps", hlsl.c_str(), "ps_4_0", psDxbc))
+	{
+		return RHI::kInvalidPixelShader;
+	}
+
+	ID3D11PixelShader *shader = nullptr;
+	if (FAILED(m_impl->device->CreatePixelShader(psDxbc.data(), psDxbc.size(), nullptr, &shader)) || !shader)
+	{
+		return RHI::kInvalidPixelShader;
+	}
+
+	const RHI::PixelShaderHandle handle = m_impl->nextPixelShaderHandle++;
+	m_impl->customPixelShaders.emplace(handle, shader);
+	return handle;
+}
+
+void D3D11Backend::destroyPixelShader(RHI::PixelShaderHandle handle)
+{
+	const auto it = m_impl->customPixelShaders.find(handle);
+	if (it == m_impl->customPixelShaders.end())
+	{
+		return;
+	}
+	if (m_impl->boundPS == it->second)
+	{
+		m_impl->boundPS = nullptr;
+		if (m_impl->context)
+		{
+			m_impl->context->PSSetShader(m_impl->combinerPS, nullptr, 0u);
+		}
+	}
+	safeRelease(it->second);
+	m_impl->customPixelShaders.erase(it);
+}
+
+RHI::VertexShaderHandle D3D11Backend::createVertexShader(
+	const uint32_t *decl,
+	uint32_t declDwords,
+	const uint32_t *func,
+	uint32_t funcDwords)
+{
+	if (!m_impl->deviceReady || !decl || !func || declDwords < 1u || funcDwords < 2u)
+	{
+		return RHI::kInvalidVertexShader;
+	}
+
+	std::string hlsl;
+	std::vector<D3D11VsInputElement> inputs;
+	std::string err;
+	if (!translateD3D8VertexShaderToHlsl(decl, declDwords, func, funcDwords, hlsl, inputs, &err))
+	{
+		fprintf(stderr, "[GXGFX] vs_1_x translation failed: %s\n", err.c_str());
+		fflush(stderr);
+		return RHI::kInvalidVertexShader;
+	}
+
+	std::vector<uint8_t> vsDxbc;
+	if (!m_impl->compileOrGetCachedDxbc("d3d8_vs", hlsl.c_str(), "vs_4_0", vsDxbc))
+	{
+		return RHI::kInvalidVertexShader;
+	}
+
+	ID3D11VertexShader *shader = nullptr;
+	if (FAILED(m_impl->device->CreateVertexShader(vsDxbc.data(), vsDxbc.size(), nullptr, &shader)) || !shader)
+	{
+		return RHI::kInvalidVertexShader;
+	}
+
+	auto vsdTypeToDxgi = [](uint32_t dataType) -> DXGI_FORMAT {
+		switch (dataType)
+		{
+			case 0u: return DXGI_FORMAT_R32_FLOAT;
+			case 1u: return DXGI_FORMAT_R32G32_FLOAT;
+			case 2u: return DXGI_FORMAT_R32G32B32_FLOAT;
+			case 3u: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+			case 4u: return DXGI_FORMAT_B8G8R8A8_UNORM;
+			case 5u: return DXGI_FORMAT_R8G8B8A8_UINT;
+			case 6u: return DXGI_FORMAT_R16G16_SINT;
+			case 7u: return DXGI_FORMAT_R16G16B16A16_SINT;
+			default: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+		}
+	};
+
+	std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+	if (inputs.empty())
+	{
+		elements.push_back({ "TEXCOORD", 0u, DXGI_FORMAT_R32G32B32_FLOAT, 0u, 0u, D3D11_INPUT_PER_VERTEX_DATA, 0u });
+	}
+	else
+	{
+		elements.reserve(inputs.size());
+		for (const auto &in : inputs)
+		{
+			elements.push_back({
+				"TEXCOORD",
+				in.semanticIndex,
+				vsdTypeToDxgi(in.dataType),
+				0u,
+				in.offset,
+				D3D11_INPUT_PER_VERTEX_DATA,
+				0u
+			});
+		}
+	}
+
+	ID3D11InputLayout *inputLayout = nullptr;
+	if (FAILED(m_impl->device->CreateInputLayout(
+			elements.data(),
+			static_cast<UINT>(elements.size()),
+			vsDxbc.data(),
+			vsDxbc.size(),
+			&inputLayout)) || !inputLayout)
+	{
+		safeRelease(shader);
+		return RHI::kInvalidVertexShader;
+	}
+
+	const RHI::VertexShaderHandle handle = m_impl->nextVertexShaderHandle++;
+	m_impl->customVertexShaders.emplace(handle, D3D11CustomVertexShader{ shader, inputLayout });
+	return handle;
+}
+
+void D3D11Backend::destroyVertexShader(RHI::VertexShaderHandle handle)
+{
+	const auto it = m_impl->customVertexShaders.find(handle);
+	if (it == m_impl->customVertexShaders.end())
+	{
+		return;
+	}
+	if (m_impl->boundVS == it->second.shader)
+	{
+		m_impl->boundVS = nullptr;
+		if (m_impl->context)
+		{
+			m_impl->context->VSSetShader(m_impl->ffpVS, nullptr, 0u);
+		}
+	}
+	if (m_impl->boundInputLayout == it->second.inputLayout)
+	{
+		m_impl->boundInputLayout = nullptr;
+	}
+	safeRelease(it->second.shader);
+	safeRelease(it->second.inputLayout);
+	m_impl->customVertexShaders.erase(it);
 }
 
 RHI::TextureHandle D3D11Backend::createTexture(const RHI::GfxTextureDesc &desc)
@@ -1701,6 +2425,7 @@ RHI::TextureHandle D3D11Backend::createTexture(const RHI::GfxTextureDesc &desc)
 
 	const bool isDepth = (desc.format == RHI::GfxPixelFormat::Depth24Stencil8) ||
 		((desc.usage & RHI::GfxTextureUsage_DepthStencil) != 0u);
+	const bool sampledDepth = isDepth && ((desc.usage & RHI::GfxTextureUsage_Sampled) != 0u);
 	const uint32_t mipLevels = (std::max)(1u, desc.mipLevels);
 
 	D3D11_TEXTURE2D_DESC texDesc = {};
@@ -1708,12 +2433,12 @@ RHI::TextureHandle D3D11Backend::createTexture(const RHI::GfxTextureDesc &desc)
 	texDesc.Height = desc.height;
 	texDesc.MipLevels = mipLevels;
 	texDesc.ArraySize = 1u;
-	texDesc.Format = dxgiFmt;
+	texDesc.Format = sampledDepth ? DXGI_FORMAT_R24G8_TYPELESS : dxgiFmt;
 	texDesc.SampleDesc.Count = 1u;
 	texDesc.Usage = D3D11_USAGE_DEFAULT;
 	if (isDepth)
 	{
-		texDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+		texDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL | (sampledDepth ? D3D11_BIND_SHADER_RESOURCE : 0u);
 	}
 	else
 	{
@@ -1739,10 +2464,26 @@ RHI::TextureHandle D3D11Backend::createTexture(const RHI::GfxTextureDesc &desc)
 
 	if (isDepth)
 	{
-		if (FAILED(m_impl->device->CreateDepthStencilView(tex, nullptr, &res.dsv)))
+		D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc = {};
+		dsvDesc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+		dsvDesc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+		if (FAILED(m_impl->device->CreateDepthStencilView(tex, &dsvDesc, &res.dsv)))
 		{
 			safeRelease(tex);
 			return RHI::kInvalidTexture;
+		}
+		if (sampledDepth)
+		{
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+			srvDesc.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Texture2D.MipLevels = mipLevels;
+			if (FAILED(m_impl->device->CreateShaderResourceView(tex, &srvDesc, &res.srv)))
+			{
+				safeRelease(res.dsv);
+				safeRelease(tex);
+				return RHI::kInvalidTexture;
+			}
 		}
 	}
 	else
@@ -1792,7 +2533,7 @@ void D3D11Backend::destroyTexture(RHI::TextureHandle handle)
 	{
 		endPass();
 	}
-	if (it->second.srv)
+	if (it->second.srv && m_impl->context)
 	{
 		for (size_t s = 0u; s < m_impl->boundSRVs.size(); ++s)
 		{
@@ -1838,6 +2579,209 @@ bool D3D11Backend::uploadTextureMip(
 	return true;
 }
 
+bool D3D11Backend::copyTexture(
+	RHI::TextureHandle src,
+	uint32_t srcMip,
+	const RHI::GfxRect *srcRect,
+	RHI::TextureHandle dst,
+	uint32_t dstMip,
+	uint32_t dstX,
+	uint32_t dstY)
+{
+	if (!m_impl->deviceReady)
+	{
+		return false;
+	}
+
+	ID3D11Texture2D *srcTex = nullptr;
+	uint32_t srcW = 0u;
+	uint32_t srcH = 0u;
+	DXGI_FORMAT srcFmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+	if (src == RHI::kInvalidTexture)
+	{
+		m_impl->resolveMsaaBackbufferIfNeeded();
+		srcTex = m_impl->backbufferTex;
+		srcW = m_impl->swapchainWidth;
+		srcH = m_impl->swapchainHeight;
+		srcMip = 0u;
+	}
+	else
+	{
+		const auto srcIt = m_impl->textures.find(src);
+		if (srcIt == m_impl->textures.end() || !srcIt->second.texture)
+		{
+			return false;
+		}
+		srcTex = srcIt->second.texture;
+		srcW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
+		srcH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
+		srcFmt = srcIt->second.dxgiFormat;
+	}
+
+	ID3D11Texture2D *dstTex = nullptr;
+	DXGI_FORMAT dstFmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+	if (dst == RHI::kInvalidTexture)
+	{
+		m_impl->resolveMsaaBackbufferIfNeeded();
+		// CopySubresourceRegion requires matching sample counts; target the 1x swapchain backbuffer directly.
+		dstTex = m_impl->backbufferTex;
+		dstMip = 0u;
+	}
+	else
+	{
+		const auto dstIt = m_impl->textures.find(dst);
+		if (dstIt == m_impl->textures.end() || !dstIt->second.texture)
+		{
+			return false;
+		}
+		dstTex = dstIt->second.texture;
+		dstFmt = dstIt->second.dxgiFormat;
+	}
+
+	if (!srcTex || !dstTex || srcTex == dstTex || srcFmt != dstFmt)
+	{
+		return false;
+	}
+
+	const uint32_t left = srcRect ? (std::min)(srcRect->left, srcW) : 0u;
+	const uint32_t top = srcRect ? (std::min)(srcRect->top, srcH) : 0u;
+	const uint32_t right = srcRect ? (std::min)(srcRect->right, srcW) : srcW;
+	const uint32_t bottom = srcRect ? (std::min)(srcRect->bottom, srcH) : srcH;
+	if (right <= left || bottom <= top)
+	{
+		return true;
+	}
+
+	const D3D11_BOX box = { left, top, 0u, right, bottom, 1u };
+	m_impl->context->CopySubresourceRegion(dstTex, dstMip, dstX, dstY, 0u, srcTex, srcMip, &box);
+	if (dst == RHI::kInvalidTexture && m_impl->msaaActive)
+	{
+		m_impl->msaaNeedsResolve = false;
+	}
+	return true;
+}
+
+bool D3D11Backend::readbackTexture(
+	RHI::TextureHandle src,
+	uint32_t srcMip,
+	const RHI::GfxRect *srcRect,
+	uint8_t *outBuffer,
+	uint32_t outRowPitch)
+{
+	if (!m_impl->deviceReady || !outBuffer || !outRowPitch)
+	{
+		return false;
+	}
+
+	ID3D11Texture2D *srcTex = nullptr;
+	uint32_t texW = 0u;
+	uint32_t texH = 0u;
+	DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+	if (src == RHI::kInvalidTexture)
+	{
+		m_impl->resolveMsaaBackbufferIfNeeded();
+		srcTex = m_impl->backbufferTex;
+		texW = m_impl->swapchainWidth;
+		texH = m_impl->swapchainHeight;
+		srcMip = 0u;
+	}
+	else
+	{
+		const auto srcIt = m_impl->textures.find(src);
+		if (srcIt == m_impl->textures.end() || !srcIt->second.texture)
+		{
+			return false;
+		}
+		srcTex = srcIt->second.texture;
+		texW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
+		texH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
+		fmt = srcIt->second.dxgiFormat;
+	}
+	if (!srcTex)
+	{
+		return false;
+	}
+
+	const uint32_t left = srcRect ? (std::min)(srcRect->left, texW) : 0u;
+	const uint32_t top = srcRect ? (std::min)(srcRect->top, texH) : 0u;
+	const uint32_t right = srcRect ? (std::min)(srcRect->right, texW) : texW;
+	const uint32_t bottom = srcRect ? (std::min)(srcRect->bottom, texH) : texH;
+	if (right <= left || bottom <= top)
+	{
+		return true;
+	}
+	const uint32_t copyW = right - left;
+	const uint32_t copyH = bottom - top;
+
+	ID3D11Texture2D *staging = m_impl->getOrCreateStagingTexture(copyW, copyH, fmt);
+	if (!staging)
+	{
+		return false;
+	}
+
+	const D3D11_BOX box = { left, top, 0u, right, bottom, 1u };
+	m_impl->context->CopySubresourceRegion(staging, 0u, 0u, 0u, 0u, srcTex, srcMip, &box);
+
+	D3D11_MAPPED_SUBRESOURCE mapped = {};
+	if (FAILED(m_impl->context->Map(staging, 0u, D3D11_MAP_READ, 0u, &mapped)))
+	{
+		return false;
+	}
+
+	const uint32_t rowBytes = copyW * 4u;
+	const bool isBgra = (fmt == DXGI_FORMAT_B8G8R8A8_UNORM);
+	for (uint32_t y = 0u; y < copyH; ++y)
+	{
+		const uint8_t *srcRow = static_cast<const uint8_t *>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
+		uint8_t *dstRow = outBuffer + static_cast<size_t>(y) * outRowPitch;
+		if (isBgra)
+		{
+			for (uint32_t x = 0u; x < copyW; ++x)
+			{
+				dstRow[x * 4u + 0u] = srcRow[x * 4u + 2u];
+				dstRow[x * 4u + 1u] = srcRow[x * 4u + 1u];
+				dstRow[x * 4u + 2u] = srcRow[x * 4u + 0u];
+				dstRow[x * 4u + 3u] = srcRow[x * 4u + 3u];
+			}
+		}
+		else
+		{
+			std::memcpy(dstRow, srcRow, rowBytes);
+		}
+	}
+
+	m_impl->context->Unmap(staging, 0u);
+	return true;
+}
+
+void D3D11Backend::setGammaRamp(const uint16_t red[256], const uint16_t green[256], const uint16_t blue[256])
+{
+	if (!m_impl->deviceReady || !m_impl->gammaLutTex || !red || !green || !blue)
+	{
+		return;
+	}
+
+	bool isIdentity = true;
+	std::array<uint16_t, 256 * 4> lut = {};
+	for (uint32_t i = 0u; i < 256u; ++i)
+	{
+		const uint16_t expected = static_cast<uint16_t>(i * 257u);
+		if (red[i] != expected || green[i] != expected || blue[i] != expected)
+		{
+			isIdentity = false;
+		}
+		lut[i * 4u + 0u] = red[i];
+		lut[i * 4u + 1u] = green[i];
+		lut[i * 4u + 2u] = blue[i];
+		lut[i * 4u + 3u] = 65535u;
+	}
+	m_impl->gammaEnable = !isIdentity;
+	if (!isIdentity)
+	{
+		m_impl->context->UpdateSubresource(m_impl->gammaLutTex, 0u, nullptr, lut.data(), static_cast<UINT>(sizeof(lut)), 0u);
+	}
+}
+
 RHI::BufferHandle D3D11Backend::createBuffer(const RHI::GfxBufferDesc &desc)
 {
 	if (!m_impl->deviceReady || desc.sizeBytes == 0u)
@@ -1870,10 +2814,6 @@ RHI::BufferHandle D3D11Backend::createBuffer(const RHI::GfxBufferDesc &desc)
 	D3D11BufferResource res;
 	res.desc = desc;
 	res.buffer = buf;
-	if (desc.usage == RHI::GfxBufferUsage::Dynamic)
-	{
-		res.shadow.resize(desc.sizeBytes, 0u);
-	}
 
 	const RHI::BufferHandle handle = m_impl->nextBufferHandle++;
 	m_impl->buffers.emplace(handle, std::move(res));
@@ -1887,6 +2827,11 @@ void D3D11Backend::destroyBuffer(RHI::BufferHandle handle)
 	{
 		return;
 	}
+	if (it->second.mapped && it->second.buffer && m_impl->context)
+	{
+		m_impl->context->Unmap(it->second.buffer, 0u);
+		it->second.mapped = false;
+	}
 	safeRelease(it->second.buffer);
 	m_impl->buffers.erase(it);
 }
@@ -1899,7 +2844,7 @@ bool D3D11Backend::updateBuffer(
 	RHI::GfxBufferUpdateMode mode)
 {
 	const auto it = m_impl->buffers.find(handle);
-	if (it == m_impl->buffers.end() || !it->second.buffer || !data || !sizeBytes)
+	if (it == m_impl->buffers.end() || !it->second.buffer || !data || !sizeBytes || it->second.mapped)
 	{
 		return false;
 	}
@@ -1911,10 +2856,12 @@ bool D3D11Backend::updateBuffer(
 
 	if (res.desc.usage == RHI::GfxBufferUsage::Dynamic)
 	{
-		std::memcpy(res.shadow.data() + offsetBytes, data, sizeBytes);
-
 		if (mode == RHI::GfxBufferUpdateMode::NoOverwrite)
 		{
+			if (!res.shadow.empty())
+			{
+				std::memcpy(res.shadow.data() + offsetBytes, data, sizeBytes);
+			}
 			D3D11_MAPPED_SUBRESOURCE mapped = {};
 			if (FAILED(m_impl->context->Map(res.buffer, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped)))
 			{
@@ -1925,7 +2872,6 @@ bool D3D11Backend::updateBuffer(
 			return true;
 		}
 
-		// D3D11 DISCARD invalidates the entire dynamic buffer; upload full shadow if partial Default update.
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
 		if (FAILED(m_impl->context->Map(res.buffer, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
 		{
@@ -1933,10 +2879,19 @@ bool D3D11Backend::updateBuffer(
 		}
 		if (mode == RHI::GfxBufferUpdateMode::Default && (offsetBytes != 0u || sizeBytes < res.desc.sizeBytes))
 		{
+			if (res.shadow.empty())
+			{
+				res.shadow.resize(res.desc.sizeBytes, 0u);
+			}
+			std::memcpy(res.shadow.data() + offsetBytes, data, sizeBytes);
 			std::memcpy(mapped.pData, res.shadow.data(), res.desc.sizeBytes);
 		}
 		else
 		{
+			if (!res.shadow.empty())
+			{
+				std::memcpy(res.shadow.data() + offsetBytes, data, sizeBytes);
+			}
 			std::memcpy(static_cast<uint8_t *>(mapped.pData) + offsetBytes, data, sizeBytes);
 		}
 		m_impl->context->Unmap(res.buffer, 0u);
@@ -1955,12 +2910,64 @@ bool D3D11Backend::updateBuffer(
 	return true;
 }
 
+void *D3D11Backend::mapBuffer(
+	RHI::BufferHandle handle,
+	uint32_t offsetBytes,
+	uint32_t sizeBytes,
+	RHI::GfxBufferUpdateMode mode)
+{
+	if (!m_impl->deviceReady)
+	{
+		return nullptr;
+	}
+	const auto it = m_impl->buffers.find(handle);
+	if (it == m_impl->buffers.end() || !it->second.buffer)
+	{
+		return nullptr;
+	}
+	D3D11BufferResource &res = it->second;
+	if (res.desc.usage != RHI::GfxBufferUsage::Dynamic ||
+		res.mapped ||
+		(mode != RHI::GfxBufferUpdateMode::Discard && mode != RHI::GfxBufferUpdateMode::NoOverwrite) ||
+		static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
+	{
+		return nullptr;
+	}
+
+	const D3D11_MAP mapType = (mode == RHI::GfxBufferUpdateMode::NoOverwrite)
+		? D3D11_MAP_WRITE_NO_OVERWRITE
+		: D3D11_MAP_WRITE_DISCARD;
+	D3D11_MAPPED_SUBRESOURCE mapped = {};
+	if (FAILED(m_impl->context->Map(res.buffer, 0u, mapType, 0u, &mapped)) || !mapped.pData)
+	{
+		return nullptr;
+	}
+	if (mode == RHI::GfxBufferUpdateMode::Discard && !res.shadow.empty())
+	{
+		res.shadow.clear();
+		res.shadow.shrink_to_fit();
+	}
+	res.mapped = true;
+	return static_cast<uint8_t *>(mapped.pData) + offsetBytes;
+}
+
+void D3D11Backend::unmapBuffer(RHI::BufferHandle handle)
+{
+	const auto it = m_impl->buffers.find(handle);
+	if (it == m_impl->buffers.end() || !it->second.mapped || !it->second.buffer || !m_impl->context)
+	{
+		return;
+	}
+	m_impl->context->Unmap(it->second.buffer, 0u);
+	it->second.mapped = false;
+}
+
 bool D3D11Backend::beginPass(
 	const RHI::GfxRenderTargetBinding &target,
 	const RHI::GfxViewport &viewport,
 	const RHI::GfxClearParams &clear)
 {
-	if (!m_impl->deviceReady)
+	if (!m_impl->deviceReady || m_impl->deviceLost)
 	{
 		return false;
 	}
@@ -1987,6 +2994,8 @@ bool D3D11Backend::beginPass(
 
 	ID3D11RenderTargetView *rtv = nullptr;
 	ID3D11DepthStencilView *dsv = nullptr;
+	uint32_t rtW = m_impl->swapchainWidth;
+	uint32_t rtH = m_impl->swapchainHeight;
 
 	if (target.colorTexture != RHI::kInvalidTexture)
 	{
@@ -1998,27 +3007,40 @@ bool D3D11Backend::beginPass(
 		const D3D11TextureResource &cRes = colorIt->second;
 		const uint32_t mip = (std::min)(target.colorMipLevel, static_cast<uint32_t>(cRes.mipRtvs.size() - 1u));
 		rtv = cRes.mipRtvs[mip];
-		const uint32_t fbW = (std::max)(1u, cRes.desc.width >> mip);
-		const uint32_t fbH = (std::max)(1u, cRes.desc.height >> mip);
+		rtW = (std::max)(1u, cRes.desc.width >> mip);
+		rtH = (std::max)(1u, cRes.desc.height >> mip);
 
 		if (target.depthTexture != RHI::kInvalidTexture)
 		{
 			const auto depthIt = m_impl->textures.find(target.depthTexture);
 			if (depthIt != m_impl->textures.end() && depthIt->second.dsv &&
-				depthIt->second.desc.width == fbW && depthIt->second.desc.height == fbH)
+				depthIt->second.desc.width == rtW && depthIt->second.desc.height == rtH)
 			{
 				dsv = depthIt->second.dsv;
 			}
 		}
 		if (!dsv && target.useDefaultDepth)
 		{
-			dsv = m_impl->getOrCreateOffscreenDepth(fbW, fbH);
+			dsv = m_impl->getOrCreateOffscreenDepth(rtW, rtH);
 		}
 	}
 	else
 	{
-		rtv = m_impl->backbufferRTV;
-		dsv = target.useDefaultDepth ? m_impl->defaultDSV : nullptr;
+		rtv = m_impl->msaaActive ? m_impl->msaaColorRTV : m_impl->backbufferRTV;
+		if (target.useDefaultDepth)
+		{
+			dsv = m_impl->defaultDSV;
+		}
+		else if (target.depthTexture != RHI::kInvalidTexture && !m_impl->msaaActive)
+		{
+			const auto depthIt = m_impl->textures.find(target.depthTexture);
+			if (depthIt != m_impl->textures.end() && depthIt->second.dsv &&
+				depthIt->second.desc.width == m_impl->swapchainWidth &&
+				depthIt->second.desc.height == m_impl->swapchainHeight)
+			{
+				dsv = depthIt->second.dsv;
+			}
+		}
 	}
 
 	if (!rtv)
@@ -2028,16 +3050,132 @@ bool D3D11Backend::beginPass(
 
 	m_impl->context->OMSetRenderTargets(1u, &rtv, dsv);
 
-	if ((clear.flags & RHI::GfxClear_Color) != 0u)
+	bool fullTargetClear = (clear.rectCount == 0u);
+	if (clear.rectCount == 1u)
 	{
-		m_impl->context->ClearRenderTargetView(rtv, clear.color);
+		const RHI::GfxRect &r = clear.rects[0];
+		if (r.left == 0u && r.top == 0u && r.right >= rtW && r.bottom >= rtH)
+		{
+			fullTargetClear = true;
+		}
 	}
-	if (dsv && (clear.flags & (RHI::GfxClear_Depth | RHI::GfxClear_Stencil)) != 0u)
+
+	if (fullTargetClear)
 	{
-		UINT clearFlags = 0u;
-		if ((clear.flags & RHI::GfxClear_Depth) != 0u)   clearFlags |= D3D11_CLEAR_DEPTH;
-		if ((clear.flags & RHI::GfxClear_Stencil) != 0u) clearFlags |= D3D11_CLEAR_STENCIL;
-		m_impl->context->ClearDepthStencilView(dsv, clearFlags, clear.depth, static_cast<UINT8>(clear.stencil & 0xffu));
+		if ((clear.flags & RHI::GfxClear_Color) != 0u)
+		{
+			m_impl->context->ClearRenderTargetView(rtv, clear.color);
+			if (target.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
+			{
+				m_impl->msaaNeedsResolve = true;
+			}
+		}
+		if (dsv && (clear.flags & (RHI::GfxClear_Depth | RHI::GfxClear_Stencil)) != 0u)
+		{
+			UINT clearFlags = 0u;
+			if ((clear.flags & RHI::GfxClear_Depth) != 0u)   clearFlags |= D3D11_CLEAR_DEPTH;
+			if ((clear.flags & RHI::GfxClear_Stencil) != 0u) clearFlags |= D3D11_CLEAR_STENCIL;
+			m_impl->context->ClearDepthStencilView(dsv, clearFlags, clear.depth, static_cast<UINT8>(clear.stencil & 0xffu));
+		}
+	}
+	else if (clear.flags != RHI::GfxClear_None)
+	{
+		if (!m_impl->scissorClearRS)
+		{
+			D3D11_RASTERIZER_DESC rsDesc = {};
+			rsDesc.FillMode = D3D11_FILL_SOLID;
+			rsDesc.CullMode = D3D11_CULL_NONE;
+			rsDesc.FrontCounterClockwise = FALSE;
+			rsDesc.DepthClipEnable = FALSE;
+			rsDesc.ScissorEnable = TRUE;
+			m_impl->device->CreateRasterizerState(&rsDesc, &m_impl->scissorClearRS);
+		}
+		const UINT rectNum = (std::min)(clear.rectCount, static_cast<uint32_t>(clear.rects.size()));
+		std::array<D3D11_RECT, 8> scissorRects = {};
+		for (UINT i = 0u; i < rectNum; ++i)
+		{
+			scissorRects[i].left = static_cast<LONG>(clear.rects[i].left);
+			scissorRects[i].top = static_cast<LONG>(clear.rects[i].top);
+			scissorRects[i].right = static_cast<LONG>(clear.rects[i].right);
+			scissorRects[i].bottom = static_cast<LONG>(clear.rects[i].bottom);
+		}
+		if (m_impl->scissorClearRS && rectNum > 0u)
+		{
+			RHI::GfxPipelineState clearPipe;
+			clearPipe.topology = RHI::GfxPrimitiveTopology::TriangleStrip;
+			clearPipe.alphaBlendEnable = false;
+			clearPipe.colorWriteMask = (clear.flags & RHI::GfxClear_Color) != 0u ? RHI::GfxColorWrite_All : 0u;
+			clearPipe.depthTestEnable = dsv && ((clear.flags & (RHI::GfxClear_Depth | RHI::GfxClear_Stencil)) != 0u);
+			clearPipe.depthWriteEnable = dsv && ((clear.flags & RHI::GfxClear_Depth) != 0u);
+			clearPipe.depthFunc = RHI::GfxCompareFunc::Always;
+			clearPipe.stencilEnable = dsv && ((clear.flags & RHI::GfxClear_Stencil) != 0u);
+			clearPipe.stencilFunc = RHI::GfxCompareFunc::Always;
+			clearPipe.stencilFail = RHI::GfxStencilOp::Keep;
+			clearPipe.stencilDepthFail = RHI::GfxStencilOp::Keep;
+			clearPipe.stencilPass = RHI::GfxStencilOp::Replace;
+			clearPipe.stencilReadMask = 0xffu;
+			clearPipe.stencilWriteMask = 0xffu;
+			clearPipe.stencilRef = clear.stencil & 0xffu;
+
+			RHI::GfxDrawBindings clearBind;
+			clearBind.uniforms.colorOp0 = 2u;   // D3DTOP_SELECTARG1
+			clearBind.uniforms.colorArg10 = 0u; // D3DTA_DIFFUSE
+			clearBind.uniforms.alphaOp0 = 2u;
+			clearBind.uniforms.alphaArg10 = 0u;
+			clearBind.uniforms.colorOp1 = 1u;   // D3DTOP_DISABLE
+			clearBind.uniforms.alphaOp1 = 1u;
+
+			std::array<RHI::GfxCanonicalVertex, 4> quad = {};
+			static constexpr float kCoords[4][2] = {
+				{ -1.0f, -1.0f }, { -1.0f, 1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }
+			};
+			for (size_t v = 0u; v < 4u; ++v)
+			{
+				quad[v].position[0] = kCoords[v][0];
+				quad[v].position[1] = kCoords[v][1];
+				quad[v].position[2] = clear.depth;
+				quad[v].position[3] = 1.0f;
+				std::memcpy(quad[v].color, clear.color, sizeof(clear.color));
+				quad[v].fog = 1.0f;
+			}
+
+			D3D11_VIEWPORT fullVp = { 0.0f, 0.0f, static_cast<FLOAT>(rtW), static_cast<FLOAT>(rtH), 0.0f, 1.0f };
+			m_impl->context->RSSetViewports(1u, &fullVp);
+			m_impl->hasActiveViewport = false;
+			const bool savedGamma = m_impl->gammaEnable;
+			m_impl->gammaEnable = false;
+			const bool clearStateOk = m_impl->bindCommonState(false, clearPipe, nullptr, clearBind, nullptr);
+			m_impl->gammaEnable = savedGamma;
+			if (clearStateOk)
+			{
+				m_impl->context->RSSetState(m_impl->scissorClearRS);
+				m_impl->boundRasterizerKey = UINT64_MAX;
+				uint32_t vbOffset = 0u;
+				if (m_impl->appendDynamicData(
+						m_impl->canonicalVB,
+						m_impl->canonicalVBCapacity,
+						m_impl->canonicalVBOffset,
+						D3D11_BIND_VERTEX_BUFFER,
+						quad.data(),
+						static_cast<uint32_t>(sizeof(quad)),
+						16u,
+						vbOffset))
+				{
+					const UINT stride = sizeof(RHI::GfxCanonicalVertex);
+					const UINT offset = vbOffset;
+					m_impl->context->IASetVertexBuffers(0u, 1u, &m_impl->canonicalVB, &stride, &offset);
+					for (UINT i = 0u; i < rectNum; ++i)
+					{
+						m_impl->context->RSSetScissorRects(1u, &scissorRects[i]);
+						m_impl->context->Draw(4u, 0u);
+					}
+					if (target.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive && (clear.flags & RHI::GfxClear_Color) != 0u)
+					{
+						m_impl->msaaNeedsResolve = true;
+					}
+				}
+			}
+		}
 	}
 
 	m_impl->renderPassActive = true;
@@ -2141,6 +3279,11 @@ bool D3D11Backend::drawVertices(
 	{
 		m_impl->context->Draw(vertexCount, 0u);
 	}
+
+	if (m_impl->activeTarget.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
+	{
+		m_impl->msaaNeedsResolve = true;
+	}
 	return true;
 }
 
@@ -2169,9 +3312,24 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		ib = ibIt->second.buffer;
 	}
 
-	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, &draw.vertexUniforms))
+	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, &draw.vertexUniforms, draw.vertexShader))
 	{
 		return false;
+	}
+	if (draw.vertexShader != RHI::kInvalidVertexShader && m_impl->vsCustomConstCB)
+	{
+		D3D11VsCustomConstantsBlock vsBlock;
+		if (draw.vertexShaderConstants)
+		{
+			std::memcpy(vsBlock.constants, draw.vertexShaderConstants->data(), sizeof(vsBlock.constants));
+		}
+		std::memcpy(vsBlock.viewport, draw.vertexUniforms.viewport, sizeof(vsBlock.viewport));
+		vsBlock.flags[0] = draw.vertexUniforms.fogEnable;
+		if (!m_impl->uploadConstantBuffer(m_impl->vsCustomConstCB, vsBlock))
+		{
+			return false;
+		}
+		m_impl->context->VSSetConstantBuffers(2u, 1u, &m_impl->vsCustomConstCB);
 	}
 
 	ID3D11Buffer *vbs[2] = { vbIt->second.buffer, m_impl->dummyAttrVB };
@@ -2191,23 +3349,57 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		m_impl->context->Draw(draw.vertexCount, 0u);
 	}
+
+	if (m_impl->activeTarget.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
+	{
+		m_impl->msaaNeedsResolve = true;
+	}
 	return true;
 }
 
 bool D3D11Backend::present()
 {
-	if (!m_impl->deviceReady || !m_impl->swapChain)
+	if (!m_impl->deviceReady || !m_impl->swapChain || m_impl->deviceLost)
 	{
 		return false;
 	}
 
 	endPass();
-	const HRESULT hr = m_impl->swapChain->Present(0u, 0u);
-	if (FAILED(hr))
+	m_impl->resolveMsaaBackbufferIfNeeded();
+
+	const UINT syncInterval = (m_impl->swapchainDesc.presentInterval > 0u)
+		? (std::min)(m_impl->swapchainDesc.presentInterval, 4u)
+		: 0u;
+	const UINT presentFlags = (syncInterval == 0u && m_impl->flipModelActive && m_impl->allowTearingSupported)
+		? DXGI_PRESENT_ALLOW_TEARING
+		: 0u;
+
+	const HRESULT hr = m_impl->swapChain->Present(syncInterval, presentFlags);
+	if (hr == DXGI_STATUS_OCCLUDED)
 	{
-		m_impl->lastError = "IDXGISwapChain::Present failed";
+		m_impl->swapOccluded = true;
+		return true;
+	}
+	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+	{
+		const HRESULT reason = m_impl->device ? m_impl->device->GetDeviceRemovedReason() : hr;
+		char errBuf[128] = "";
+		std::snprintf(errBuf, sizeof(errBuf), "D3D11 device lost in Present (hr=0x%08lx reason=0x%08lx)",
+			static_cast<unsigned long>(hr), static_cast<unsigned long>(reason));
+		m_impl->setError(errBuf);
+		fprintf(stderr, "[GXGFX] %s\n", errBuf);
+		fflush(stderr);
+		m_impl->deviceLost = true;
 		return false;
 	}
+	if (FAILED(hr))
+	{
+		char errBuf[128] = "";
+		std::snprintf(errBuf, sizeof(errBuf), "IDXGISwapChain::Present failed (hr=0x%08lx)", static_cast<unsigned long>(hr));
+		m_impl->setError(errBuf);
+		return false;
+	}
+	m_impl->swapOccluded = false;
 	return true;
 }
 

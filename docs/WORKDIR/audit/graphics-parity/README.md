@@ -123,6 +123,9 @@ A full scan of `WW3D2` and `W3DDevice` reveals every shader file, inline shader 
 
 ## 5. Shared Layer Audit (`D3D8Frontend`, `D3D8ShaderIR`, `D3D8FormatUtils`, `IGfxBackend`)
 
+> [!NOTE]
+> **Shared Upgrade Status (Wave 1 + D3D11 Full 1:1 Applied)**: `IGfxBackend.h`, `D3D8Frontend.cpp`, `D3D8FormatUtils.{h,cpp}`, and `D3D8ShaderIR.cpp` now implement the shared `ps_1_0`–`ps_1_4` custom pixel shader path, GPU `vs_1_0`–`vs_1_1` vertex shader hooks, zero-copy dynamic `mapBuffer()`/`unmapBuffer()`, `copyTexture`/`readbackTexture`, `setGammaRamp`, scissor-clipped partial `Clear(pRects)`, `BUMPENVMAP` / `D3DFMT_V8U8`, `BGRA8` zero-swizzle + per-mip dirty tracking + DXT block-aligned `LockRect`/`CopyRects`, `DXT2`/`DXT4` un-premultiply, real `StateBlock`s, `TestCooperativeLevel` + bytecode PS/VS recovery on device loss, `CheckDeviceFormat` RT/format coverage, `GetDisplayMode` refresh rate, `D3DCAPS8` extensions, `(u, v, 1, 0)` UV padding, `TCI_NORMAL`/`REFLECTIONVECTOR`, `D3DTTFF_PROJECTED`, `COLORARG0`/`ALPHAARG0`, `ZBIAS`/`FILLMODE`/`BLENDOP`/`CLIPPLANE`, CPU FFP lighting without normals, and `D3D8ShaderIR` full VS opcodes + `oFog == 0.0f` preservation + `oD0` clamping. `D3D11` consumes all shared hooks; `Vulkan`, `OpenGL`, `Metal`, and `WebGPU` remain on the roadmap below for per-backend wiring.
+
 ### 5.1 Critical Bugs in `Core/Drivers/Graphics/Common/Source/`
 
 1. **`D3D8ShaderIR::parsePixelShader()` (`D3D8ShaderIR.cpp:155-299`) & `SetPixelShaderConstant` (`D3D8Frontend.cpp:477`)**:

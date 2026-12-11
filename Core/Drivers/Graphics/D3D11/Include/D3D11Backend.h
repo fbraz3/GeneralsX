@@ -44,7 +44,7 @@ bool probeD3D11Support(char *reasonBuffer, size_t reasonSize);
 class D3D11Backend final : public RHI::IGfxBackend
 {
 public:
-	D3D11Backend();
+	explicit D3D11Backend(std::string *externalErrorSink = nullptr);
 	~D3D11Backend() override;
 
 	bool initializeAdapter() override;
@@ -53,6 +53,16 @@ public:
 	bool createDevice(const RHI::GfxSwapchainDesc &desc) override;
 	void destroyDevice() override;
 	bool resetDevice(const RHI::GfxSwapchainDesc &desc) override;
+	bool canSubmitFrame() const override;
+	bool isDeviceLost() const override;
+
+	bool supportsCustomPixelShaders() const override { return true; }
+	RHI::PixelShaderHandle createPixelShader(const uint32_t *bytecode, uint32_t dwordCount) override;
+	void destroyPixelShader(RHI::PixelShaderHandle handle) override;
+
+	bool supportsCustomVertexShaders() const override { return true; }
+	RHI::VertexShaderHandle createVertexShader(const uint32_t *decl, uint32_t declDwords, const uint32_t *func, uint32_t funcDwords) override;
+	void destroyVertexShader(RHI::VertexShaderHandle handle) override;
 
 	RHI::TextureHandle createTexture(const RHI::GfxTextureDesc &desc) override;
 	void destroyTexture(RHI::TextureHandle handle) override;
@@ -64,6 +74,23 @@ public:
 		const uint8_t *data,
 		uint32_t rowPitch,
 		uint32_t rowCount) override;
+	bool copyTexture(
+		RHI::TextureHandle src,
+		uint32_t srcMip,
+		const RHI::GfxRect *srcRect,
+		RHI::TextureHandle dst,
+		uint32_t dstMip,
+		uint32_t dstX,
+		uint32_t dstY) override;
+	bool readbackTexture(
+		RHI::TextureHandle src,
+		uint32_t srcMip,
+		const RHI::GfxRect *srcRect,
+		uint8_t *outBuffer,
+		uint32_t outRowPitch) override;
+	void setGammaRamp(const uint16_t red[256], const uint16_t green[256], const uint16_t blue[256]) override;
+
+	static bool canSubmitFrameActive();
 
 	bool beginPass(
 		const RHI::GfxRenderTargetBinding &target,
@@ -88,6 +115,12 @@ public:
 		const void *data,
 		uint32_t sizeBytes,
 		RHI::GfxBufferUpdateMode mode) override;
+	void *mapBuffer(
+		RHI::BufferHandle handle,
+		uint32_t offsetBytes,
+		uint32_t sizeBytes,
+		RHI::GfxBufferUpdateMode mode) override;
+	void unmapBuffer(RHI::BufferHandle handle) override;
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
 
 	bool present() override;

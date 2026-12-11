@@ -91,14 +91,20 @@ uint32_t formatRowPitch(D3DFORMAT format, uint32_t width)
 			return (std::max)(1U, (width + 3U) / 4U) * 16U;
 		case D3DFMT_A8R8G8B8:
 		case D3DFMT_X8R8G8B8:
-		case D3DFMT_R8G8B8:
+		case D3DFMT_D24S8:
+		case D3DFMT_D24X8:
+		case D3DFMT_D32:
 			return width * 4U;
+		case D3DFMT_R8G8B8:
+			return width * 3U;
 		case D3DFMT_R5G6B5:
 		case D3DFMT_A4R4G4B4:
 		case D3DFMT_X4R4G4B4:
 		case D3DFMT_A1R5G5B5:
 		case D3DFMT_X1R5G5B5:
 		case D3DFMT_A8L8:
+		case D3DFMT_V8U8:
+		case D3DFMT_D16:
 			return width * 2U;
 		default:
 			return width;
@@ -135,10 +141,11 @@ RHI::GfxPixelFormat toCompressedGfxFormat(D3DFORMAT format)
 	switch (format)
 	{
 		case D3DFMT_DXT1: return RHI::GfxPixelFormat::BC1RGBAUnorm;
-		case D3DFMT_DXT2:
 		case D3DFMT_DXT3: return RHI::GfxPixelFormat::BC2RGBAUnorm;
-		case D3DFMT_DXT4:
 		case D3DFMT_DXT5: return RHI::GfxPixelFormat::BC3RGBAUnorm;
+		// DXT2/DXT4 store premultiplied RGB; decode in software so RGB can be un-premultiplied.
+		case D3DFMT_DXT2:
+		case D3DFMT_DXT4:
 		default: return RHI::GfxPixelFormat::Unknown;
 	}
 }
@@ -226,6 +233,14 @@ void decodeDXT(const uint8_t *source, uint32_t width, uint32_t height, D3DFORMAT
 					uint8_t decoded[4];
 					std::memcpy(decoded, colors[(colorIndices >> (pixel * 2)) & 3], 4);
 					decoded[3] = static_cast<uint8_t>((static_cast<uint32_t>(decoded[3]) * alpha[pixel]) / 255U);
+					if ((format == D3DFMT_DXT2 || format == D3DFMT_DXT4) && decoded[3] > 0U && decoded[3] < 255U)
+					{
+						for (int c = 0; c < 3; ++c)
+						{
+							const uint32_t unpremul = (static_cast<uint32_t>(decoded[c]) * 255U + decoded[3] / 2U) / decoded[3];
+							decoded[c] = static_cast<uint8_t>((std::min)(unpremul, 255U));
+						}
+					}
 					storeBlockPixel(rgba, width, height, blockX * 4 + x, blockY * 4 + y, decoded);
 				}
 			}
@@ -264,6 +279,15 @@ void convertToRGBA8(const uint8_t *source, uint32_t width, uint32_t height, D3DF
 					out[3] = format == D3DFMT_A8R8G8B8 ? in[3] : 255;
 					break;
 				}
+				case D3DFMT_R8G8B8:
+				{
+					const uint8_t *in = source + (static_cast<size_t>(y) * width + x) * 3;
+					out[0] = in[2];
+					out[1] = in[1];
+					out[2] = in[0];
+					out[3] = 255;
+					break;
+				}
 				case D3DFMT_R5G6B5:
 				{
 					const uint16_t value = reinterpret_cast<const uint16_t *>(source)[static_cast<size_t>(y) * width + x];
@@ -297,6 +321,15 @@ void convertToRGBA8(const uint8_t *source, uint32_t width, uint32_t height, D3DF
 					out[3] = in[1];
 					break;
 				}
+				case D3DFMT_V8U8:
+				{
+					const int8_t *in = reinterpret_cast<const int8_t *>(source + (static_cast<size_t>(y) * width + x) * 2);
+					out[0] = static_cast<uint8_t>(static_cast<int>(in[0]) + 128);
+					out[1] = static_cast<uint8_t>(static_cast<int>(in[1]) + 128);
+					out[2] = 255;
+					out[3] = 255;
+					break;
+				}
 				case D3DFMT_A8:
 					out[0] = out[1] = out[2] = 255;
 					out[3] = source[static_cast<size_t>(y) * width + x];
@@ -309,6 +342,88 @@ void convertToRGBA8(const uint8_t *source, uint32_t width, uint32_t height, D3DF
 			}
 		}
 	}
+}
+
+bool convertFromRGBA8(const uint8_t *rgba, uint32_t srcPitch, uint32_t width, uint32_t height, D3DFORMAT dstFormat, uint8_t *dst, uint32_t dstPitch)
+{
+	if (!rgba || !dst || !width || !height)
+	{
+		return false;
+	}
+	for (uint32_t y = 0; y < height; ++y)
+	{
+		const uint8_t *srcRow = rgba + static_cast<size_t>(y) * srcPitch;
+		uint8_t *dstRow = dst + static_cast<size_t>(y) * dstPitch;
+		switch (dstFormat)
+		{
+			case D3DFMT_A8R8G8B8:
+			case D3DFMT_X8R8G8B8:
+				for (uint32_t x = 0; x < width; ++x)
+				{
+					const uint8_t *s = srcRow + x * 4u;
+					uint8_t *d = dstRow + x * 4u;
+					d[0] = s[2];
+					d[1] = s[1];
+					d[2] = s[0];
+					d[3] = dstFormat == D3DFMT_A8R8G8B8 ? s[3] : 255u;
+				}
+				break;
+			case D3DFMT_R8G8B8:
+				for (uint32_t x = 0; x < width; ++x)
+				{
+					const uint8_t *s = srcRow + x * 4u;
+					uint8_t *d = dstRow + x * 3u;
+					d[0] = s[2];
+					d[1] = s[1];
+					d[2] = s[0];
+				}
+				break;
+			case D3DFMT_R5G6B5:
+				for (uint32_t x = 0; x < width; ++x)
+				{
+					const uint8_t *s = srcRow + x * 4u;
+					const uint16_t val = static_cast<uint16_t>(((s[0] >> 3) << 11) | ((s[1] >> 2) << 5) | (s[2] >> 3));
+					std::memcpy(dstRow + x * 2u, &val, 2u);
+				}
+				break;
+			case D3DFMT_A4R4G4B4:
+			case D3DFMT_X4R4G4B4:
+				for (uint32_t x = 0; x < width; ++x)
+				{
+					const uint8_t *s = srcRow + x * 4u;
+					const uint16_t a = dstFormat == D3DFMT_A4R4G4B4 ? (s[3] >> 4) : 15u;
+					const uint16_t val = static_cast<uint16_t>((a << 12) | ((s[0] >> 4) << 8) | ((s[1] >> 4) << 4) | (s[2] >> 4));
+					std::memcpy(dstRow + x * 2u, &val, 2u);
+				}
+				break;
+			case D3DFMT_A1R5G5B5:
+			case D3DFMT_X1R5G5B5:
+				for (uint32_t x = 0; x < width; ++x)
+				{
+					const uint8_t *s = srcRow + x * 4u;
+					const uint16_t a = (dstFormat == D3DFMT_A1R5G5B5 && s[3] < 128u) ? 0u : 1u;
+					const uint16_t val = static_cast<uint16_t>((a << 15) | ((s[0] >> 3) << 10) | ((s[1] >> 3) << 5) | (s[2] >> 3));
+					std::memcpy(dstRow + x * 2u, &val, 2u);
+				}
+				break;
+			case D3DFMT_L8:
+				for (uint32_t x = 0; x < width; ++x)
+				{
+					const uint8_t *s = srcRow + x * 4u;
+					dstRow[x] = static_cast<uint8_t>((77u * s[0] + 150u * s[1] + 29u * s[2]) >> 8);
+				}
+				break;
+			case D3DFMT_A8:
+				for (uint32_t x = 0; x < width; ++x)
+				{
+					dstRow[x] = srcRow[x * 4u + 3u];
+				}
+				break;
+			default:
+				return false;
+		}
+	}
+	return true;
 }
 
 } // namespace Common

@@ -114,7 +114,20 @@ While WebGPU (`priority = 100`) works cleanly on modern Chrome/Edge desktops, We
 
 ---
 
-## PART C: Prioritized Roadmap (WebGPU + WebGL2)
+## PART C: Shared Infrastructure Ready & Cross-Backend Lessons Learned
+
+> [!NOTE]
+> **Shared Layer Already Complete**: `IGfxBackend.h`, `D3D8Frontend.cpp`, `D3D8FormatUtils.{h,cpp}`, and `D3D8ShaderIR.cpp` now supply `PixelShaderHandle` (`ps_1_0`–`ps_1_4`), `VertexShaderHandle` (`vs_1_0`–`vs_1_1`), zero-copy dynamic `mapBuffer()`/`unmapBuffer()` (note WebGPU keeps `nullptr` fallback due to staging ring model; native Metal/Vulkan/OpenGL can implement `mapBuffer` directly on persistently mapped/shared buffers), `supportsBgraTextures`, `supportsBumpEnvMap`, `GfxClearParams::rects`, `presentInterval`, `blendOp` / `fillMode` / `zBias` / `clipPlaneMask`, `mipLodBias` / `borderColor` / `Border`, `localViewer` / `clipPlanes` / `version`, `colorArg0` / `alphaArg0` / `texTransformFlags` / `bumpEnvMat` / `bumpEnvLum`, `isDeviceLost()`, `copyTexture()`, `readbackTexture()`, `setGammaRamp()`, `D3DCAPS8` updates, `DXT2`/`DXT4` un-premultiply, `V8U8`, granular dirty mips, and `StateBlock`s.
+
+Key lessons learned from the D3D11 1:1 implementation to apply to `WebGPU` and `WebGL2`:
+1. **Strict `*_COLOR` alpha blend prohibition**: WebGPU (just like D3D11) forbids `src-color` / `dst-color` in `blend.alpha` (`WebGPUBackend.cpp` must map `*_COLOR` alpha factors to `src-alpha` / `dst-alpha` variants for Fog-of-War multiplicative passes).
+2. **FVF `Tex*Is2D` expansion & custom `vs_1_x` `fogEnable` gate**: When upgrading `WebGPU` to GPU FFP (`supportsGpuFixedFunction = true`) or building `WebGL2`, encode per-stage 2D UV flags from `GfxVertexLayout` rather than checking `coords.zw == (0, 1)`, and gate custom `vs_1_x` `oFog` output on `D3DRS_FOGENABLE`.
+3. **Partial `Clear(pRects)`, `BGRA8` vs `RGBA8`, & MSAA copies**: WebGPU/WebGL2 clears affect the full attachment unless scissor-clipped via fullscreen quad passes (looping per `GfxRect` and bypassing gamma LUT). Never `copyTextureToTexture` / `glBlitFramebuffer` across mismatched formats (`BGRA8` vs `RGBA8`) or 1x vs 4x MSAA sample counts (`WebGPUBackend` should resolve or read from 1x `backbuffer`/resolved textures cleanly).
+4. **Zero-length `normalize()` NaN guards & `BUMPENVMAP`**: WebGPU WGSL / WebGL2 GLSL ES 3.00 `normalize(vec3(0.0))` yields NaNs — guard vector lengths before dividing in specular/reflection calculations, and verify `createShaderModule` / `glCompileShader` across `ps_1_x`/`vs_1_x` variants in automated tests.
+
+---
+
+## PART D: Prioritized Roadmap (WebGPU + WebGL2)
 
 ### P0 — Fix Active WebGPU Spec Violations & Regressions (`WebGPUBackend.cpp`, `WebGPUContext.cpp`)
 - [ ] Block-align BC1–BC3 `writeTexture` extents (`(w+3)&~3`) and remove redundant 256-byte row-padding heap allocs (`WebGPUBackend.cpp:858-878`).

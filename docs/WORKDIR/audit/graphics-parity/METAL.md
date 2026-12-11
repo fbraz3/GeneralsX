@@ -96,7 +96,21 @@
 
 ---
 
-## 6. Prioritized Remediation Checklist (`Metal`)
+## 6. Shared Infrastructure Ready & Lessons Learned (from D3D11 1:1 Pass)
+
+> [!NOTE]
+> **Shared Layer Now Ready**: `IGfxBackend.h`, `D3D8Frontend.cpp`, `D3D8FormatUtils.{h,cpp}`, and `D3D8ShaderIR.cpp` already implement `PixelShaderHandle` / `createPixelShader()`, `VertexShaderHandle` / `createVertexShader()`, zero-copy dynamic `mapBuffer()`/`unmapBuffer()`, `supportsBgraTextures`, `supportsBumpEnvMap`, `GfxClearParams::rects`, `presentInterval`, `blendOp` / `fillMode` / `zBias` / `clipPlaneMask`, `mipLodBias` / `borderColor` / `GfxAddressMode::Border`, `localViewer` / `clipPlanes` / `version`, `colorArg0` / `alphaArg0` / `texTransformFlags` / `bumpEnvMat` / `bumpEnvLum`, `isDeviceLost()`, `copyTexture()`, `readbackTexture()`, `setGammaRamp()`, `D3DCAPS8` fixes, `DXT2`/`DXT4` un-premultiply, `V8U8`, granular dirty mips, and `StateBlock`s. Metal only needs `.mm` backend & MSL shader consumption.
+
+Apply these concrete lessons learned when upgrading `Core/Drivers/Graphics/Metal/`:
+1. **FVF-driven 2D UV expansion & custom `vs_1_x` `oFog` gate**: Pass `Tex0Is2D`..`Tex3Is2D` bits in `MetalVertexUniformBlock` instead of checking `coords.zw`, and pass `fogEnable` to translated `vs_1_x` MSL shaders so `oFog` becomes `1.0` when `D3DRS_FOGENABLE == FALSE`.
+2. **Multiplicative alpha blend factors & `BGRA8` format safety**: Map `*_COLOR` alpha blend factors to `MTLBlendFactorSourceAlpha` / `OneMinusSourceAlpha` / `DestinationAlpha` / `OneMinusDestinationAlpha` (`MTLBlendFactorSourceColor` is invalid for alpha channels, matching D3D11). If enabling `supportsBgraTextures = true` (`MTLPixelFormatBGRA8Unorm` natively matches macOS `CAMetalLayer`), keep RT/copy-target textures consistent with `copyTexture()` (`MTLBlitCommandEncoder` requires matching pixel formats & sample counts!).
+3. **Partial `Clear(pRects)` via scissor + render quad**: Metal `MTLLoadActionClear` always clears the full attachment — implement `clear.rectCount > 0` using an in-pass scissor-clipped (`setScissorRect:`) canonical quad with gamma LUT bypassed (and loop per rect).
+4. **Zero-length `normalize()` NaN guards & live MSL compilation checks**: Guard `normalize()` / `length()` in `MetalShaders.cpp` for zero-norm or zero-pos vertices (`Apple Silicon` Metal fast-math turns `normalize(0)` into `NaN`), and compile all generated MSL (canonical/FFP/combiner + translated `ps_1_x`/`vs_1_x`) at runtime in `MetalDriverTest`.
+5. **Versioned uniform skip (`vertexUniforms.version`)**: Use `GfxVertexUniforms::version` to avoid redundant ring slices when consecutive draws share unchanged transforms and lighting.
+
+---
+
+## 7. Prioritized Remediation Checklist (`Metal`)
 
 ### P0 — Safety, Crashes & Rendering Corruption
 - [ ] Fix CPU UAF in `MetalGraphicsDriver.cpp:72-80` and 16-byte stack over-read in `MetalBackend.mm:1276-1283`.

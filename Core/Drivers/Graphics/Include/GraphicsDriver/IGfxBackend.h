@@ -152,8 +152,39 @@ enum class GfxAddressMode : uint32_t
 {
 	Wrap   = 1,
 	Mirror = 2,
-	Clamp  = 3
+	Clamp  = 3,
+	Border = 4
 };
+
+enum class GfxFillMode : uint32_t
+{
+	Solid     = 0,
+	Wireframe = 1,
+	Point     = 2
+};
+
+enum class GfxBlendOp : uint32_t
+{
+	Add         = 0,
+	Subtract    = 1,
+	RevSubtract = 2,
+	Min         = 3,
+	Max         = 4
+};
+
+struct GfxRect
+{
+	uint32_t left   = 0u;
+	uint32_t top    = 0u;
+	uint32_t right  = 0u;
+	uint32_t bottom = 0u;
+};
+
+using PixelShaderHandle = uint32_t;
+constexpr PixelShaderHandle kInvalidPixelShader = 0u;
+
+using VertexShaderHandle = uint32_t;
+constexpr VertexShaderHandle kInvalidVertexShader = 0u;
 
 enum class GfxFilterMode : uint32_t
 {
@@ -234,11 +265,15 @@ struct GfxPipelineState
 	bool alphaBlendEnable         = false;
 	GfxBlendFactor srcBlend       = GfxBlendFactor::One;
 	GfxBlendFactor dstBlend       = GfxBlendFactor::Zero;
+	GfxBlendOp blendOp            = GfxBlendOp::Add;
 	uint32_t colorWriteMask       = GfxColorWrite_All;
 	bool depthTestEnable          = true;
 	bool depthWriteEnable         = true;
 	GfxCompareFunc depthFunc      = GfxCompareFunc::LessEqual;
 	GfxCullMode cullMode          = GfxCullMode::Back;
+	GfxFillMode fillMode          = GfxFillMode::Solid;
+	int32_t zBias                 = 0;
+	uint32_t clipPlaneMask        = 0u;
 	bool stencilEnable            = false;
 	GfxCompareFunc stencilFunc    = GfxCompareFunc::Always;
 	GfxStencilOp stencilFail      = GfxStencilOp::Keep;
@@ -260,6 +295,8 @@ struct GfxSamplerState
 	bool anisotropic          = false;
 	uint32_t maxMipLevel      = 0u;
 	uint32_t maxAnisotropy    = 1u;
+	float mipLodBias          = 0.0f;
+	uint32_t borderColor      = 0u;
 };
 
 struct GfxViewport
@@ -301,17 +338,26 @@ struct GfxAdapterInfo
 	bool supportsBCCompression     = false;
 	bool supportsMSAA4x            = true;
 	bool supportsGpuFixedFunction  = false;
+	bool supportsZBias             = false;
+	bool supportsBlendOp           = false;
+	bool supportsBorderAddress     = false;
+	bool supportsGammaRamp         = false;
+	bool supportsDot3              = false;
+	bool supportsSpecular          = false;
+	bool supportsBgraTextures      = false;
+	bool supportsBumpEnvMap        = false;
 	std::vector<GfxDisplayMode> displayModes;
 	GfxDisplayMode defaultDisplayMode;
 };
 
 struct GfxSwapchainDesc
 {
-	void *nativeWindow   = nullptr;
-	uint32_t width       = 1024u;
-	uint32_t height      = 768u;
-	uint32_t sampleCount = 1u;
-	bool windowed        = true;
+	void *nativeWindow       = nullptr;
+	uint32_t width           = 1024u;
+	uint32_t height          = 768u;
+	uint32_t sampleCount     = 1u;
+	bool windowed            = true;
+	uint32_t presentInterval = 0u;
 };
 
 struct GfxDrawBindings
@@ -319,6 +365,13 @@ struct GfxDrawBindings
 	std::array<TextureHandle, 4> textures = { kInvalidTexture, kInvalidTexture, kInvalidTexture, kInvalidTexture };
 	std::array<GfxSamplerState, 4> samplers = {};
 	GfxCombinerUniforms uniforms = {};
+	PixelShaderHandle pixelShader = kInvalidPixelShader;
+	std::array<std::array<float, 4>, 8> pixelShaderConstants = {};
+	std::array<uint32_t, 4> colorArg0 = { 1u, 1u, 1u, 1u };
+	std::array<uint32_t, 4> alphaArg0 = { 1u, 1u, 1u, 1u };
+	std::array<uint32_t, 4> texTransformFlags = {};
+	std::array<std::array<float, 4>, 4> bumpEnvMat = {};
+	std::array<std::array<float, 2>, 4> bumpEnvLum = {};
 };
 
 struct GfxRenderTargetBinding
@@ -336,6 +389,8 @@ struct GfxClearParams
 	float color[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 	float depth    = 1.0f;
 	uint32_t stencil = 0u;
+	uint32_t rectCount = 0u;
+	std::array<GfxRect, 8> rects = {};
 };
 
 enum class GfxVertexAttrSemantic : uint32_t
@@ -423,6 +478,10 @@ struct GfxVertexUniforms
 	float fogStart               = 0.0f;
 	float fogEnd                 = 1.0f;
 	float fogDensity             = 1.0f;
+	uint32_t localViewer         = 1u;
+	uint32_t clipPlaneMask       = 0u;
+	uint32_t version             = 0u;
+	float clipPlanes[6][4]       = {};
 	std::array<GfxLightData, 8> lights = {};
 };
 
@@ -440,6 +499,8 @@ struct GfxGpuDrawDesc
 	uint32_t indexStart           = 0u;
 	uint32_t indexCount           = 0u;
 	int32_t baseVertex            = 0;
+	VertexShaderHandle vertexShader = kInvalidVertexShader;
+	const std::array<std::array<float, 4>, 96> *vertexShaderConstants = nullptr;
 };
 
 /**
@@ -458,6 +519,15 @@ public:
 	virtual void destroyDevice() = 0;
 	virtual bool resetDevice(const GfxSwapchainDesc &desc) = 0;
 	virtual bool canSubmitFrame() const { return true; }
+	virtual bool isDeviceLost() const { return false; }
+
+	virtual bool supportsCustomPixelShaders() const { return false; }
+	virtual PixelShaderHandle createPixelShader(const uint32_t *, uint32_t) { return kInvalidPixelShader; }
+	virtual void destroyPixelShader(PixelShaderHandle) {}
+
+	virtual bool supportsCustomVertexShaders() const { return false; }
+	virtual VertexShaderHandle createVertexShader(const uint32_t *, uint32_t, const uint32_t *, uint32_t) { return kInvalidVertexShader; }
+	virtual void destroyVertexShader(VertexShaderHandle) {}
 
 	virtual TextureHandle createTexture(const GfxTextureDesc &desc) = 0;
 	virtual void destroyTexture(TextureHandle handle) = 0;
@@ -469,6 +539,21 @@ public:
 		const uint8_t *data,
 		uint32_t rowPitch,
 		uint32_t rowCount) = 0;
+	virtual bool copyTexture(
+		TextureHandle,
+		uint32_t,
+		const GfxRect *,
+		TextureHandle,
+		uint32_t,
+		uint32_t,
+		uint32_t) { return false; }
+	virtual bool readbackTexture(
+		TextureHandle,
+		uint32_t,
+		const GfxRect *,
+		uint8_t *,
+		uint32_t) { return false; }
+	virtual void setGammaRamp(const uint16_t[256], const uint16_t[256], const uint16_t[256]) {}
 
 	virtual bool beginPass(
 		const GfxRenderTargetBinding &target,
@@ -486,9 +571,11 @@ public:
 		uint32_t indexCount) = 0;
 
 	// Optional GPU-resident buffer & fixed-function T&L fast path (enabled when GfxAdapterInfo::supportsGpuFixedFunction is true).
-	virtual BufferHandle createBuffer(const GfxBufferDesc &) { return kInvalidBuffer; }
+	virtual BufferHandle createBuffer(const GfxBufferDesc &desc) { return kInvalidBuffer; }
 	virtual void destroyBuffer(BufferHandle) {}
 	virtual bool updateBuffer(BufferHandle, uint32_t, const void *, uint32_t, GfxBufferUpdateMode) { return false; }
+	virtual void *mapBuffer(BufferHandle, uint32_t, uint32_t, GfxBufferUpdateMode) { return nullptr; }
+	virtual void unmapBuffer(BufferHandle) {}
 	virtual bool drawGpuBuffers(const GfxGpuDrawDesc &) { return false; }
 
 	virtual bool present() = 0;

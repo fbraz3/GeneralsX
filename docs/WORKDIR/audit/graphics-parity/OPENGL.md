@@ -115,7 +115,21 @@
 
 ---
 
-## 7. Prioritized Remediation Checklist (`OpenGL`)
+## 7. Shared Infrastructure Ready & Lessons Learned (from D3D11 1:1 Pass)
+
+> [!NOTE]
+> **Shared Layer Now Ready**: `IGfxBackend.h`, `D3D8Frontend.cpp`, `D3D8FormatUtils.{h,cpp}`, and `D3D8ShaderIR.cpp` already provide `PixelShaderHandle` / `createPixelShader()`, `VertexShaderHandle` / `createVertexShader()`, zero-copy dynamic `mapBuffer()`/`unmapBuffer()`, `supportsBgraTextures`, `supportsBumpEnvMap`, `GfxClearParams::rects`, `presentInterval`, `blendOp` / `fillMode` / `zBias` / `clipPlaneMask`, `mipLodBias` / `borderColor` / `GfxAddressMode::Border`, `localViewer` / `clipPlanes` / `version`, `colorArg0` / `alphaArg0` / `texTransformFlags` / `bumpEnvMat` / `bumpEnvLum`, `isDeviceLost()`, `copyTexture()`, `readbackTexture()`, `setGammaRamp()`, `D3DCAPS8` fixes, `DXT2`/`DXT4` un-premultiply, `V8U8`, granular dirty mips, and `StateBlock`s. OpenGL only needs backend/GLSL consumption.
+
+Apply these concrete lessons learned when upgrading `Core/Drivers/Graphics/OpenGL/`:
+1. **FVF-driven 2D UV expansion (no value heuristic)**: Pass per-stage `Tex*Is2D` bits in `GLVertexUniformBlock` rather than inspecting `coords.zw`, avoiding broken dummy UVs `(0,0,0,0)` and preserving genuine 3D UVs with `z == 0`.
+2. **Gate custom `vs_1_x` `oFog` on `D3DRS_FOGENABLE`**: Custom `Trees.vso`/`wave.vso` shaders translated to GLSL 330 must output `v_fog = 1.0` when `D3DRS_FOGENABLE == FALSE` and keep explicit `oFog == 0.0` when fog is active.
+3. **`clear()` scissor & gamma safety**: Remember OpenGL `glClear()` IS affected by `GL_SCISSOR_TEST` — disable `GL_SCISSOR_TEST` for full clears and enable per-`GfxRect` scissor (flipped `fbHeight - rect.bottom` to bottom-left origin!) for partial `Clear(pRects)`, bypassing gamma LUT during clears.
+4. **Fog of War & `BGRA` uploads**: Check `glBlendFuncSeparate` (`*_COLOR` in alpha factors is valid in desktop GL 3.3, though mapping consistently matches D3D11/WebGPU); OpenGL supports `GL_BGRA` client pixel format natively into `GL_RGBA8` internal format (`glTexSubImage2D(..., GL_BGRA, GL_UNSIGNED_BYTE, ...)`), allowing `supportsBgraTextures = true` safely even with `RGBA8` RTs!
+5. **Zero-length `normalize()` guards & live GLSL compilation tests**: Guard all `normalize()` / `length()` calls in specular and reflection `GLShaders` against zero vectors (`mix/select` fallback) to avoid NaNs on Mesa/Intel drivers, and test-compile `GLShaders` strings cleanly in `OpenGLDriverTest`.
+
+---
+
+## 8. Prioritized Remediation Checklist (`OpenGL`)
 
 ### P0 — Rendering Corruption & Shader Parity
 - [ ] Fix `D3DRS_ZENABLE == FALSE` depth-write corruption (`OpenGLBackend.cpp:1267-1280`: `glDisable(GL_DEPTH_TEST)` or `depthTestEnable && depthWriteEnable`).

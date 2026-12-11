@@ -66,17 +66,19 @@ bool probeImpl(char *reasonBuffer, size_t reasonSize)
 	return probeD3D11Support(reasonBuffer, reasonSize);
 }
 
+bool canSubmitFrameImpl()
+{
+	return D3D11Backend::canSubmitFrameActive();
+}
+
 ::IDirect3D8 *createDirect3D8Impl(uint32_t)
 {
 	s_lastError.clear();
-	auto backend = std::make_unique<D3D11Backend>();
-	D3D11Backend *rawBackend = backend.get();
+	auto backend = std::make_unique<D3D11Backend>(&s_lastError);
 	::IDirect3D8 *iface = Common::createD3D8Frontend(std::move(backend));
-	if (!iface)
+	if (!iface && s_lastError.empty())
 	{
-		s_lastError = !rawBackend->lastError().empty()
-			? rawBackend->lastError()
-			: "Failed to initialize Direct3D 11 graphics backend";
+		s_lastError = "Failed to initialize Direct3D 11 graphics backend";
 	}
 	return iface;
 }
@@ -98,7 +100,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		100,
 		true,
 		{
-			false, // supportsNativeMSAA
+			true,  // supportsNativeMSAA
 			true,  // preferImmediatePresent
 			false, // needsHighPixelDensity
 			true,  // allowsWindowResize
@@ -111,7 +113,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		nullptr,
 		&createDirect3D8Impl,
 		nullptr,
-		nullptr,
+		&canSubmitFrameImpl,
 		&getLastErrorImpl
 	};
 	return kDescriptor;
