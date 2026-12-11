@@ -572,6 +572,21 @@ private:
 	const RHI::GfxVertexUniforms &getVertexUniforms() const;
 	RHI::GfxVertexUniforms buildVertexUniforms() const;
 	bool canUseGpuFixedFunctionDraw(D3DPRIMITIVETYPE type) const;
+	bool ensureDynamicScratchBuffer(RHI::BufferHandle &handle, size_t &capacity, RHI::GfxBufferType type, size_t requiredBytes);
+	RHI::BufferHandle ensureFanIndexBuffer(uint32_t primitiveCount);
+	void releaseInternalGpuBuffers();
+	HRESULT tryDrawGpuBuffers(
+		D3DPRIMITIVETYPE type,
+		UINT stride,
+		RHI::BufferHandle vbHandle,
+		uint32_t vertexOffsetBytes,
+		uint32_t vertexCount,
+		RHI::BufferHandle ibHandle,
+		RHI::GfxIndexFormat indexFormat,
+		uint32_t indexStart,
+		uint32_t indexCount,
+		int32_t baseVertex,
+		bool &outHandled);
 	RHI::GfxSwapchainDesc buildSwapchainDesc(const D3DPRESENT_PARAMETERS &params, HWND window) const;
 	HRESULT ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil, DWORD rectCount = 0, const D3DRECT *rects = nullptr);
 	HRESULT draw(D3DPRIMITIVETYPE type, const void *vertexData, UINT vertexCount, UINT stride, const void *indexData, D3DFORMAT indexFormat, UINT indexCount, UINT baseVertex);
@@ -646,6 +661,12 @@ private:
 	D3D8Surface *m_depthTarget = nullptr;
 	std::vector<RHI::GfxCanonicalVertex> m_scratchVertices;
 	std::vector<uint32_t> m_scratchIndices;
+	RHI::BufferHandle m_upVertexBuffer = RHI::kInvalidBuffer;
+	size_t m_upVertexBufferSize = 0;
+	RHI::BufferHandle m_upIndexBuffer = RHI::kInvalidBuffer;
+	size_t m_upIndexBufferSize = 0;
+	RHI::BufferHandle m_fanIndexBuffer = RHI::kInvalidBuffer;
+	uint32_t m_fanIndexPrimCapacity = 0;
 	mutable RHI::GfxVertexUniforms m_cachedVertexUniforms;
 	mutable bool m_vertexUniformsDirty = true;
 	mutable uint32_t m_vertexUniformVersion = 1u;
@@ -854,6 +875,7 @@ D3D8Device::~D3D8Device()
 		releaseSbTextures(sbEntry.second);
 	}
 	m_stateBlocks.clear();
+	releaseInternalGpuBuffers();
 	m_backend->destroyDevice();
 	m_parent->Release();
 }
@@ -986,6 +1008,7 @@ HRESULT D3D8Device::Reset(D3DPRESENT_PARAMETERS *parameters)
 		m_parameters.BackBufferHeight = info.defaultDisplayMode.height ? info.defaultDisplayMode.height : 768U;
 	}
 	const bool wasDeviceLost = m_backend->isDeviceLost();
+	releaseInternalGpuBuffers();
 	const RHI::GfxSwapchainDesc swapDesc = buildSwapchainDesc(m_parameters, m_creation.hFocusWindow);
 	if (!m_backend->resetDevice(swapDesc))
 	{
@@ -2713,9 +2736,196 @@ RHI::GfxVertexUniforms D3D8Device::buildVertexUniforms() const
 
 bool D3D8Device::canUseGpuFixedFunctionDraw(D3DPRIMITIVETYPE type) const
 {
+	(void)type;
 	return m_parent->adapterInfo().supportsGpuFixedFunction &&
-		!m_vertexShaders.contains(m_vertexShader) &&
-		type != D3DPT_TRIANGLEFAN;
+		!m_vertexShaders.contains(m_vertexShader);
+}
+
+bool D3D8Device::ensureDynamicScratchBuffer(
+	RHI::BufferHandle &handle,
+	size_t &capacity,
+	RHI::GfxBufferType type,
+	size_t requiredBytes)
+{
+	if (requiredBytes == 0u)
+	{
+		return false;
+	}
+	if (handle != RHI::kInvalidBuffer && capacity >= requiredBytes)
+	{
+		return true;
+	}
+	if (handle != RHI::kInvalidBuffer)
+	{
+		m_backend->destroyBuffer(handle);
+		handle = RHI::kInvalidBuffer;
+		capacity = 0u;
+	}
+	size_t newCapacity = (requiredBytes + 4095u) & ~size_t(4095u);
+	if (newCapacity < 4096u)
+	{
+		newCapacity = 4096u;
+	}
+	RHI::GfxBufferDesc desc;
+	desc.type = type;
+	desc.usage = RHI::GfxBufferUsage::Dynamic;
+	desc.sizeBytes = static_cast<uint32_t>(newCapacity);
+	handle = m_backend->createBuffer(desc);
+	if (handle == RHI::kInvalidBuffer)
+	{
+		return false;
+	}
+	capacity = newCapacity;
+	return true;
+}
+
+RHI::BufferHandle D3D8Device::ensureFanIndexBuffer(uint32_t primitiveCount)
+{
+	if (primitiveCount == 0u)
+	{
+		return RHI::kInvalidBuffer;
+	}
+	if (m_fanIndexBuffer != RHI::kInvalidBuffer && m_fanIndexPrimCapacity >= primitiveCount)
+	{
+		return m_fanIndexBuffer;
+	}
+	const uint32_t newPrimCapacity = (std::max)(primitiveCount, m_fanIndexPrimCapacity ? (m_fanIndexPrimCapacity * 2u) : 64u);
+	const size_t requiredBytes = static_cast<size_t>(newPrimCapacity) * 3u * sizeof(uint32_t);
+	if (m_fanIndexBuffer != RHI::kInvalidBuffer)
+	{
+		m_backend->destroyBuffer(m_fanIndexBuffer);
+		m_fanIndexBuffer = RHI::kInvalidBuffer;
+		m_fanIndexPrimCapacity = 0u;
+	}
+	RHI::GfxBufferDesc desc;
+	desc.type = RHI::GfxBufferType::Index;
+	desc.usage = RHI::GfxBufferUsage::Dynamic;
+	desc.sizeBytes = static_cast<uint32_t>(requiredBytes);
+	m_fanIndexBuffer = m_backend->createBuffer(desc);
+	if (m_fanIndexBuffer == RHI::kInvalidBuffer)
+	{
+		return RHI::kInvalidBuffer;
+	}
+	m_scratchIndices.resize(static_cast<size_t>(newPrimCapacity) * 3u);
+	for (uint32_t i = 0u; i < newPrimCapacity; ++i)
+	{
+		m_scratchIndices[static_cast<size_t>(i) * 3u + 0u] = 0u;
+		m_scratchIndices[static_cast<size_t>(i) * 3u + 1u] = i + 1u;
+		m_scratchIndices[static_cast<size_t>(i) * 3u + 2u] = i + 2u;
+	}
+	if (!m_backend->updateBuffer(
+			m_fanIndexBuffer,
+			0u,
+			m_scratchIndices.data(),
+			static_cast<uint32_t>(requiredBytes),
+			RHI::GfxBufferUpdateMode::Discard))
+	{
+		m_backend->destroyBuffer(m_fanIndexBuffer);
+		m_fanIndexBuffer = RHI::kInvalidBuffer;
+		m_fanIndexPrimCapacity = 0u;
+		return RHI::kInvalidBuffer;
+	}
+	m_fanIndexPrimCapacity = newPrimCapacity;
+	return m_fanIndexBuffer;
+}
+
+void D3D8Device::releaseInternalGpuBuffers()
+{
+	if (m_upVertexBuffer != RHI::kInvalidBuffer)
+	{
+		m_backend->destroyBuffer(m_upVertexBuffer);
+		m_upVertexBuffer = RHI::kInvalidBuffer;
+		m_upVertexBufferSize = 0u;
+	}
+	if (m_upIndexBuffer != RHI::kInvalidBuffer)
+	{
+		m_backend->destroyBuffer(m_upIndexBuffer);
+		m_upIndexBuffer = RHI::kInvalidBuffer;
+		m_upIndexBufferSize = 0u;
+	}
+	if (m_fanIndexBuffer != RHI::kInvalidBuffer)
+	{
+		m_backend->destroyBuffer(m_fanIndexBuffer);
+		m_fanIndexBuffer = RHI::kInvalidBuffer;
+		m_fanIndexPrimCapacity = 0u;
+	}
+}
+
+HRESULT D3D8Device::tryDrawGpuBuffers(
+	D3DPRIMITIVETYPE type,
+	UINT stride,
+	RHI::BufferHandle vbHandle,
+	uint32_t vertexOffsetBytes,
+	uint32_t vertexCount,
+	RHI::BufferHandle ibHandle,
+	RHI::GfxIndexFormat indexFormat,
+	uint32_t indexStart,
+	uint32_t indexCount,
+	int32_t baseVertex,
+	bool &outHandled)
+{
+	outHandled = false;
+	if (!m_parent->adapterInfo().supportsGpuFixedFunction || vbHandle == RHI::kInvalidBuffer || stride == 0u)
+	{
+		return D3D_OK;
+	}
+
+	const auto vsIt = m_vertexShaders.find(m_vertexShader);
+	const bool useCustomVs = (vsIt != m_vertexShaders.end()) &&
+		(vsIt->second.backendHandle != RHI::kInvalidVertexShader);
+
+	RHI::GfxVertexLayout layout;
+	if (useCustomVs)
+	{
+		layout.stride = stride;
+	}
+	else if (vsIt == m_vertexShaders.end())
+	{
+		const DWORD fvf = m_vertexShader ? m_vertexShader : (m_vertexBuffer ? m_vertexBuffer->fvf() : D3DFVF_XYZ);
+		if (!buildVertexLayoutFromFVF(fvf, stride, layout))
+		{
+			return D3D_OK;
+		}
+	}
+	else
+	{
+		return D3D_OK;
+	}
+
+	if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+	{
+		outHandled = true;
+		return D3DERR_INVALIDCALL;
+	}
+
+	RHI::GfxGpuDrawDesc drawDesc;
+	drawDesc.pipeline = buildPipelineState(type, true);
+	drawDesc.bindings = buildDrawBindings();
+	drawDesc.vertexLayout = layout;
+	if (useCustomVs)
+	{
+		drawDesc.vertexUniforms.viewport[0] = static_cast<float>(m_viewport.X);
+		drawDesc.vertexUniforms.viewport[1] = static_cast<float>(m_viewport.Y);
+		drawDesc.vertexUniforms.viewport[2] = static_cast<float>(m_viewport.Width);
+		drawDesc.vertexUniforms.viewport[3] = static_cast<float>(m_viewport.Height);
+		drawDesc.vertexUniforms.fogEnable = (m_renderStates[D3DRS_FOGENABLE] != FALSE) ? 1u : 0u;
+		drawDesc.vertexShader = vsIt->second.backendHandle;
+		drawDesc.vertexShaderConstants = &m_vertexShaderConstants;
+	}
+	else
+	{
+		drawDesc.vertexUniforms = getVertexUniforms();
+	}
+	drawDesc.vertexBuffer = vbHandle;
+	drawDesc.vertexOffsetBytes = vertexOffsetBytes;
+	drawDesc.vertexCount = vertexCount;
+	drawDesc.indexBuffer = ibHandle;
+	drawDesc.indexFormat = indexFormat;
+	drawDesc.indexStart = indexStart;
+	drawDesc.indexCount = indexCount;
+	drawDesc.baseVertex = baseVertex;
+	outHandled = true;
+	return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
 }
 
 RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT stride) const
@@ -3227,6 +3437,10 @@ HRESULT D3D8Device::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (primitiveCount == 0)
+	{
+		return D3D_OK;
+	}
 	const UINT count = vertexCountFor(type, primitiveCount);
 	const size_t offset = static_cast<size_t>(startVertex) * m_vertexStride;
 	if (offset + static_cast<size_t>(count) * m_vertexStride > m_vertexBuffer->size())
@@ -3234,59 +3448,41 @@ HRESULT D3D8Device::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 		return D3DERR_INVALIDCALL;
 	}
 
-	if (const auto vsIt = m_vertexShaders.find(m_vertexShader);
-		vsIt != m_vertexShaders.end() &&
-		vsIt->second.backendHandle != RHI::kInvalidVertexShader &&
-		m_parent->adapterInfo().supportsGpuFixedFunction &&
-		type != D3DPT_TRIANGLEFAN)
+	if (m_parent->adapterInfo().supportsGpuFixedFunction)
 	{
 		const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
-		if (vbHandle != RHI::kInvalidBuffer)
+		D3DPRIMITIVETYPE effectiveType = type;
+		RHI::BufferHandle ibHandle = RHI::kInvalidBuffer;
+		RHI::GfxIndexFormat indexFmt = RHI::GfxIndexFormat::UInt16;
+		uint32_t indexCount = 0u;
+		if (type == D3DPT_TRIANGLEFAN)
 		{
-			if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+			ibHandle = ensureFanIndexBuffer(primitiveCount);
+			if (ibHandle != RHI::kInvalidBuffer)
 			{
-				return D3DERR_INVALIDCALL;
+				effectiveType = D3DPT_TRIANGLELIST;
+				indexFmt = RHI::GfxIndexFormat::UInt32;
+				indexCount = primitiveCount * 3u;
 			}
-			RHI::GfxGpuDrawDesc drawDesc;
-			drawDesc.pipeline = buildPipelineState(type, true);
-			drawDesc.bindings = buildDrawBindings();
-			drawDesc.vertexLayout.stride = m_vertexStride;
-			drawDesc.vertexUniforms.viewport[0] = static_cast<float>(m_viewport.X);
-			drawDesc.vertexUniforms.viewport[1] = static_cast<float>(m_viewport.Y);
-			drawDesc.vertexUniforms.viewport[2] = static_cast<float>(m_viewport.Width);
-			drawDesc.vertexUniforms.viewport[3] = static_cast<float>(m_viewport.Height);
-			drawDesc.vertexUniforms.fogEnable = (m_renderStates[D3DRS_FOGENABLE] != FALSE) ? 1u : 0u;
-			drawDesc.vertexShader = vsIt->second.backendHandle;
-			drawDesc.vertexShaderConstants = &m_vertexShaderConstants;
-			drawDesc.vertexBuffer = vbHandle;
-			drawDesc.vertexOffsetBytes = static_cast<uint32_t>(offset);
-			drawDesc.vertexCount = count;
-			return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
 		}
-	}
-
-	if (canUseGpuFixedFunctionDraw(type))
-	{
-		const DWORD fvf = m_vertexShader ? m_vertexShader : (m_vertexBuffer ? m_vertexBuffer->fvf() : D3DFVF_XYZ);
-		RHI::GfxVertexLayout layout;
-		if (buildVertexLayoutFromFVF(fvf, m_vertexStride, layout))
+		if (type != D3DPT_TRIANGLEFAN || ibHandle != RHI::kInvalidBuffer)
 		{
-			const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
-			if (vbHandle != RHI::kInvalidBuffer)
+			bool handled = false;
+			const HRESULT hr = tryDrawGpuBuffers(
+				effectiveType,
+				m_vertexStride,
+				vbHandle,
+				static_cast<uint32_t>(offset),
+				count,
+				ibHandle,
+				indexFmt,
+				0u,
+				indexCount,
+				0,
+				handled);
+			if (handled)
 			{
-				if (FAILED(ensurePass(0, 0, 1.0f, 0)))
-				{
-					return D3DERR_INVALIDCALL;
-				}
-				RHI::GfxGpuDrawDesc drawDesc;
-				drawDesc.pipeline = buildPipelineState(type, true);
-				drawDesc.bindings = buildDrawBindings();
-				drawDesc.vertexLayout = layout;
-				drawDesc.vertexUniforms = getVertexUniforms();
-				drawDesc.vertexBuffer = vbHandle;
-				drawDesc.vertexOffsetBytes = static_cast<uint32_t>(offset);
-				drawDesc.vertexCount = count;
-				return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+				return hr;
 			}
 		}
 	}
@@ -3300,6 +3496,10 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 	{
 		return D3DERR_INVALIDCALL;
 	}
+	if (primitiveCount == 0)
+	{
+		return D3D_OK;
+	}
 	const UINT indexCount = vertexCountFor(type, primitiveCount);
 	const UINT indexSize = m_indexBuffer->format() == D3DFMT_INDEX32 ? 4 : 2;
 	const size_t indexOffset = static_cast<size_t>(startIndex) * indexSize;
@@ -3310,71 +3510,67 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 		return D3DERR_INVALIDCALL;
 	}
 
-	if (const auto vsIt = m_vertexShaders.find(m_vertexShader);
-		vsIt != m_vertexShaders.end() &&
-		vsIt->second.backendHandle != RHI::kInvalidVertexShader &&
-		m_parent->adapterInfo().supportsGpuFixedFunction &&
-		type != D3DPT_TRIANGLEFAN)
+	if (m_parent->adapterInfo().supportsGpuFixedFunction)
 	{
 		const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
-		const RHI::BufferHandle ibHandle = m_indexBuffer->ensureGpuBuffer();
-		if (vbHandle != RHI::kInvalidBuffer && ibHandle != RHI::kInvalidBuffer)
-		{
-			if (FAILED(ensurePass(0, 0, 1.0f, 0)))
-			{
-				return D3DERR_INVALIDCALL;
-			}
-			RHI::GfxGpuDrawDesc drawDesc;
-			drawDesc.pipeline = buildPipelineState(type, true);
-			drawDesc.bindings = buildDrawBindings();
-			drawDesc.vertexLayout.stride = m_vertexStride;
-			drawDesc.vertexUniforms.viewport[0] = static_cast<float>(m_viewport.X);
-			drawDesc.vertexUniforms.viewport[1] = static_cast<float>(m_viewport.Y);
-			drawDesc.vertexUniforms.viewport[2] = static_cast<float>(m_viewport.Width);
-			drawDesc.vertexUniforms.viewport[3] = static_cast<float>(m_viewport.Height);
-			drawDesc.vertexUniforms.fogEnable = (m_renderStates[D3DRS_FOGENABLE] != FALSE) ? 1u : 0u;
-			drawDesc.vertexShader = vsIt->second.backendHandle;
-			drawDesc.vertexShaderConstants = &m_vertexShaderConstants;
-			drawDesc.vertexBuffer = vbHandle;
-			drawDesc.vertexOffsetBytes = 0u;
-			drawDesc.vertexCount = vertexCount;
-			drawDesc.indexBuffer = ibHandle;
-			drawDesc.indexFormat = m_indexBuffer->format() == D3DFMT_INDEX32 ? RHI::GfxIndexFormat::UInt32 : RHI::GfxIndexFormat::UInt16;
-			drawDesc.indexStart = startIndex;
-			drawDesc.indexCount = indexCount;
-			drawDesc.baseVertex = static_cast<int32_t>(m_baseVertex);
-			return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
-		}
-	}
+		D3DPRIMITIVETYPE effectiveType = type;
+		RHI::BufferHandle ibHandle = RHI::kInvalidBuffer;
+		RHI::GfxIndexFormat effectiveIdxFmt = m_indexBuffer->format() == D3DFMT_INDEX32 ? RHI::GfxIndexFormat::UInt32 : RHI::GfxIndexFormat::UInt16;
+		uint32_t effectiveIdxStart = startIndex;
+		uint32_t effectiveIdxCount = indexCount;
 
-	if (canUseGpuFixedFunctionDraw(type))
-	{
-		const DWORD fvf = m_vertexShader ? m_vertexShader : (m_vertexBuffer ? m_vertexBuffer->fvf() : D3DFVF_XYZ);
-		RHI::GfxVertexLayout layout;
-		if (buildVertexLayoutFromFVF(fvf, m_vertexStride, layout))
+		if (type == D3DPT_TRIANGLEFAN)
 		{
-			const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
-			const RHI::BufferHandle ibHandle = m_indexBuffer->ensureGpuBuffer();
-			if (vbHandle != RHI::kInvalidBuffer && ibHandle != RHI::kInvalidBuffer)
-			{
-				if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+			const uint8_t *rawIdxBytes = m_indexBuffer->data() + indexOffset;
+			m_scratchIndices.resize(static_cast<size_t>(primitiveCount) * 3u);
+			auto readIdx = [&](UINT idx) -> uint32_t {
+				if (indexSize == 4u)
 				{
-					return D3DERR_INVALIDCALL;
+					return reinterpret_cast<const uint32_t *>(rawIdxBytes)[idx];
 				}
-				RHI::GfxGpuDrawDesc drawDesc;
-				drawDesc.pipeline = buildPipelineState(type, true);
-				drawDesc.bindings = buildDrawBindings();
-				drawDesc.vertexLayout = layout;
-				drawDesc.vertexUniforms = getVertexUniforms();
-				drawDesc.vertexBuffer = vbHandle;
-				drawDesc.vertexOffsetBytes = 0u;
-				drawDesc.vertexCount = vertexCount;
-				drawDesc.indexBuffer = ibHandle;
-				drawDesc.indexFormat = m_indexBuffer->format() == D3DFMT_INDEX32 ? RHI::GfxIndexFormat::UInt32 : RHI::GfxIndexFormat::UInt16;
-				drawDesc.indexStart = startIndex;
-				drawDesc.indexCount = indexCount;
-				drawDesc.baseVertex = static_cast<int32_t>(m_baseVertex);
-				return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+				return reinterpret_cast<const uint16_t *>(rawIdxBytes)[idx];
+			};
+			const uint32_t firstIdx = readIdx(0u);
+			for (UINT i = 0u; i < primitiveCount; ++i)
+			{
+				m_scratchIndices[static_cast<size_t>(i) * 3u + 0u] = firstIdx;
+				m_scratchIndices[static_cast<size_t>(i) * 3u + 1u] = readIdx(i + 1u);
+				m_scratchIndices[static_cast<size_t>(i) * 3u + 2u] = readIdx(i + 2u);
+			}
+			const size_t fanIdxBytes = m_scratchIndices.size() * sizeof(uint32_t);
+			if (ensureDynamicScratchBuffer(m_upIndexBuffer, m_upIndexBufferSize, RHI::GfxBufferType::Index, fanIdxBytes) &&
+				m_backend->updateBuffer(m_upIndexBuffer, 0u, m_scratchIndices.data(), static_cast<uint32_t>(fanIdxBytes), RHI::GfxBufferUpdateMode::Discard))
+			{
+				effectiveType = D3DPT_TRIANGLELIST;
+				ibHandle = m_upIndexBuffer;
+				effectiveIdxFmt = RHI::GfxIndexFormat::UInt32;
+				effectiveIdxStart = 0u;
+				effectiveIdxCount = primitiveCount * 3u;
+			}
+		}
+		else
+		{
+			ibHandle = m_indexBuffer->ensureGpuBuffer();
+		}
+
+		if (ibHandle != RHI::kInvalidBuffer)
+		{
+			bool handled = false;
+			const HRESULT hr = tryDrawGpuBuffers(
+				effectiveType,
+				m_vertexStride,
+				vbHandle,
+				0u,
+				vertexCount,
+				ibHandle,
+				effectiveIdxFmt,
+				effectiveIdxStart,
+				effectiveIdxCount,
+				static_cast<int32_t>(m_baseVertex),
+				handled);
+			if (handled)
+			{
+				return hr;
 			}
 		}
 	}
@@ -3384,13 +3580,161 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 
 HRESULT D3D8Device::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT primitiveCount, const void *data, UINT stride)
 {
+	if (primitiveCount == 0)
+	{
+		return D3D_OK;
+	}
 	const UINT count = vertexCountFor(type, primitiveCount);
+	if (m_parent->adapterInfo().supportsGpuFixedFunction && data && stride && count)
+	{
+		const size_t vbBytes = static_cast<size_t>(count) * stride;
+		if (ensureDynamicScratchBuffer(m_upVertexBuffer, m_upVertexBufferSize, RHI::GfxBufferType::Vertex, vbBytes) &&
+			m_backend->updateBuffer(m_upVertexBuffer, 0u, data, static_cast<uint32_t>(vbBytes), RHI::GfxBufferUpdateMode::Discard))
+		{
+			D3DPRIMITIVETYPE effectiveType = type;
+			RHI::BufferHandle ibHandle = RHI::kInvalidBuffer;
+			RHI::GfxIndexFormat indexFmt = RHI::GfxIndexFormat::UInt16;
+			uint32_t indexCount = 0u;
+			if (type == D3DPT_TRIANGLEFAN)
+			{
+				ibHandle = ensureFanIndexBuffer(primitiveCount);
+				if (ibHandle != RHI::kInvalidBuffer)
+				{
+					effectiveType = D3DPT_TRIANGLELIST;
+					indexFmt = RHI::GfxIndexFormat::UInt32;
+					indexCount = primitiveCount * 3u;
+				}
+			}
+			if (type != D3DPT_TRIANGLEFAN || ibHandle != RHI::kInvalidBuffer)
+			{
+				bool handled = false;
+				const HRESULT hr = tryDrawGpuBuffers(
+					effectiveType,
+					stride,
+					m_upVertexBuffer,
+					0u,
+					count,
+					ibHandle,
+					indexFmt,
+					0u,
+					indexCount,
+					0,
+					handled);
+				if (handled)
+				{
+					return hr;
+				}
+			}
+		}
+	}
 	return draw(type, data, count, stride, nullptr, D3DFMT_UNKNOWN, count, 0);
 }
 
 HRESULT D3D8Device::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT minVertexIndex, UINT vertexCount, UINT primitiveCount, const void *indexData, D3DFORMAT indexFormat, const void *data, UINT stride)
 {
-	return draw(type, data, vertexCount, stride, indexData, indexFormat, vertexCountFor(type, primitiveCount), minVertexIndex);
+	if (primitiveCount == 0)
+	{
+		return D3D_OK;
+	}
+	const UINT indexCount = vertexCountFor(type, primitiveCount);
+	if (m_parent->adapterInfo().supportsGpuFixedFunction && data && indexData && stride && vertexCount && indexCount)
+	{
+		const size_t vbBytes = static_cast<size_t>(vertexCount) * stride;
+		const bool isIdx32 = (indexFormat == D3DFMT_INDEX32);
+		const size_t rawIdxSize = isIdx32 ? sizeof(uint32_t) : sizeof(uint16_t);
+		bool ibPrepared = false;
+		D3DPRIMITIVETYPE effectiveType = type;
+		RHI::GfxIndexFormat effectiveIdxFmt = isIdx32 ? RHI::GfxIndexFormat::UInt32 : RHI::GfxIndexFormat::UInt16;
+		uint32_t effectiveIdxCount = indexCount;
+
+		if (minVertexIndex == 0u && type != D3DPT_TRIANGLEFAN)
+		{
+			const size_t ibBytes = static_cast<size_t>(indexCount) * rawIdxSize;
+			ibPrepared = ensureDynamicScratchBuffer(m_upIndexBuffer, m_upIndexBufferSize, RHI::GfxBufferType::Index, ibBytes) &&
+				m_backend->updateBuffer(m_upIndexBuffer, 0u, indexData, static_cast<uint32_t>(ibBytes), RHI::GfxBufferUpdateMode::Discard);
+		}
+		else
+		{
+			auto readAndValidateIdx = [&](UINT idx, uint32_t &outVal) -> bool {
+				const uint32_t rawVal = isIdx32
+					? reinterpret_cast<const uint32_t *>(indexData)[idx]
+					: reinterpret_cast<const uint16_t *>(indexData)[idx];
+				if (rawVal < minVertexIndex || (rawVal - minVertexIndex) >= vertexCount)
+				{
+					return false;
+				}
+				outVal = rawVal - minVertexIndex;
+				return true;
+			};
+
+			bool indicesValid = true;
+			if (type == D3DPT_TRIANGLEFAN)
+			{
+				m_scratchIndices.resize(static_cast<size_t>(primitiveCount) * 3u);
+				uint32_t firstIdx = 0u;
+				indicesValid = readAndValidateIdx(0u, firstIdx);
+				for (UINT i = 0u; indicesValid && i < primitiveCount; ++i)
+				{
+					uint32_t i1 = 0u, i2 = 0u;
+					if (!readAndValidateIdx(i + 1u, i1) || !readAndValidateIdx(i + 2u, i2))
+					{
+						indicesValid = false;
+						break;
+					}
+					m_scratchIndices[static_cast<size_t>(i) * 3u + 0u] = firstIdx;
+					m_scratchIndices[static_cast<size_t>(i) * 3u + 1u] = i1;
+					m_scratchIndices[static_cast<size_t>(i) * 3u + 2u] = i2;
+				}
+				effectiveType = D3DPT_TRIANGLELIST;
+				effectiveIdxCount = primitiveCount * 3u;
+			}
+			else
+			{
+				m_scratchIndices.resize(indexCount);
+				for (UINT i = 0u; i < indexCount; ++i)
+				{
+					if (!readAndValidateIdx(i, m_scratchIndices[i]))
+					{
+						indicesValid = false;
+						break;
+					}
+				}
+			}
+
+			if (!indicesValid)
+			{
+				return D3DERR_INVALIDCALL;
+			}
+			const size_t ibBytes = m_scratchIndices.size() * sizeof(uint32_t);
+			effectiveIdxFmt = RHI::GfxIndexFormat::UInt32;
+			ibPrepared = ensureDynamicScratchBuffer(m_upIndexBuffer, m_upIndexBufferSize, RHI::GfxBufferType::Index, ibBytes) &&
+				m_backend->updateBuffer(m_upIndexBuffer, 0u, m_scratchIndices.data(), static_cast<uint32_t>(ibBytes), RHI::GfxBufferUpdateMode::Discard);
+		}
+
+		if (ibPrepared &&
+			ensureDynamicScratchBuffer(m_upVertexBuffer, m_upVertexBufferSize, RHI::GfxBufferType::Vertex, vbBytes) &&
+			m_backend->updateBuffer(m_upVertexBuffer, 0u, data, static_cast<uint32_t>(vbBytes), RHI::GfxBufferUpdateMode::Discard))
+		{
+			bool handled = false;
+			const HRESULT hr = tryDrawGpuBuffers(
+				effectiveType,
+				stride,
+				m_upVertexBuffer,
+				0u,
+				vertexCount,
+				m_upIndexBuffer,
+				effectiveIdxFmt,
+				0u,
+				effectiveIdxCount,
+				0,
+				handled);
+			if (handled)
+			{
+				return hr;
+			}
+		}
+	}
+	return draw(type, data, vertexCount, stride, indexData, indexFormat, indexCount, minVertexIndex);
 }
 
 // ============================================================================

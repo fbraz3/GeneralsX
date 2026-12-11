@@ -508,10 +508,12 @@ TEST(D3D8FrontendTest, GpuFixedFunctionFastPathBuffersAndUniforms)
 	EXPECT_EQ(gpuDraw.vertexUniforms.lights[0].enabled, 1U);
 	EXPECT_FLOAT_EQ(gpuDraw.vertexUniforms.lights[0].diffuse[0], 0.8f);
 
-	// DrawPrimitiveUP still uses canonical fallback path seamlessly
+	// DrawPrimitiveUP now also uses the GPU fixed-function scratch ring seamlessly
 	const LitVertex upVert = { 1.0f, 2.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0xFFFFFFFFU, 0.5f, 0.5f };
 	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_POINTLIST, 1, &upVert, sizeof(LitVertex)), D3D_OK);
-	EXPECT_EQ(state->drawCalls.size(), 1U);
+	EXPECT_TRUE(state->drawCalls.empty());
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.pipeline.topology, GfxPrimitiveTopology::PointList);
 
 	ASSERT_EQ(device->SetStreamSource(0, nullptr, 0), D3D_OK);
 	ASSERT_EQ(device->SetIndices(nullptr, 0), D3D_OK);
@@ -648,6 +650,119 @@ TEST(D3D8FrontendTest, DynamicBuffersUseZeroCopyDirectMap)
 	}
 	EXPECT_EQ(state->liveBuffers.at(1).data[0], 0x5Au);
 	EXPECT_EQ(state->liveBuffers.at(2).data[2], 0xA5u);
+
+	ib->Release();
+	vb->Release();
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, UserPointerDrawsUseGpuPathWhenSupported)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	struct PosVertex { float x, y, z; };
+	const std::array<PosVertex, 4> verts = {{
+		{ 0.0f, 0.0f, 0.0f },
+		{ 1.0f, 0.0f, 0.0f },
+		{ 1.0f, 1.0f, 0.0f },
+		{ 0.0f, 1.0f, 0.0f },
+	}};
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZ), D3D_OK);
+
+	// 1) DrawPrimitiveUP TriangleStrip
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, verts.data(), sizeof(PosVertex)), D3D_OK);
+	// 2) DrawPrimitiveUP TriangleFan -> TriangleList with 6 generated indices
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, verts.data(), sizeof(PosVertex)), D3D_OK);
+	// 3) DrawIndexedPrimitiveUP with minVertexIndex > 0 and TriangleFan
+	const std::array<uint16_t, 4> fanIndices = { 10, 11, 12, 13 };
+	ASSERT_EQ(device->DrawIndexedPrimitiveUP(
+		D3DPT_TRIANGLEFAN, 10, 4, 2, fanIndices.data(), D3DFMT_INDEX16, verts.data(), sizeof(PosVertex)), D3D_OK);
+
+	EXPECT_TRUE(state->drawCalls.empty());
+	ASSERT_EQ(state->gpuDrawCalls.size(), 3U);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.pipeline.topology, GfxPrimitiveTopology::TriangleStrip);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.vertexCount, 4U);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.indexBuffer, kInvalidBuffer);
+
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.pipeline.topology, GfxPrimitiveTopology::TriangleList);
+	EXPECT_NE(state->gpuDrawCalls[1].desc.indexBuffer, kInvalidBuffer);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.indexFormat, GfxIndexFormat::UInt32);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.indexCount, 6U);
+
+	EXPECT_EQ(state->gpuDrawCalls[2].desc.pipeline.topology, GfxPrimitiveTopology::TriangleList);
+	EXPECT_NE(state->gpuDrawCalls[2].desc.indexBuffer, kInvalidBuffer);
+	EXPECT_EQ(state->gpuDrawCalls[2].desc.indexFormat, GfxIndexFormat::UInt32);
+	EXPECT_EQ(state->gpuDrawCalls[2].desc.indexCount, 6U);
+	// Normalized indices from {10,11,12,13} with minVertexIndex=10 must be {0,1,2, 0,2,3}
+	const auto &ibData = state->liveBuffers.at(state->gpuDrawCalls[2].desc.indexBuffer).data;
+	std::array<uint32_t, 6> unpacked = {};
+	std::memcpy(unpacked.data(), ibData.data(), sizeof(unpacked));
+	EXPECT_EQ(unpacked, (std::array<uint32_t, 6>{ 0u, 1u, 2u, 0u, 2u, 3u }));
+
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, TriangleFanBufferDrawsUseGpuPath)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	struct PosVertex { float x, y, z; };
+	IDirect3DVertexBuffer8 *vb = nullptr;
+	ASSERT_EQ(device->CreateVertexBuffer(sizeof(PosVertex) * 4, 0, D3DFVF_XYZ, D3DPOOL_MANAGED, &vb), D3D_OK);
+	BYTE *vbPtr = nullptr;
+	ASSERT_EQ(vb->Lock(0, 0, &vbPtr, 0), D3D_OK);
+	std::memset(vbPtr, 0, sizeof(PosVertex) * 4);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+
+	IDirect3DIndexBuffer8 *ib = nullptr;
+	ASSERT_EQ(device->CreateIndexBuffer(sizeof(uint16_t) * 4, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib), D3D_OK);
+	BYTE *ibPtr = nullptr;
+	ASSERT_EQ(ib->Lock(0, 0, &ibPtr, 0), D3D_OK);
+	const std::array<uint16_t, 4> fanIdx = { 0, 1, 2, 3 };
+	std::memcpy(ibPtr, fanIdx.data(), sizeof(fanIdx));
+	ASSERT_EQ(ib->Unlock(), D3D_OK);
+
+	ASSERT_EQ(device->SetStreamSource(0, vb, sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(device->SetIndices(ib, 0), D3D_OK);
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZ), D3D_OK);
+
+	ASSERT_EQ(device->DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2), D3D_OK);
+	ASSERT_EQ(device->DrawIndexedPrimitive(D3DPT_TRIANGLEFAN, 0, 4, 0, 2), D3D_OK);
+
+	EXPECT_TRUE(state->drawCalls.empty());
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.pipeline.topology, GfxPrimitiveTopology::TriangleList);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.indexCount, 6U);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.pipeline.topology, GfxPrimitiveTopology::TriangleList);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.indexCount, 6U);
 
 	ib->Release();
 	vb->Release();
