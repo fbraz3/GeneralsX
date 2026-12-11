@@ -125,19 +125,24 @@ Apply these concrete lessons learned when upgrading `Core/Drivers/Graphics/Vulka
 
 ## 7. Prioritized Remediation Checklist (`Vulkan`)
 
+> [!NOTE]
+> **Implementation Status (C++ Backend Hardened, Awaiting Linux Compilation, Runtime Validation & `glslc` SPIR-V Shader Pass)**: All C++ backend P0/P1/P2 upgrades below are staged in `Core/Drivers/Graphics/Vulkan/` (`VulkanGraphicsDriver.cpp`, `VulkanFunctions.{h,cpp}`, `VulkanBackend.{h,cpp}`, commit `f06606f84`). `VulkanShaders.{h,cpp}` and `Shaders/*.{vert,frag}` were intentionally kept untouched on the Windows host (no Vulkan SDK / `glslc` available); `info.supportsSpecular`, `info.supportsGammaRamp`, and `info.supportsBumpEnvMap` remain `false` until the Linux `glslc` SPIR-V pass below completes.
+
 ### P0 — Safety, Deadlocks & Stability
-- [ ] Fix CPU UAF in `VulkanGraphicsDriver.cpp:73-81` (extract error before releasing or pass `std::string* outError`).
-- [ ] Fix GPU buffer UAF (`destroyBuffer` retirement frame index + ring-staged `updateBuffer(Default)`), mid-frame `offscreenDepthImage` retirement (`beginPass`), and `destroyTexture` command-buffer flush + descriptor cache invalidation.
-- [ ] Fix fence deadlocks on `resetDevice()` and failed `vkBeginCommandBuffer`/`vkQueueSubmit`.
-- [ ] Handle minimized `0x0` extents via `canSubmitFrame()` + skip swapchain recreation when extent is `0x0`; fix first-use swapchain barrier (`COLOR_ATTACHMENT_OUTPUT_BIT`) and unrendered onscreen frames.
-- [ ] Integrate **VMA (VulkanMemoryAllocator)** or slab sub-allocator + `DEVICE_LOCAL` static buffers + growable uniform rings + overflow descriptor pools.
-- [ ] Fix `ds.depthTestEnable` (`VulkanBackend.cpp:1370-1374`) to match `key.depthTestEnable` and clear `boundVsUboOffset`/`boundPsUboOffset` per frame.
+- [x] Fix CPU UAF in `VulkanGraphicsDriver.cpp` (`&s_lastError`).
+- [x] Fix GPU resource UAF via deferred frame-serial retirement queues (`retiredBuffers` / `retiredImages` / `retiredFramebuffers`), ring-staged `updateBuffer(Default)`, keyed `offscreenDepthCache`, and descriptor cache invalidation on `destroyTexture()`.
+- [x] Fix fence deadlocks on `resetDevice()`, mid-frame `readbackTexture()` flush (`imageAvailableConsumed`), and failed `vkBeginCommandBuffer`/`vkQueueSubmit`.
+- [x] Handle minimized `0x0` extents via `canSubmitFrame()` + skip swapchain creation when extent is `0x0`; fix first-use swapchain barrier (`COLOR_ATTACHMENT_OUTPUT_BIT`) and unrendered onscreen frames.
+- [x] Add `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` static buffers, dynamic buffer pool cap, growable overflow uniform rings, and overflow descriptor pools. (Full external VMA / slab sub-allocator remains optional for a later Linux perf pass if raw allocation counts trigger driver limits.)
+- [x] Fix `ds.depthTestEnable` / depth write semantics (`key.depthTestEnable && key.depthWriteEnable`) and include `(vsBuffer, psBuffer)` in `DescriptorKey` so overflow uniform rings never bind stale offsets.
 
 ### P1 — Visual, Shader & WSI 1:1 Parity
-- [ ] Fix `(u, v, 1.0, 0.0)` 2D UV padding in `ffp.vert:92`, multi-mip `mipViews[0]` (`levelCount = 1`) + per-mip layouts, `useDefaultDepth` / custom depth matching, and remove unsolicited `onscreenTouchedThisFrame` forced clear.
-- [ ] Add Linux `filterSoftwareVulkanICDs()`, real `probeVulkanSupport()` (`vkEnumerateInstanceVersion >= 1.1` + device check), single `VkInstance` init, `SDL_WINDOW_HIGH_PIXEL_DENSITY` on macOS, VSync mode mapping (`presentInterval`), Wayland resize polling, and `oldSwapchain` chaining.
-- [ ] Add `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` + `vkCmdCopyImageToBuffer`/`BlitImage` for screenshots & smudges, MSAA 4x (`framebufferColorSampleCounts`), and general `ps_1_x` + `W3DPostProcess` shader support.
-- [ ] Implement specular, `TCI_CAMERASPACENORMAL`/`REFLECTIONVECTOR`, `D3DTTFF_PROJECTED`, `ZBIAS` (`VK_DYNAMIC_STATE_DEPTH_BIAS`), `FILLMODE` (`fillModeNonSolid`), `BLENDOP`, `gl_PointSize`, clip planes, `BORDER`/`MipLODBias`, and gamma LUT.
+- [x] Fix multi-mip `mipViews[0]` (`levelCount = 1`) + per-mip `mipLayouts`, offscreen `useDefaultDepth` / custom depth matching, and remove unsolicited `onscreenTouchedThisFrame` forced clear.
+- [x] Add Linux `filterSoftwareVulkanICDs()`, real `probeVulkanSupport()` (`vkEnumerateInstanceVersion >= 1.1` + portability enum + temp `VkInstance` device check), single `VkInstance` lifecycle (`destroyLogicalDeviceOnly()`), `SDL_WINDOW_HIGH_PIXEL_DENSITY` on macOS, VSync `presentInterval` mapping, Wayland resize polling, and `oldSwapchain` chaining.
+- [x] Add `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` + `copyTexture()` + `readbackTexture()` for screenshots & smudges, `vkCmdClearAttachments` partial clear rects, and MSAA 4x + resolve attachments (`framebufferColorSampleCounts`).
+- [x] Implement backend support for `ZBIAS` (`vkCmdSetDepthBias` + `depthBiasClamp`), `FILLMODE` (`fillModeNonSolid`), `BLENDOP` + multiplicative alpha factor mapping, `BORDER` address mode + border color, and `MipLODBias`.
+- [ ] **Linux SPIR-V (`glslc`) Pass**: Update `ffp.vert` + `combiner.frag` and regenerate `VulkanShaders.{h,cpp}` for FVF-driven 2D UV `(u, v, 1.0, 0.0)`, specular lighting, `TCI_CAMERASPACENORMAL`/`REFLECTIONVECTOR`, `D3DTTFF_PROJECTED`, `gl_PointSize`, 6 clip planes, 256x1 gamma LUT, and general `ps_1_0`–`ps_1_4` / `vs_1_0`–`vs_1_1` translation (`W3DPostProcess`, `monochrome.pso`, `W3DWater`, `Trees.vso`).
 
 ### P2/P3 — Performance & Tooling
-- [ ] Add `VkPipelineCache` (in-memory + disk), remove `VkRenderPass` pointer from `PipelineKey`, move stencil masks to dynamic state, batch async texture staging uploads instead of per-mip `uploadFence` waits, skip redundant descriptor binds, and add a CMake `glslc` regeneration check for `VulkanShaders.cpp`.
+- [x] Add `VkPipelineCache`, remove raw `VkRenderPass` pointer from `PipelineKey` (compatibility-keyed), move stencil masks to dynamic state (`vkCmdSetStencilCompareMask`/`WriteMask`), implement `mapBuffer()`/`unmapBuffer()`, and skip redundant `vertexUniforms.version` uniform writes.
+- [ ] Add CMake `glslc` regeneration target + `VulkanDriverTest` (SPIR-V validation across `ffp.vert`, `combiner.frag`, `ps_1_4`, `vs_1_1`) and optional batched async texture staging uploads on Linux.

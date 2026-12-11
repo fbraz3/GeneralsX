@@ -112,19 +112,23 @@ Apply these concrete lessons learned when upgrading `Core/Drivers/Graphics/Metal
 
 ## 7. Prioritized Remediation Checklist (`Metal`)
 
+> [!NOTE]
+> **Implementation Status (`MetalShaders.cpp` MSVC `/W3 /WX` Compile-Verified; `MetalBackend.mm` Awaiting macOS Xcode Build & Runtime Testing)**: All P0, P1, and core P2/P3 parity items below are implemented in `Core/Drivers/Graphics/Metal/` (`MetalShaders.{h,cpp}`, `MetalBackend.{h,mm}`, `MetalGraphicsDriver.cpp`, commit `d164bec7b`). Objective-C++ compilation (`MetalBackend.mm`), Metal GPU execution, ProMotion / Retina validation, and optional `MTLBinaryArchive` PSO persistence await testing on macOS.
+
 ### P0 — Safety, Crashes & Rendering Corruption
-- [ ] Fix CPU UAF in `MetalGraphicsDriver.cpp:72-80` and 16-byte stack over-read in `MetalBackend.mm:1276-1283`.
-- [ ] Use `MTLStorageModePrivate` + `MTLBlitCommandEncoder` staging for textures & static buffers (`MetalBackend.mm:1270, 1466, 1563`), fixing Intel/AMD discrete-GPU Macs and enabling Apple Silicon compression.
-- [ ] Fix CPU-GPU races in `updateBuffer(Default/NoOverwrite)` and `uploadTextureMip()` (stage dynamic uploads via ring/staging buffers + blit encoder).
-- [ ] Fix `depthWriteEnabled = (key.depthTestEnable && key.depthWriteEnable)` (`MetalBackend.mm:640-641`) and fix unreachable dead-code initial onscreen stencil clear (`:1841-1870`).
-- [ ] Make the 6 MB uniform ring dynamically chain/grow cleanly instead of dropping draws or binding stale uniforms (`:845-857, 1031-1038, 2005-2008`).
+- [x] Fix CPU UAF in `MetalGraphicsDriver.cpp` (`&s_lastError`) and 16-byte stack over-read in `MetalBackend.mm` (`defaultAttrs[16]`).
+- [x] Use `MTLStorageModePrivate` + `MTLBlitCommandEncoder` staging (`pauseEncoderForBlitIfNeeded()` + `pendingReopenTarget`) for textures & static buffers, fixing Intel/AMD discrete-GPU Macs and enabling Apple Silicon compression.
+- [x] Fix CPU-GPU races in `updateBuffer(Default/NoOverwrite)` and `uploadTextureMip()` via ring/staging uploads + blit encoder and cap `res.pool` (`kMaxDynamicPoolEntries = 6`).
+- [x] Fix `depthWriteEnabled = (key.depthTestEnable && key.depthWriteEnable)` and fix unreachable dead-code initial onscreen depth/stencil clear (`needInitialDepthClear`).
+- [x] Make uniform rings dynamically overflow/grow cleanly (`overflowUniformRings` / `overflowCanonicalRings`) instead of dropping draws or binding stale uniforms.
 
 ### P1 — Retina, WSI, MSAA, Readback & Full Parity
-- [ ] Align Retina HiDPI: add `SDL_WINDOW_HIGH_PIXEL_DENSITY` to `MetalGraphicsDriver.cpp:58`, sync `metalLayer.contentsScale`, use physical framebuffer dimensions for `MetalShaders.cpp:222-226` half-pixel offset, and fix logical-vs-physical depth validation (`MetalBackend.mm:1798`).
-- [ ] Wire `displaySyncEnabled` to `presentInterval`, implement `canSubmitFrame()` + handle `nextDrawable == nil` without leaking `inFlightSemaphore`/command buffer, and reset `offscreenDepthTexture` cleanly in `resetDevice()`.
-- [ ] Probe `device.supportsBCTextureCompression`, filter `dev.isHeadless`, inspect GPU family limits, enumerate ProMotion refresh rates, and implement MSAA 4x (`sampleCount = 4` + `MTLStoreActionMultisampleResolve`).
-- [ ] Fix `(u, v, 1.0, 0.0)` 2D UV padding (`MetalShaders.cpp:185-186`), offscreen `useDefaultDepth` / size matching, and enable `framebufferOnly = NO` (when readback needed) + blit readback (`CopyRects` screenshots & smudges).
-- [ ] Support `ps_1_0`–`ps_1_4` (`W3DPostProcess` Bloom/HDR/FXAA, `monochrome.pso`, water), specular lighting, `TCI_*`, `D3DTTFF_PROJECTED`, `setDepthBias`, `setTriangleFillMode`, `[[clip_distance]]`, `BLENDOP`, `MipLODBias`, `mipDisable` `lodMinClamp`, border color, and 256×3 gamma LUT.
+- [x] Align Retina HiDPI: add `SDL_WINDOW_HIGH_PIXEL_DENSITY` to `MetalGraphicsDriver.cpp`, sync `metalLayer.contentsScale`, use physical framebuffer dimensions for `MetalShaders.cpp` half-pixel offset, and fix depth texture size (`>=`) validation.
+- [x] Wire `displaySyncEnabled` to `presentInterval`, implement `canSubmitFrame()` + handle `nextDrawable == nil` without leaking `inFlightSemaphore`/command buffer, and reset `offscreenDepthTexture` cleanly in `resetDevice()`.
+- [x] Probe `device.supportsBCTextureCompression`, filter `dev.isHeadless`, inspect Apple3/Mac2 GPU family limits (`maxTextureSize`), enumerate ProMotion refresh rates, and implement MSAA 4x (`rasterSampleCount = 4` + `MTLStoreActionMultisampleResolve`).
+- [x] Fix FVF-driven `(u, v, 1.0, 0.0)` 2D UV padding (`Tex*Is2D`), offscreen `useDefaultDepth` / size matching, and enable `framebufferOnly = NO` + `copyTexture()` (blit + GPU quad fallback for BGRA/RGBA mismatch) + `readbackTexture()` (`CopyRects` screenshots & smudges).
+- [x] Support `ps_1_0`–`ps_1_4` & `vs_1_0`–`vs_1_1` MSL 2.x translation (`W3DPostProcess` Bloom/HDR/FXAA, `monochrome.pso`, water, `Trees.vso`), specular lighting, `TCI_*`, `D3DTTFF_PROJECTED`, `setDepthBias`, `setTriangleFillMode`, `[[clip_distance]]`, `BLENDOP`, `MipLODBias`, `mipDisable` `lodMinClamp`, custom border color emulation, and 256x1 gamma LUT.
 
-### P2/P3 — Apple Silicon Performance
-- [ ] Pre-warm / persist PSOs with `MTLBinaryArchive`, stop hashing irrelevant blend/stencil bits in pipeline keys, replace `Clear()` pass splits with in-pass fullscreen quad clears when `MTLLoadActionClear` isn't valid, trim `res.pool` and `canonicalBuffer` growth copies, and check `D3DCAPS8` missing bits.
+### P2/P3 — Apple Silicon Performance & Follow-up
+- [x] Implement in-pass scissor-quad partial `Clear(pRects)`, `mapBuffer()`/`unmapBuffer()`, `vertexUniforms.version` uniform skip, and `canonicalBuffer` trimming/bounds safety.
+- [ ] Optional macOS follow-up after Xcode testing: pre-warm / persist PSOs with `MTLBinaryArchive`, add a macOS `MetalDriverTest` exercising live MSL compilation (`newLibraryWithSource:`) across all translated shader templates, and trim any remaining redundant pipeline key bits.

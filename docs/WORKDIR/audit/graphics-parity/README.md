@@ -42,37 +42,37 @@ Because all modular native backends share `D3D8Frontend` (`Core/Drivers/Graphics
 
 ## 3. Master Parity Matrix Across All Backends
 
-Legend: **Full** = 1:1 with DXVK/D3D8 · **Partial** = works with bugs or omissions · **No / Broken** = missing or produces incorrect output · **Planned** = proposed for WebGL2.
+Legend: **Full** = 1:1 with DXVK/D3D8 · **Staged (Compile/Runtime Pending)** = C++ code updated for 1:1, awaiting target OS build/runtime test · **Partial** = works with bugs or omissions · **No / Broken** = missing or produces incorrect output · **Planned** = proposed for WebGL2.
 
 | Capability / Feature | `DXVK` | `D3D8To9` | `D3D8Native` | `D3D11` | `Vulkan` | `OpenGL` | `Metal` | `WebGPU` | `WebGL2` (Proposed) |
 |---|---|---|---|---|---|---|---|---|---|
-| **GPU FFP T&L (`supportsGpuFixedFunction`)** | Full | Full | Full | Yes | Yes | Yes | Yes | **No** (`false`, CPU T&L) | **Planned (Yes)** |
-| **Terrain/Road `ps_1_1` (Modes 1–4)** | Full | Full | Full | Yes | Yes | Yes | Yes | Yes (no sat) | Planned |
-| **`ps_1_0`–`ps_1_4` & `W3DPostProcess` (Bloom/HDR/FXAA)** | **Full** | **Full** (`gx_shader_tokens.cpp`) | **Full** | **Broken** | **Broken** | **Broken** | **Broken** | **Broken** | Broken until shared IR fixed |
-| **`vs_1_0`/`vs_1_1` Full Opcodes + GPU Path** | **Full** | **Full** | **Full** | **Partial** (6 opcodes, CPU-only) | **Partial** (6 opcodes, CPU-only) | **Partial** (6 opcodes, CPU-only) | **Partial** (6 opcodes, CPU-only) | **Partial** (6 opcodes, CPU-only) | Partial until shared IR fixed |
-| **2D UV Transform Translation (`coords.zw = (1,0)`)** | Full | Full | Full | **Broken** (`(0,1)`) | **Broken** (`(0,1)`) | **Broken** (`(0,1)`) | **Broken** (`(0,1)`) | **Broken** (`(0,1)`) | Fix at day 1 (`(1,0)`) |
-| **TexGen `CAMERASPACEPOSITION`** | Full | Full | Full | Yes | Yes | Yes | Yes | Yes | Planned |
-| **TexGen `NORMAL` & `REFLECTIONVECTOR`** | Full | Full | Full | **No** | **No** | **No** | **No** | **No** | Needs shared `IGfxBackend` |
-| **Projective Texturing (`D3DTTFF_PROJECTED`)** | Full | Full | Full | **No** | **No** | **No** | **No** | **No** | Needs `vec3/4` UV varying |
-| **Specular Lighting (`D3DRS_SPECULARENABLE`)** | Full | Full | Full | **No** | **No** | **No** | **No** | **No** | Needs shared `IGfxBackend` |
-| **Combiner 4 Stages + `DOTPRODUCT3` (op 24)** | Full | Full | Full | Yes (caps disabled) | Yes (caps disabled) | Yes (caps disabled) | Yes (caps disabled) | **No op 24** | Planned (w/ op 24) |
-| **Combiner Stages 4–7 & 3-Arg (`COLORARG0`/`TEMP`)** | Full | Full | Full | **No** | **No** | **No** | **No** | **No** | Needs shared `IGfxBackend` |
-| **`D3DRS_ZENABLE == FALSE` Respects Depth Write** | Full | Full | Full | Yes (`DepthEnable=FALSE`) | **Broken** (`depthTestEnable=TRUE`) | **Broken** (`Always` + write) | **Broken** (`Always` + write) | Yes | Fix at day 1 |
-| **`D3DRS_ZBIAS` (Direct Render State)** | Full | Full | Full | **No** | **No** | **No** | **No** | **No** | Supported (`glPolygonOffset`) |
-| **`D3DRS_FILLMODE` (Wireframe / Point)** | Full | Full | Full | **No** | **No** | **No** | **No** | **No** (no core API) | **No** (no core API) |
-| **`D3DRS_BLENDOP` (`REVSUBTRACT`, etc.)** | Full | Full | Full | **No** | **No** | **No** | **No** | **No** | Needs shared `IGfxBackend` |
-| **User Clip Planes (`SetClipPlane`)** | Full | Full (6 planes) | Full | **No** | **No** | **No** | **No** | **No** | Emulatable via FS `discard` |
-| **Samplers: `MAXMIPLEVEL` / `LODBias` / `BORDER`** | Full | Full | Full | **Broken** (`MinLOD=0` bug) | Partial (`maxMip` OK, others no) | Partial (`mipDisable` breaks `MIN_LOD`) | Partial (`NotMipmapped` breaks `lodMin`) | **Spec bug** (`aniso` + `Nearest`) | Planned |
-| **Anisotropic Filtering Enabled in Engine** | Full | Full | Full | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | Blocked until caps fixed |
-| **Range Fog Enabled in Engine** | Full | Full | Full | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | **Blocked by `D3DCAPS8`** | Blocked until caps fixed |
-| **Native MSAA 4x** | **Yes** | Disabled by cap (`false`) | **Yes** | **No** | **No** | **No** | **No** | **Partial** (broken w/ 1x RT + default depth) | Planned (MSAA RBO + blit) |
-| **Offscreen RT Depth Sharing & Size Matching** | Full | Full | Full | Partial | **Broken / UAF** | **Broken** | **Broken** | **Broken** | Fix per design |
-| **Screenshots & Heat-Haze Smudges (`CopyRects`)** | Full | Full (`patch 0004`) | Full | **Broken** (black) | **Broken** (black) | **Broken** (black) | **Broken** (black) | **Broken** (async `mapAsync`) | **Easy** (`glReadPixels`) |
-| **Gamma Ramp (`SetGammaRamp`)** | Full | Full | Full | **No** (GDI fallback) | **No** | **No** | **No** | **No** | LUT/shader pass |
-| **VSync / Present Interval Control** | Full | Windowed Immediate | Full | **No** (`Present(0,0)` no tearing) | **Broken** (forces `IMMEDIATE`) | **Broken** (forces `SetSwapInterval(0)`) | **Broken** (`displaySyncEnabled=NO`) | rAF-paced | rAF-paced |
-| **HiDPI / Retina Scaling** | Full (macOS) | N/A | N/A | **No** | **Broken** (flag omitted) | **No** | **Broken** (flag omitted) | **No** | DevicePixelRatio canvas |
-| **Minimize / Device-Lost / Resize Safety** | Full | Full | Full | **Deadlocks / spins** | **P0 UAF & Deadlocks** | **Stale size / spins** | **P0 UAF / 1s stall** | **No deviceLost / no reconfigure** | Context lost/restored |
-| **Memory & Sync Safety (No UAF / Races / Crashes)** | High | High | High | Medium (Hybrid GPU/cache limit issues) | **Critical P0 bugs** | Medium | **Critical P0 bugs** | **Critical P0 spec bugs** | Clean by design |
+| **GPU FFP T&L (`supportsGpuFixedFunction`)** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | **No** (`false`, CPU T&L) | **Planned (Yes)** |
+| **Terrain/Road `ps_1_1` (Modes 1–4)** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | Yes (no sat) | Planned |
+| **`ps_1_0`–`ps_1_4` & `W3DPostProcess` (Bloom/HDR/FXAA)** | **Full** | **Full** (`gx_shader_tokens.cpp`) | **Full** | **Full** | **Pending SPIR-V (`glslc`)** | **Staged** | **Staged** | **Broken** | Broken until backend fixed |
+| **`vs_1_0`/`vs_1_1` Full Opcodes + GPU Path** | **Full** | **Full** | **Full** | **Full** | **Pending SPIR-V (`glslc`)** | **Staged** | **Staged** | **Partial** (CPU-only) | Partial until backend fixed |
+| **2D UV Transform Translation (`coords.zw = (1,0)`)** | Full | Full | Full | **Full** | **Pending SPIR-V (`ffp.vert`)** | **Staged** | **Staged** | **Broken** (`(0,1)`) | Fix at day 1 (`(1,0)`) |
+| **TexGen `CAMERASPACEPOSITION`** | Full | Full | Full | **Full** | Yes | **Staged** | **Staged** | Yes | Planned |
+| **TexGen `NORMAL` & `REFLECTIONVECTOR`** | Full | Full | Full | **Full** | **Pending SPIR-V (`ffp.vert`)** | **Staged** | **Staged** | **No** | Implemented in shared IR |
+| **Projective Texturing (`D3DTTFF_PROJECTED`)** | Full | Full | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Needs `vec3/4` UV varying |
+| **Specular Lighting (`D3DRS_SPECULARENABLE`)** | Full | Full | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Needs shared wiring |
+| **Combiner 4 Stages + `DOTPRODUCT3` (op 24)** | Full | Full | Full | **Full** | Yes (caps fixed) | **Staged** | **Staged** | **No op 24** | Planned (w/ op 24) |
+| **Combiner Stages 4–7 & 3-Arg (`COLORARG0`/`TEMP`)** | Full | Full | Full | **Full** (IR / stages 0–3) | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Needs per-backend wiring |
+| **`D3DRS_ZENABLE == FALSE` Respects Depth Write** | Full | Full | Full | **Full** (`DepthEnable=FALSE`) | **Staged** | **Staged** | **Staged** | Yes | Fix at day 1 |
+| **`D3DRS_ZBIAS` (Direct Render State)** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **No** | Supported (`glPolygonOffset`) |
+| **`D3DRS_FILLMODE` (Wireframe / Point)** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **No** (no core API) | **No** (no core API) |
+| **`D3DRS_BLENDOP` (`REVSUBTRACT`, etc.)** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **No** | Needs per-backend wiring |
+| **User Clip Planes (`SetClipPlane`)** | Full | Full (6 planes) | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **No** | Emulatable via FS `discard` |
+| **Samplers: `MAXMIPLEVEL` / `LODBias` / `BORDER`** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **Spec bug** (`aniso` + `Nearest`) | Planned |
+| **Anisotropic Filtering Enabled in Engine** | Full | Full | Full | **Full** | **Full** (caps fixed) | **Staged** | **Staged** | **Full** (caps fixed) | Ready once caps wired |
+| **Range Fog Enabled in Engine** | Full | Full | Full | **Full** | **Full** (caps fixed) | **Staged** | **Staged** | **Full** (caps fixed) | Ready once caps wired |
+| **Native MSAA 4x** | **Yes** | Disabled by cap (`false`) | **Yes** | **Full** | **Staged** | **Staged** | **Staged** | **Partial** (broken w/ 1x RT + default depth) | Planned (MSAA RBO + blit) |
+| **Offscreen RT Depth Sharing & Size Matching** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **Broken** | Fix per design |
+| **Screenshots & Heat-Haze Smudges (`CopyRects`)** | Full | Full (`patch 0004`) | Full | **Full** | **Staged** | **Staged** | **Staged** | **Broken** (async `mapAsync`) | **Easy** (`glReadPixels`) |
+| **Gamma Ramp (`SetGammaRamp`)** | Full | Full | Full | **Full** | **Pending SPIR-V** | **Staged** | **Staged** | **No** | LUT/shader pass |
+| **VSync / Present Interval Control** | Full | Windowed Immediate | Full | **Full** | **Staged** | **Staged** | **Staged** | rAF-paced | rAF-paced |
+| **HiDPI / Retina Scaling** | Full (macOS) | N/A | N/A | **Full** | **Staged** (macOS) | **Staged** | **Staged** | **No** | DevicePixelRatio canvas |
+| **Minimize / Device-Lost / Resize Safety** | Full | Full | Full | **Full** | **Staged** | **Staged** | **Staged** | **No deviceLost / no reconfigure** | Context lost/restored |
+| **Memory & Sync Safety (No UAF / Races / Crashes)** | High | High | High | **High** | **Staged** | **High** | **Staged** | **Critical P0 spec bugs** | Clean by design |
 
 ---
 
@@ -124,7 +124,7 @@ A full scan of `WW3D2` and `W3DDevice` reveals every shader file, inline shader 
 ## 5. Shared Layer Audit (`D3D8Frontend`, `D3D8ShaderIR`, `D3D8FormatUtils`, `IGfxBackend`)
 
 > [!NOTE]
-> **Shared Upgrade Status (Wave 1 + D3D11 Full 1:1 Applied)**: `IGfxBackend.h`, `D3D8Frontend.cpp`, `D3D8FormatUtils.{h,cpp}`, and `D3D8ShaderIR.cpp` now implement the shared `ps_1_0`–`ps_1_4` custom pixel shader path, GPU `vs_1_0`–`vs_1_1` vertex shader hooks, zero-copy dynamic `mapBuffer()`/`unmapBuffer()`, `copyTexture`/`readbackTexture`, `setGammaRamp`, scissor-clipped partial `Clear(pRects)`, `BUMPENVMAP` / `D3DFMT_V8U8`, `BGRA8` zero-swizzle + per-mip dirty tracking + DXT block-aligned `LockRect`/`CopyRects`, `DXT2`/`DXT4` un-premultiply, real `StateBlock`s, `TestCooperativeLevel` + bytecode PS/VS recovery on device loss, `CheckDeviceFormat` RT/format coverage, `GetDisplayMode` refresh rate, `D3DCAPS8` extensions, `(u, v, 1, 0)` UV padding, `TCI_NORMAL`/`REFLECTIONVECTOR`, `D3DTTFF_PROJECTED`, `COLORARG0`/`ALPHAARG0`, `ZBIAS`/`FILLMODE`/`BLENDOP`/`CLIPPLANE`, CPU FFP lighting without normals, and `D3D8ShaderIR` full VS opcodes + `oFog == 0.0f` preservation + `oD0` clamping. `D3D11` consumes all shared hooks; `Vulkan`, `OpenGL`, `Metal`, and `WebGPU` remain on the roadmap below for per-backend wiring.
+> **Shared + Native Implementation Progress**: `D3D11` (`8983750ab`) achieves full 1:1 parity and is Windows-verified. `OpenGL` (`8230d8f77`, MSVC `/W3 /WX` compile-checked) and `Metal` (`d164bec7b`, `MetalShaders.cpp` MSVC `/W3 /WX` compile-checked; `MetalBackend.mm` awaits macOS Xcode build) now consume the full shared `IGfxBackend` / `D3D8ShaderIR` contract. `Vulkan` (`f06606f84`) now includes the C++ P0/P1/P2 backend upgrades (memory safety, deferred retirement, VSync/WSI, MSAA 4x, copy/readback, `vkCmdClearAttachments`, `ZBIAS`/`FILLMODE`/`BLENDOP`/`BORDER`/`MipLODBias`, `VkPipelineCache`, compatibility `PipelineKey`, `mapBuffer`), while its SPIR-V shader pass (`Vulkan/Shaders/*.{vert,frag}` + `VulkanShaders.{h,cpp}`) awaits Linux `glslc` regeneration. `WebGPU` and the proposed `WebGL2` fallback remain on the browser roadmap.
 
 ### 5.1 Critical Bugs in `Core/Drivers/Graphics/Common/Source/`
 

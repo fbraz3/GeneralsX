@@ -131,21 +131,24 @@ Apply these concrete lessons learned when upgrading `Core/Drivers/Graphics/OpenG
 
 ## 8. Prioritized Remediation Checklist (`OpenGL`)
 
+> [!NOTE]
+> **Implementation Status (Windows MSVC `/W3 /WX` Compile-Verified, Awaiting Linux Runtime Testing)**: All P0, P1, and core P2/P3 items below are implemented in `Core/Drivers/Graphics/OpenGL/` (`GLFunctions.{h,cpp}`, `GLShaders.{h,cpp}`, `OpenGLBackend.{h,cpp}`, `OpenGLGraphicsDriver.cpp`, commit `8230d8f77`). Linux build + in-game validation (including optional future `ARB_buffer_storage` / `ARB_vertex_attrib_binding` tuning if profiling warrants it) remains open until tested on a Linux host.
+
 ### P0 — Rendering Corruption & Shader Parity
-- [ ] Fix `D3DRS_ZENABLE == FALSE` depth-write corruption (`OpenGLBackend.cpp:1267-1280`: `glDisable(GL_DEPTH_TEST)` or `depthTestEnable && depthWriteEnable`).
-- [ ] Fix 2D UV padding in `GLShaders.cpp:162-163` (`coords.zw = vec2(1.0, 0.0)`) and preserve 3D/4D UVs.
-- [ ] Fix `Clear()` scissor clipping (`OpenGLBackend.cpp:1088-1115`: respect active viewport/D3DRECT scissor instead of disabling scissor) and `D3DFVF_XYZRHW` `rhw` preservation (`GLShaders.cpp:182-189`).
-- [ ] Fix offscreen depth RBO bugs (`OpenGLBackend.cpp:918-937, 1014-1081`): key `offscreenDepthRBO` by `(w, h)`, respect `useDefaultDepth` / `NULL` depth, handle `target.depthTexture` properly, and reset cache flags on incomplete FBO.
-- [ ] Support general `ps_1_0`–`ps_1_4` translation + `SetPixelShaderConstant` (`W3DPostProcess` Bloom/HDR/FXAA, `monochrome.pso`, `W3DWater`).
-- [ ] Implement `glReadPixels` GPU readback (`readbackTexture`) + FBO `glBlitFramebuffer` (`copyTexture`) so screenshots and heat-haze smudges work.
+- [x] Fix `D3DRS_ZENABLE == FALSE` depth-write corruption (`OpenGLBackend.cpp`: disable `GL_DEPTH_TEST` / guard `depthWriteEnable = key.depthTestEnable && key.depthWriteEnable`).
+- [x] Fix 2D UV padding in `GLShaders.cpp` (FVF-driven `Tex*Is2D` expansion to `(u, v, 1.0, 0.0)`) and preserve 3D/4D UVs.
+- [x] Fix `Clear()` scissor clipping (explicit per-`GfxRect` scissor / sub-viewport clip with bottom-left Y-flip, bypassing gamma LUT) and `D3DFVF_XYZRHW` `rhw` preservation (`GLShaders.cpp`).
+- [x] Fix offscreen depth RBO bugs: key `m_offscreenDepthRBOs` by `(width, height, depthFormat)`, respect `useDefaultDepth` / `target.depthTexture`, and reset cache flags on incomplete FBO.
+- [x] Support general `ps_1_0`–`ps_1_4` and `vs_1_0`–`vs_1_1` GLSL 330 translation + `SetPixelShaderConstant` (`W3DPostProcess` Bloom/HDR/FXAA, `monochrome.pso`, `W3DWater`, `Trees.vso`).
+- [x] Implement `glReadPixels` GPU readback (`readbackTexture`) + FBO `glBlitFramebuffer` (`copyTexture`) so screenshots and heat-haze smudges work.
 
 ### P1 — Caps, WSI, MSAA & Full FFP Parity
-- [ ] Implement `OpenGL::probe()` (`OpenGLGraphicsDriver.cpp:124`) using a temporary SDL GL 3.3 context to report true `maxTextureSize`, `maxAnisotropy`, `supportsBCCompression`, `supportsMSAA4x`, vendor/renderer, and `GL_NVX`/`ATI` VRAM before `CreateDevice()`.
-- [ ] Fix VSync (`SDL_GL_SetSwapInterval` driven by `presentInterval`), `canSubmitFrame()` minimize check, `refreshFramebufferPixelSize()` inside `beginPass()`, `SDL_GL_MakeCurrent` safety, and HiDPI flag + physical-pixel half-pixel offset.
-- [ ] Add MSAA 4x offscreen FBO + `glBlitFramebuffer` resolve (`supportsMSAA4x` / `supportsNativeMSAA = true`).
-- [ ] Fix `mipDisable` vs `GL_TEXTURE_MIN_LOD` (`OpenGLBackend.cpp:1164-1166`), add `MipLODBias` and `GL_CLAMP_TO_BORDER` + `BorderColor`, and enable missing `D3DCAPS8` bits.
-- [ ] Implement specular lighting (`materialPower`, `COLOR1`), `TCI_CAMERASPACENORMAL`/`REFLECTIONVECTOR`, `D3DTTFF_PROJECTED`, `D3DRS_ZBIAS` (`glPolygonOffset`), `D3DRS_FILLMODE` (`glPolygonMode`), `D3DRS_BLENDOP`, `gl_ClipDistance`, lighting without normals, and 256×3 shader gamma LUT.
+- [x] Implement `probeOpenGLSupport()` (`OpenGLGraphicsDriver.cpp`) using a temporary SDL GL 3.3 context to report true `maxTextureSize`, `maxAnisotropy`, `supportsBCTextureCompression`, `supportsMSAA4x`, vendor/renderer, and `GL_NVX`/`ATI` VRAM before `CreateDevice()`.
+- [x] Fix VSync (`SDL_GL_SetSwapInterval` driven by `presentInterval`), `canSubmitFrame()` minimize check, `refreshFramebufferPixelSize()` inside `beginPass()`, `SDL_GL_MakeCurrent` safety, and HiDPI flag + physical-pixel half-pixel offset.
+- [x] Add MSAA 4x offscreen FBO (`m_msaaFBO` + `glBlitFramebuffer` resolve) and expose native MSAA caps.
+- [x] Fix `mipDisable` vs `GL_TEXTURE_MIN_LOD`, add `MipLODBias` (`GL_TEXTURE_LOD_BIAS`) and `GL_CLAMP_TO_BORDER` + `BorderColor`, and enable missing `D3DCAPS8` bits via shared caps.
+- [x] Implement specular lighting (`materialPower`, `COLOR1`), `TCI_CAMERASPACENORMAL`/`REFLECTIONVECTOR`, `D3DTTFF_PROJECTED`, `D3DRS_ZBIAS` (`glPolygonOffset`), `D3DRS_FILLMODE` (`glPolygonMode`), `D3DRS_BLENDOP`, `gl_ClipDistance`, lighting without normals, and 256x1 `GL_RGB8` gamma LUT.
 
 ### P2/P3 — Low-End Performance Optimization
-- [ ] Stop invalidating `m_ffpAttribsValid` on dynamic `updateBuffer()` (`OpenGLBackend.cpp:865-869`); remove zero-fill vector allocs on BC texture creation; use `GL_UNPACK_ROW_LENGTH` instead of pitch-copy vectors.
-- [ ] Cache per-`(layout, vb)` VAOs (or `ARB_vertex_attrib_binding` / layout caching) and eliminate unconditional 8.7 MB/frame ring orphaning + per-draw `MapBufferRange` churn (use `BufferSubData` / persistent-mapped fence rings or dirty-slice tracking).
+- [x] Stop invalidating `m_ffpAttribsValid` on dynamic `updateBuffer()`, remove zero-fill vector allocs on BC texture creation, use `GL_UNPACK_ROW_LENGTH` instead of pitch-copy vectors, skip redundant `vertexUniforms.version` updates, and implement `mapBuffer()`/`unmapBuffer()` + selective ring orphaning.
+- [ ] Optional follow-up after Linux profiling: add dedicated `OpenGLDriverTest` live GLSL compile coverage and evaluate persistent-mapped rings / `ARB_vertex_attrib_binding` if Mesa/Intel draw overhead warrants it.
