@@ -6,7 +6,7 @@ applyTo: 'scripts/build/linux/**,scripts/env/docker/**,GeneralsMD/Code/CompatLib
 
 **Native**:
 ```bash
-sudo apt install build-essential cmake ninja-build git
+sudo apt install build-essential cmake ninja-build git libvulkan-dev
 cmake --preset linux64-deploy
 cmake --build build/linux64-deploy --target z_generals
 ```
@@ -16,6 +16,7 @@ cmake --build build/linux64-deploy --target z_generals
 ./scripts/build/linux/docker-configure-linux.sh linux64-deploy
 ./scripts/build/linux/docker-build-linux-zh.sh linux64-deploy
 ```
+*(If an older cached `generalsx/linux-builder:latest` image lacks `libvulkan-dev`, rebuild it with `./scripts/env/docker/docker-build-images.sh linux`.)*
 
 ## Run & Test
 
@@ -33,7 +34,7 @@ mkdir -p logs && gdb -batch -ex "run -win" -ex "bt full" -ex "thread apply all b
 
 - **Case-sensitive filesystem**: Include paths must match exact case. Use `scripts/tooling/cpp/maintenance/fixIncludesCase.sh`.
 - **Modular graphics drivers**: Supports `DXVK` (default), `Vulkan (Native)` (`-graphicsDriver vulkan`), and `OpenGL 3.3` (`-graphicsDriver opengl`) via `Core/Drivers/Graphics/`.
-- **DXVK / Vulkan require Vulkan runtime**: `vulkan-tools`, `mesa-vulkan-drivers`, or proprietary GPU drivers.
+- **DXVK / Vulkan require Vulkan runtime & build headers**: `libvulkan-dev` at build time (auto-enables `SAGE_GFX_VULKAN=ON` via `find_package(Vulkan)` in both native and Docker builds); `vulkan-tools`, `mesa-vulkan-drivers`, or proprietary GPU drivers at runtime.
 - **SDL3**: fetched via CMake FetchContent — no system package needed.
 - **DXVK source policy**: fixes go in `generalsx-dxvk`, never in `build/_deps/...`.
 - **CompatLib**: `GeneralsMD/Code/CompatLib/` provides Win32 API compatibility shims (`windows_compat.h`).

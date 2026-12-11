@@ -150,7 +150,7 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
 
 ## Common Pitfalls
 - **Linux case sensitivity**: Include paths must match exact case. Use `scripts/tooling/cpp/fixIncludesCase.sh`.
-- **DXVK / Vulkan need Vulkan runtime**: Install `vulkan-tools`, `mesa-vulkan-drivers` or GPU drivers on Linux (or LunarG Vulkan SDK / MoltenVK on macOS).
+- **DXVK / Vulkan need Vulkan runtime & headers**: Install `vulkan-tools`, `mesa-vulkan-drivers` (or GPU drivers) on Linux for runtime, plus `libvulkan-dev` at build time so `find_package(Vulkan)` enables the native Vulkan backend (`SAGE_GFX_VULKAN=ON`). For Docker builds, `resources/dockerbuild/Dockerfile.linux` includes `libvulkan-dev` (rebuild `generalsx/linux-builder:latest` with `./scripts/env/docker/docker-build-images.sh linux` if an older image is cached). On macOS, install LunarG Vulkan SDK / MoltenVK.
 - **-logToCon only in debug**: Available only with `RTS_BUILD_OPTION_DEBUG=ON`.
 - **SDL3 from source**: Fetched via CMake FetchContent. No system package needed.
 - **Manual memory**: Always delete/delete[]. Use STLPort for VC6 legacy builds.

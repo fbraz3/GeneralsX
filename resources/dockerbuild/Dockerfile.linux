@@ -63,6 +63,7 @@ RUN apt-get update -qq && \
         libgl1-mesa-dev \
         libgles2-mesa-dev \
         libegl1-mesa-dev \
+        libvulkan-dev \
         libdbus-1-dev \
         libibus-1.0-dev \
         libudev-dev \
