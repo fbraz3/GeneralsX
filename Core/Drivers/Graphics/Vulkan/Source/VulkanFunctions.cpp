@@ -32,6 +32,8 @@
 #endif
 
 #include <cstdio>
+#include <cstring>
+#include <vector>
 
 namespace GeneralsX
 {
@@ -209,11 +211,17 @@ bool loadVulkanDevice(VulkanFunctions &vk, VkDevice device, std::string &outErro
 	GX_LOAD_VK_DEV(vkDestroyFramebuffer);
 	GX_LOAD_VK_DEV(vkCreateGraphicsPipelines);
 	GX_LOAD_VK_DEV(vkDestroyPipeline);
+	GX_LOAD_VK_DEV(vkCreatePipelineCache);
+	GX_LOAD_VK_DEV(vkDestroyPipelineCache);
 	GX_LOAD_VK_DEV(vkCmdBeginRenderPass);
 	GX_LOAD_VK_DEV(vkCmdEndRenderPass);
+	GX_LOAD_VK_DEV(vkCmdClearAttachments);
 	GX_LOAD_VK_DEV(vkCmdSetViewport);
 	GX_LOAD_VK_DEV(vkCmdSetScissor);
+	GX_LOAD_VK_DEV(vkCmdSetDepthBias);
 	GX_LOAD_VK_DEV(vkCmdSetStencilReference);
+	GX_LOAD_VK_DEV(vkCmdSetStencilCompareMask);
+	GX_LOAD_VK_DEV(vkCmdSetStencilWriteMask);
 	GX_LOAD_VK_DEV(vkCmdBindPipeline);
 	GX_LOAD_VK_DEV(vkCmdBindDescriptorSets);
 	GX_LOAD_VK_DEV(vkCmdBindVertexBuffers);
@@ -222,6 +230,9 @@ bool loadVulkanDevice(VulkanFunctions &vk, VkDevice device, std::string &outErro
 	GX_LOAD_VK_DEV(vkCmdDrawIndexed);
 	GX_LOAD_VK_DEV(vkCmdPipelineBarrier);
 	GX_LOAD_VK_DEV(vkCmdCopyBufferToImage);
+	GX_LOAD_VK_DEV(vkCmdCopyImageToBuffer);
+	GX_LOAD_VK_DEV(vkCmdCopyImage);
+	GX_LOAD_VK_DEV(vkCmdBlitImage);
 
 #undef GX_LOAD_VK_DEV
 	return true;
@@ -229,16 +240,118 @@ bool loadVulkanDevice(VulkanFunctions &vk, VkDevice device, std::string &outErro
 
 bool probeVulkanSupport(char *reasonBuffer, size_t reasonSize)
 {
+	auto setReason = [&](const char *msg) {
+		if (reasonBuffer && reasonSize > 0u)
+		{
+			std::snprintf(reasonBuffer, reasonSize, "%s", msg ? msg : "unknown Vulkan error");
+		}
+	};
+
 	VulkanFunctions vk;
 	std::string err;
 	if (!loadVulkanGlobal(vk, err))
 	{
-		if (reasonBuffer && reasonSize > 0u)
-		{
-			std::snprintf(reasonBuffer, reasonSize, "%s", err.c_str());
-		}
+		setReason(err.c_str());
 		return false;
 	}
+
+	uint32_t instanceApi = VK_API_VERSION_1_0;
+	if (vk.vkEnumerateInstanceVersion && vk.vkEnumerateInstanceVersion(&instanceApi) == VK_SUCCESS)
+	{
+		if (instanceApi < VK_API_VERSION_1_1)
+		{
+			setReason("Vulkan 1.1+ runtime required");
+			return false;
+		}
+	}
+	else if (!vk.vkEnumerateInstanceVersion)
+	{
+		setReason("Vulkan 1.1+ runtime required (missing vkEnumerateInstanceVersion)");
+		return false;
+	}
+
+#ifdef SAGE_USE_SDL3
+	Uint32 sdlExtCount = 0u;
+	const char *const *sdlExts = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
+	if (!sdlExts || sdlExtCount == 0u)
+	{
+		setReason(SDL_GetError());
+		return false;
+	}
+
+	std::vector<const char *> enabledExts(sdlExts, sdlExts + sdlExtCount);
+	uint32_t availExtCount = 0u;
+	bool hasPortability = false;
+	if (vk.vkEnumerateInstanceExtensionProperties(nullptr, &availExtCount, nullptr) == VK_SUCCESS && availExtCount > 0u)
+	{
+		std::vector<VkExtensionProperties> availExts(availExtCount);
+		if (vk.vkEnumerateInstanceExtensionProperties(nullptr, &availExtCount, availExts.data()) == VK_SUCCESS)
+		{
+			for (const VkExtensionProperties &ext : availExts)
+			{
+				if (std::strcmp(ext.extensionName, "VK_KHR_portability_enumeration") == 0)
+				{
+					hasPortability = true;
+					break;
+				}
+			}
+		}
+	}
+
+	VkApplicationInfo appInfo = {};
+	appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+	appInfo.pApplicationName = "GeneralsX";
+	appInfo.apiVersion = VK_API_VERSION_1_1;
+
+	VkInstanceCreateInfo ici = {};
+	ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+	ici.pApplicationInfo = &appInfo;
+	if (hasPortability)
+	{
+		enabledExts.push_back("VK_KHR_portability_enumeration");
+		ici.flags |= 0x00000001u; // VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
+	}
+	ici.enabledExtensionCount = static_cast<uint32_t>(enabledExts.size());
+	ici.ppEnabledExtensionNames = enabledExts.data();
+
+	VkInstance probeInst = VK_NULL_HANDLE;
+	if (vk.vkCreateInstance(&ici, nullptr, &probeInst) != VK_SUCCESS || !probeInst)
+	{
+		setReason("Failed to create temporary Vulkan probe instance");
+		return false;
+	}
+
+	bool hasDevice = false;
+	if (loadVulkanInstance(vk, probeInst, err))
+	{
+		uint32_t devCount = 0u;
+		if (vk.vkEnumeratePhysicalDevices(probeInst, &devCount, nullptr) == VK_SUCCESS && devCount > 0u)
+		{
+			hasDevice = true;
+		}
+		else
+		{
+			setReason("No Vulkan physical devices available");
+		}
+	}
+	else
+	{
+		setReason(err.c_str());
+	}
+
+	PFN_vkDestroyInstance destroyInst = reinterpret_cast<PFN_vkDestroyInstance>(
+		vk.vkGetInstanceProcAddr(probeInst, "vkDestroyInstance"));
+	if (destroyInst)
+	{
+		destroyInst(probeInst, nullptr);
+	}
+	if (!hasDevice)
+	{
+		SDL_Vulkan_UnloadLibrary();
+		return false;
+	}
+#endif
+
 	if (reasonBuffer && reasonSize > 0u)
 	{
 		reasonBuffer[0] = '\0';

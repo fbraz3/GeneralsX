@@ -124,11 +124,17 @@ struct VulkanFunctions
 	PFN_vkDestroyFramebuffer vkDestroyFramebuffer = nullptr;
 	PFN_vkCreateGraphicsPipelines vkCreateGraphicsPipelines = nullptr;
 	PFN_vkDestroyPipeline vkDestroyPipeline = nullptr;
+	PFN_vkCreatePipelineCache vkCreatePipelineCache = nullptr;
+	PFN_vkDestroyPipelineCache vkDestroyPipelineCache = nullptr;
 	PFN_vkCmdBeginRenderPass vkCmdBeginRenderPass = nullptr;
 	PFN_vkCmdEndRenderPass vkCmdEndRenderPass = nullptr;
+	PFN_vkCmdClearAttachments vkCmdClearAttachments = nullptr;
 	PFN_vkCmdSetViewport vkCmdSetViewport = nullptr;
 	PFN_vkCmdSetScissor vkCmdSetScissor = nullptr;
+	PFN_vkCmdSetDepthBias vkCmdSetDepthBias = nullptr;
 	PFN_vkCmdSetStencilReference vkCmdSetStencilReference = nullptr;
+	PFN_vkCmdSetStencilCompareMask vkCmdSetStencilCompareMask = nullptr;
+	PFN_vkCmdSetStencilWriteMask vkCmdSetStencilWriteMask = nullptr;
 	PFN_vkCmdBindPipeline vkCmdBindPipeline = nullptr;
 	PFN_vkCmdBindDescriptorSets vkCmdBindDescriptorSets = nullptr;
 	PFN_vkCmdBindVertexBuffers vkCmdBindVertexBuffers = nullptr;
@@ -137,6 +143,9 @@ struct VulkanFunctions
 	PFN_vkCmdDrawIndexed vkCmdDrawIndexed = nullptr;
 	PFN_vkCmdPipelineBarrier vkCmdPipelineBarrier = nullptr;
 	PFN_vkCmdCopyBufferToImage vkCmdCopyBufferToImage = nullptr;
+	PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer = nullptr;
+	PFN_vkCmdCopyImage vkCmdCopyImage = nullptr;
+	PFN_vkCmdBlitImage vkCmdBlitImage = nullptr;
 };
 
 bool loadVulkanGlobal(VulkanFunctions &vk, std::string &outError);

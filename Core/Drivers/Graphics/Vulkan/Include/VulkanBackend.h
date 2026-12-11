@@ -41,7 +41,7 @@ namespace Vulkan
 class VulkanBackend final : public RHI::IGfxBackend
 {
 public:
-	VulkanBackend();
+	explicit VulkanBackend(std::string *externalErrorSink = nullptr);
 	~VulkanBackend() override;
 
 	bool initializeAdapter() override;
@@ -50,6 +50,9 @@ public:
 	bool createDevice(const RHI::GfxSwapchainDesc &desc) override;
 	void destroyDevice() override;
 	bool resetDevice(const RHI::GfxSwapchainDesc &desc) override;
+	bool canSubmitFrame() const override;
+
+	static bool canSubmitFrameActive();
 
 	RHI::TextureHandle createTexture(const RHI::GfxTextureDesc &desc) override;
 	void destroyTexture(RHI::TextureHandle handle) override;
@@ -61,6 +64,20 @@ public:
 		const uint8_t *data,
 		uint32_t rowPitch,
 		uint32_t rowCount) override;
+	bool copyTexture(
+		RHI::TextureHandle src,
+		uint32_t srcMip,
+		const RHI::GfxRect *srcRect,
+		RHI::TextureHandle dst,
+		uint32_t dstMip,
+		uint32_t dstX,
+		uint32_t dstY) override;
+	bool readbackTexture(
+		RHI::TextureHandle src,
+		uint32_t srcMip,
+		const RHI::GfxRect *srcRect,
+		uint8_t *outBuffer,
+		uint32_t outRowPitch) override;
 
 	bool beginPass(
 		const RHI::GfxRenderTargetBinding &target,
@@ -85,6 +102,12 @@ public:
 		const void *data,
 		uint32_t sizeBytes,
 		RHI::GfxBufferUpdateMode mode) override;
+	void *mapBuffer(
+		RHI::BufferHandle handle,
+		uint32_t offsetBytes,
+		uint32_t sizeBytes,
+		RHI::GfxBufferUpdateMode mode) override;
+	void unmapBuffer(RHI::BufferHandle handle) override;
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
 
 	bool present() override;
