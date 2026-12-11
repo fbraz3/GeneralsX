@@ -31,3 +31,24 @@ target_include_directories(core_graphics_driver PRIVATE
 target_link_libraries(core_graphics_driver PRIVATE
     core_gfx_d3d8_frontend
 )
+
+# Optional runtime GLSL->SPIR-V compilation via shaderc (enables custom vs_1_x / ps_1_x GPU shaders on Linux/macOS/Windows SDK)
+find_path(SAGE_SHADERC_INCLUDE_DIR NAMES shaderc/shaderc.hpp HINTS ${Vulkan_INCLUDE_DIRS} $ENV{VULKAN_SDK}/include)
+find_library(SAGE_SHADERC_LIBRARY NAMES shaderc_combined shaderc_shared shaderc HINTS $ENV{VULKAN_SDK}/lib $ENV{VULKAN_SDK}/Lib)
+if(SAGE_SHADERC_INCLUDE_DIR AND SAGE_SHADERC_LIBRARY)
+    target_compile_definitions(core_graphics_driver PRIVATE SAGE_VULKAN_HAS_SHADERC=1)
+    target_include_directories(core_graphics_driver PRIVATE ${SAGE_SHADERC_INCLUDE_DIR})
+    target_link_libraries(core_graphics_driver PRIVATE ${SAGE_SHADERC_LIBRARY})
+    message(STATUS "Vulkan backend: shaderc enabled (${SAGE_SHADERC_LIBRARY}) — runtime vs_1_x/ps_1_x GPU shaders active")
+else()
+    message(STATUS "Vulkan backend: shaderc not found — custom vs_1_x/ps_1_x shaders fall back to CPU evaluation / FFP")
+endif()
+
+find_program(SAGE_GLSLC_EXECUTABLE glslc HINTS $ENV{VULKAN_SDK}/bin $ENV{VULKAN_SDK}/Bin)
+if(SAGE_GLSLC_EXECUTABLE AND NOT TARGET vulkan_compile_shaders)
+    add_custom_target(vulkan_compile_shaders
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/compile_shaders.sh"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Shaders"
+        COMMENT "Regenerating embedded SPIR-V modules in VulkanShaders.cpp via glslc"
+    )
+endif()

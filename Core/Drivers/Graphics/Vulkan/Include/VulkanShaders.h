@@ -30,6 +30,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace GeneralsX
 {
@@ -95,6 +97,55 @@ VulkanVertexUniformBlock packVulkanVertexUniformBlock(const RHI::GfxVertexUnifor
 SpirvBytecodeView getCanonicalVertSpirv();
 SpirvBytecodeView getFfpVertSpirv();
 SpirvBytecodeView getCombinerFragSpirv();
+
+struct alignas(16) VulkanCustomVsUniformBlock
+{
+	float vsConst[96][4] = {};
+	float viewport[4]    = {};
+	uint32_t flags[4]    = {}; // x = fogEnable
+};
+
+static_assert(sizeof(VulkanCustomVsUniformBlock) % 16 == 0, "VulkanCustomVsUniformBlock must be 16-byte aligned for std140");
+static_assert(sizeof(VulkanCustomVsUniformBlock) <= sizeof(VulkanVertexUniformBlock), "VulkanCustomVsUniformBlock fits inside VS UBO slice");
+
+struct alignas(16) VulkanCustomPsUniformBlock
+{
+	float psConst[8][4]       = {};
+	float fogColor[4]         = {};
+	uint32_t alphaParams[4]   = {}; // x=floatBits(alphaRef), y=alphaFunc, z=alphaTestEnable, w=texTransformFlags
+	float bumpEnvMat[4][4]    = {};
+	float bumpEnvLum[4][4]    = {}; // x=lumScale, y=lumOffset, z,w=0
+	uint32_t texTransformFlags[4] = {};
+};
+
+static_assert(sizeof(VulkanCustomPsUniformBlock) % 16 == 0, "VulkanCustomPsUniformBlock must be 16-byte aligned for std140");
+
+struct VulkanVsInputElement
+{
+	uint32_t regIndex = 0u;
+	uint32_t dataType = 0u; // D3DVSDT_*
+	uint32_t offset   = 0u;
+};
+
+struct VulkanTranslatedVertexShader
+{
+	std::string glsl450;
+	std::vector<VulkanVsInputElement> inputs;
+};
+
+bool translateD3D8PixelShaderToGLSL450(
+	const uint32_t *bytecode,
+	uint32_t dwordCount,
+	std::string &outGlsl,
+	std::string &outError);
+
+bool translateD3D8VertexShaderToGLSL450(
+	const uint32_t *declaration,
+	uint32_t declDwords,
+	const uint32_t *function,
+	uint32_t funcDwords,
+	VulkanTranslatedVertexShader &outShader,
+	std::string &outError);
 
 } // namespace Vulkan
 } // namespace Graphics

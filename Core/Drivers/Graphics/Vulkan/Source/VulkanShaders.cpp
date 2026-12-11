@@ -26,7 +26,9 @@
 
 #include "VulkanShaders.h"
 
+#include <cstdio>
 #include <cstring>
+#include <sstream>
 
 namespace GeneralsX
 {
@@ -2072,6 +2074,772 @@ SpirvBytecodeView getFfpVertSpirv()
 SpirvBytecodeView getCombinerFragSpirv()
 {
 	return { kCombinerFragSpirv, sizeof(kCombinerFragSpirv) / sizeof(kCombinerFragSpirv[0]) };
+}
+
+namespace
+{
+
+uint32_t vkGetRegType(uint32_t token)
+{
+	return ((token >> 28) & 0x7u) | (((token >> 11) & 0x3u) << 3);
+}
+
+uint32_t vkGetRegIndex(uint32_t token)
+{
+	return token & 0x7FFu;
+}
+
+std::string vkFormatWriteMask(uint32_t maskBits)
+{
+	if (maskBits == 0u || maskBits == 0xFu)
+	{
+		return "xyzw";
+	}
+	std::string mask;
+	if (maskBits & 1u) mask += 'x';
+	if (maskBits & 2u) mask += 'y';
+	if (maskBits & 4u) mask += 'z';
+	if (maskBits & 8u) mask += 'w';
+	return mask.empty() ? "xyzw" : mask;
+}
+
+std::string vkFormatSwizzle(uint32_t token)
+{
+	const uint32_t swz = (token >> 16) & 0xFFu;
+	if (swz == 0xE4u)
+	{
+		return "";
+	}
+	static constexpr char kComps[4] = { 'x', 'y', 'z', 'w' };
+	std::string result = ".";
+	result += kComps[swz & 3u];
+	result += kComps[(swz >> 2) & 3u];
+	result += kComps[(swz >> 4) & 3u];
+	result += kComps[(swz >> 6) & 3u];
+	return result;
+}
+
+std::string vkFloatLiteral(uint32_t rawBits)
+{
+	float f = 0.0f;
+	std::memcpy(&f, &rawBits, sizeof(f));
+	char buf[48] = {};
+	std::snprintf(buf, sizeof(buf), "%.8g", static_cast<double>(f));
+	std::string s(buf);
+	if (s.find('.') == std::string::npos && s.find('e') == std::string::npos && s.find('E') == std::string::npos)
+	{
+		s += ".0";
+	}
+	return s;
+}
+
+std::string vkFormatPsSource(uint32_t token, bool isPs14)
+{
+	const uint32_t type = vkGetRegType(token);
+	const uint32_t idx = vkGetRegIndex(token);
+	std::string base;
+	switch (type)
+	{
+		case 0u:
+			base = (idx < 6u) ? ("r" + std::to_string(idx)) : "vec4(0.0)";
+			break;
+		case 1u:
+			base = (idx == 0u) ? "v_color" : "vec4(0.0)";
+			break;
+		case 2u:
+			base = (idx < 8u) ? ("ps_c[" + std::to_string(idx) + "]") : "vec4(0.0)";
+			break;
+		case 3u:
+			base = (idx < 4u)
+				? (isPs14 ? ("vec4(v_uv" + std::to_string(idx) + ", 0.0, 1.0)") : ("t" + std::to_string(idx)))
+				: "vec4(0.0)";
+			break;
+		default:
+			base = "vec4(0.0)";
+			break;
+	}
+	std::string expr = base + vkFormatSwizzle(token);
+	const uint32_t srcMod = (token >> 24) & 0xFu;
+	switch (srcMod)
+	{
+		case 0u:  return expr;
+		case 1u:  return "(-" + expr + ")";
+		case 2u:  return "(" + expr + " - 0.5)";
+		case 3u:  return "(0.5 - " + expr + ")";
+		case 4u:  return "(2.0 * (" + expr + " - 0.5))";
+		case 5u:  return "(-2.0 * (" + expr + " - 0.5))";
+		case 6u:  return "(1.0 - " + expr + ")";
+		case 7u:  return "(2.0 * " + expr + ")";
+		case 8u:  return "(-2.0 * " + expr + ")";
+		case 9u:  return "vec4(" + expr + ".xy / max(abs(" + expr + ".z), 1.0e-6), " + expr + ".z, " + expr + ".w)";
+		case 10u: return "vec4(" + expr + ".xy / max(abs(" + expr + ".w), 1.0e-6), " + expr + ".z, " + expr + ".w)";
+		case 11u: return "abs(" + expr + ")";
+		case 12u: return "(-abs(" + expr + "))";
+		default:  return expr;
+	}
+}
+
+std::string vkFormatPsDestName(uint32_t token)
+{
+	const uint32_t type = vkGetRegType(token);
+	const uint32_t idx = vkGetRegIndex(token);
+	if (type == 0u && idx < 6u) return "r" + std::to_string(idx);
+	if (type == 3u && idx < 4u) return "t" + std::to_string(idx);
+	return "r0";
+}
+
+std::string vkApplyPsResultModifiers(uint32_t dstToken, const std::string &expr)
+{
+	const uint32_t shift = (dstToken >> 24) & 0xFu;
+	const uint32_t dstMod = (dstToken >> 20) & 0xFu;
+	std::string out = expr;
+	switch (shift)
+	{
+		case 1u:  out = "((" + out + ") * 2.0)"; break;
+		case 2u:  out = "((" + out + ") * 4.0)"; break;
+		case 3u:  out = "((" + out + ") * 8.0)"; break;
+		case 15u: out = "((" + out + ") * 0.5)"; break;
+		case 14u: out = "((" + out + ") * 0.25)"; break;
+		case 13u: out = "((" + out + ") * 0.125)"; break;
+		default:  break;
+	}
+	if ((dstMod & 1u) != 0u)
+	{
+		out = "saturate(" + out + ")";
+	}
+	return out;
+}
+
+} // namespace
+
+bool translateD3D8PixelShaderToGLSL450(
+	const uint32_t *bytecode,
+	uint32_t dwordCount,
+	std::string &outGlsl,
+	std::string &outError)
+{
+	outGlsl.clear();
+	outError.clear();
+	if (!bytecode || dwordCount < 2u)
+	{
+		outError = "invalid ps_1_x bytecode";
+		return false;
+	}
+	const uint32_t ver = bytecode[0];
+	if ((ver & 0xFFFF0000u) != 0xFFFF0000u || ver < 0xFFFF0100u || ver > 0xFFFF0104u)
+	{
+		outError = "unsupported ps version token";
+		return false;
+	}
+	const bool isPs14 = (ver == 0xFFFF0104u);
+
+	struct PsInst
+	{
+		uint32_t op = 0u;
+		bool coissue = false;
+		uint32_t dst = 0u;
+		uint32_t defIdx = 0u;
+		uint32_t defVals[4] = {};
+		std::vector<uint32_t> srcs;
+	};
+	struct PendingWrite
+	{
+		std::string tempName;
+		std::string dstName;
+		std::string mask;
+	};
+
+	std::vector<PsInst> parsed;
+	bool foundEnd = false;
+	uint32_t pos = 1u;
+	while (pos < dwordCount)
+	{
+		const uint32_t token = bytecode[pos++];
+		if (token == 0xFFFFu)
+		{
+			foundEnd = true;
+			break;
+		}
+		if ((token & 0x80000000u) != 0u)
+		{
+			outError = "unexpected parameter token in ps";
+			return false;
+		}
+		const uint32_t op = token & 0xFFFFu;
+		if (op == 0xFFFEu)
+		{
+			const uint32_t skip = (token >> 16) & 0x7FFFu;
+			if (pos + skip > dwordCount)
+			{
+				outError = "truncated comment in ps";
+				return false;
+			}
+			pos += skip;
+			continue;
+		}
+		if (op == 0xFFFDu || op == 0u)
+		{
+			continue;
+		}
+		if (op == 81u /* DEF */)
+		{
+			if (pos + 5u > dwordCount)
+			{
+				outError = "truncated def in ps";
+				return false;
+			}
+			PsInst inst;
+			inst.op = op;
+			inst.defIdx = vkGetRegIndex(bytecode[pos++]);
+			for (int k = 0; k < 4; ++k)
+			{
+				inst.defVals[k] = bytecode[pos++];
+			}
+			parsed.push_back(inst);
+			continue;
+		}
+		std::vector<uint32_t> params;
+		while (pos < dwordCount && (bytecode[pos] & 0x80000000u) != 0u)
+		{
+			params.push_back(bytecode[pos++]);
+		}
+		if (params.empty())
+		{
+			outError = "ps opcode missing dst";
+			return false;
+		}
+		PsInst inst;
+		inst.op = op;
+		inst.coissue = (token & 0x40000000u) != 0u;
+		inst.dst = params[0];
+		for (size_t k = 1u; k < params.size(); ++k)
+		{
+			inst.srcs.push_back(params[k]);
+		}
+		parsed.push_back(std::move(inst));
+	}
+	if (!foundEnd)
+	{
+		outError = "missing ps end token";
+		return false;
+	}
+
+	std::ostringstream ss;
+	ss << "#version 450\n\n"
+	   << "layout(location = 0) in vec4 v_color;\n"
+	   << "layout(location = 1) in vec2 v_uv0;\n"
+	   << "layout(location = 2) in vec2 v_uv1;\n"
+	   << "layout(location = 3) in vec2 v_uv2;\n"
+	   << "layout(location = 4) in vec2 v_uv3;\n"
+	   << "layout(location = 5) in float v_fog;\n\n"
+	   << "layout(set = 0, binding = 2) uniform sampler2D u_tex0;\n"
+	   << "layout(set = 0, binding = 3) uniform sampler2D u_tex1;\n"
+	   << "layout(set = 0, binding = 4) uniform sampler2D u_tex2;\n"
+	   << "layout(set = 0, binding = 5) uniform sampler2D u_tex3;\n\n"
+	   << "layout(set = 0, binding = 1, std140) uniform PsCustomUniforms\n{\n"
+	   << "    vec4 psConst[8];\n"
+	   << "    vec4 fogColor;\n"
+	   << "    uvec4 alphaParams;\n"
+	   << "    vec4 bumpEnvMat[4];\n"
+	   << "    vec4 bumpEnvLum[4];\n"
+	   << "    uvec4 texTransformFlags;\n"
+	   << "} u_ps;\n\n"
+	   << "layout(location = 0) out vec4 frag_color;\n\n"
+	   << "float saturate(float x) { return clamp(x, 0.0, 1.0); }\n"
+	   << "vec2 saturate(vec2 x) { return clamp(x, vec2(0.0), vec2(1.0)); }\n"
+	   << "vec3 saturate(vec3 x) { return clamp(x, vec3(0.0), vec3(1.0)); }\n"
+	   << "vec4 saturate(vec4 x) { return clamp(x, vec4(0.0), vec4(1.0)); }\n\n"
+	   << "bool alpha_compare(float val, float refVal, uint func)\n{\n"
+	   << "    if (func == 1u) return false;\n"
+	   << "    if (func == 2u) return val < refVal;\n"
+	   << "    if (func == 3u) return val == refVal;\n"
+	   << "    if (func == 4u) return val <= refVal;\n"
+	   << "    if (func == 5u) return val > refVal;\n"
+	   << "    if (func == 6u) return val != refVal;\n"
+	   << "    if (func == 7u) return val >= refVal;\n"
+	   << "    return true;\n}\n\n"
+	   << "void main()\n{\n"
+	   << "    vec4 ps_c[8];\n"
+	   << "    for (int i = 0; i < 8; ++i) ps_c[i] = u_ps.psConst[i];\n"
+	   << "    vec4 r0 = vec4(0.0, 0.0, 0.0, 1.0);\n"
+	   << "    vec4 r1 = vec4(0.0);\n"
+	   << "    vec4 r2 = vec4(0.0);\n"
+	   << "    vec4 r3 = vec4(0.0);\n"
+	   << "    vec4 r4 = vec4(0.0);\n"
+	   << "    vec4 r5 = vec4(0.0);\n"
+	   << "    vec4 t0 = vec4(v_uv0, 0.0, 1.0);\n"
+	   << "    vec4 t1 = vec4(v_uv1, 0.0, 1.0);\n"
+	   << "    vec4 t2 = vec4(v_uv2, 0.0, 1.0);\n"
+	   << "    vec4 t3 = vec4(v_uv3, 0.0, 1.0);\n";
+
+	std::vector<PendingWrite> pendingWrites;
+	auto flushPending = [&]() {
+		for (const PendingWrite &pw : pendingWrites)
+		{
+			ss << "    " << pw.dstName << "." << pw.mask << " = " << pw.tempName << "." << pw.mask << ";\n";
+		}
+		pendingWrites.clear();
+	};
+
+	uint32_t tempSeq = 0u;
+	for (size_t idx = 0u; idx < parsed.size(); ++idx)
+	{
+		const PsInst &inst = parsed[idx];
+		if (!inst.coissue && !pendingWrites.empty())
+		{
+			flushPending();
+		}
+		if (inst.op == 81u)
+		{
+			if (inst.defIdx < 8u)
+			{
+				ss << "    ps_c[" << inst.defIdx << "] = vec4("
+				   << vkFloatLiteral(inst.defVals[0]) << ", "
+				   << vkFloatLiteral(inst.defVals[1]) << ", "
+				   << vkFloatLiteral(inst.defVals[2]) << ", "
+				   << vkFloatLiteral(inst.defVals[3]) << ");\n";
+			}
+			continue;
+		}
+		const uint32_t dstRegIdx = vkGetRegIndex(inst.dst);
+		const std::string dstName = vkFormatPsDestName(inst.dst);
+		const std::string writeMask = vkFormatWriteMask((inst.dst >> 16) & 0xFu);
+
+		if (inst.op == 64u /* TEXCOORD */)
+		{
+			if (isPs14 && !inst.srcs.empty())
+			{
+				ss << "    " << dstName << "." << writeMask << " = (" << vkFormatPsSource(inst.srcs[0], true) << ")." << writeMask << ";\n";
+			}
+			else if (dstRegIdx < 4u)
+			{
+				ss << "    t" << dstRegIdx << " = vec4(v_uv" << dstRegIdx << ", 0.0, 1.0);\n";
+			}
+			continue;
+		}
+		if (inst.op == 65u /* TEXKILL */)
+		{
+			ss << "    if (any(lessThan(" << dstName << ".xyz, vec3(0.0)))) discard;\n";
+			continue;
+		}
+		if (inst.op == 66u /* TEX / TEXLD */)
+		{
+			if (isPs14 && !inst.srcs.empty() && dstRegIdx < 4u)
+			{
+				ss << "    " << dstName << " = texture(u_tex" << dstRegIdx << ", (" << vkFormatPsSource(inst.srcs[0], true) << ").xy);\n";
+			}
+			else if (dstRegIdx < 4u)
+			{
+				ss << "    t" << dstRegIdx << " = texture(u_tex" << dstRegIdx << ", v_uv" << dstRegIdx << ");\n";
+			}
+			continue;
+		}
+		if ((inst.op == 68u || inst.op == 69u) && dstRegIdx < 4u && !inst.srcs.empty())
+		{
+			const std::string bump = vkFormatPsSource(inst.srcs[0], isPs14);
+			const std::string sIdx = std::to_string(dstRegIdx);
+			ss << "    {\n"
+			   << "        vec4 _bump = " << bump << ";\n"
+			   << "        vec2 _duv = _bump.xy * 2.0 - 1.0;\n"
+			   << "        vec2 _uv = v_uv" << sIdx << " + vec2(_duv.x * u_ps.bumpEnvMat[" << sIdx << "].x + _duv.y * u_ps.bumpEnvMat[" << sIdx << "].z, _duv.x * u_ps.bumpEnvMat[" << sIdx << "].y + _duv.y * u_ps.bumpEnvMat[" << sIdx << "].w);\n"
+			   << "        t" << sIdx << " = texture(u_tex" << sIdx << ", _uv);\n";
+			if (inst.op == 69u)
+			{
+				ss << "        t" << sIdx << ".rgb *= saturate(_bump.z * u_ps.bumpEnvLum[" << sIdx << "].x + u_ps.bumpEnvLum[" << sIdx << "].y);\n";
+			}
+			ss << "    }\n";
+			continue;
+		}
+
+		auto arg = [&](size_t sIdx) -> std::string {
+			return sIdx < inst.srcs.size() ? vkFormatPsSource(inst.srcs[sIdx], isPs14) : "vec4(0.0)";
+		};
+		std::string rhs;
+		switch (inst.op)
+		{
+			case 1u:  rhs = arg(0); break;
+			case 2u:  rhs = "(" + arg(0) + " + " + arg(1) + ")"; break;
+			case 3u:  rhs = "(" + arg(0) + " - " + arg(1) + ")"; break;
+			case 4u:  rhs = "(" + arg(0) + " * " + arg(1) + " + " + arg(2) + ")"; break;
+			case 5u:  rhs = "(" + arg(0) + " * " + arg(1) + ")"; break;
+			case 8u:  rhs = "vec4(dot((" + arg(0) + ").xyz, (" + arg(1) + ").xyz))"; break;
+			case 9u:  rhs = "vec4(dot(" + arg(0) + ", " + arg(1) + "))"; break;
+			case 18u: rhs = "mix(" + arg(2) + ", " + arg(1) + ", " + arg(0) + ")"; break;
+			case 80u: rhs = "mix(" + arg(2) + ", " + arg(1) + ", greaterThan(vec4(" + arg(0) + "), vec4(0.5)))"; break;
+			case 88u: rhs = "mix(" + arg(2) + ", " + arg(1) + ", greaterThanEqual(vec4(" + arg(0) + "), vec4(0.0)))"; break;
+			default:
+				outError = "unsupported ps opcode " + std::to_string(inst.op);
+				return false;
+		}
+
+		const std::string modded = vkApplyPsResultModifiers(inst.dst, rhs);
+		const bool nextCoissue = (idx + 1u < parsed.size()) && parsed[idx + 1u].coissue;
+		if (inst.coissue || nextCoissue)
+		{
+			const std::string tmp = "co_tmp_" + std::to_string(tempSeq++);
+			ss << "    vec4 " << tmp << " = " << modded << ";\n";
+			pendingWrites.push_back({ tmp, dstName, writeMask });
+		}
+		else
+		{
+			ss << "    " << dstName << "." << writeMask << " = vec4(" << modded << ")." << writeMask << ";\n";
+		}
+	}
+	flushPending();
+
+	ss << "    r0 = saturate(r0);\n"
+	   << "    if (u_ps.alphaParams.z != 0u && !alpha_compare(r0.a, uintBitsToFloat(u_ps.alphaParams.x), u_ps.alphaParams.y)) discard;\n"
+	   << "    frag_color = vec4(mix(u_ps.fogColor.rgb, r0.rgb, v_fog), r0.a);\n"
+	   << "}\n";
+	outGlsl = ss.str();
+	return true;
+}
+
+bool translateD3D8VertexShaderToGLSL450(
+	const uint32_t *declaration,
+	uint32_t declDwords,
+	const uint32_t *function,
+	uint32_t funcDwords,
+	VulkanTranslatedVertexShader &outShader,
+	std::string &outError)
+{
+	outShader = {};
+	outError.clear();
+	if (!declaration || !function || declDwords < 1u || funcDwords < 2u)
+	{
+		outError = "invalid vs_1_x input";
+		return false;
+	}
+	if (function[0] != 0xFFFE0100u && function[0] != 0xFFFE0101u)
+	{
+		outError = "invalid vs_1_x version token";
+		return false;
+	}
+
+	uint32_t streamOffset = 0u;
+	bool hasStream = false;
+	bool declEnded = false;
+	for (uint32_t i = 0u; i < declDwords; ++i)
+	{
+		const uint32_t tok = declaration[i];
+		if (tok == 0xFFFFFFFFu)
+		{
+			declEnded = true;
+			break;
+		}
+		const uint32_t tokType = (tok >> 29) & 0x7u;
+		if (tokType == 1u)
+		{
+			if ((tok & 0x10000000u) != 0u || (tok & 0xFu) != 0u)
+			{
+				outError = "unsupported non-stream0 vs input";
+				return false;
+			}
+			hasStream = true;
+			streamOffset = 0u;
+			continue;
+		}
+		if (tokType != 2u || !hasStream)
+		{
+			outError = "unsupported vs declaration token";
+			return false;
+		}
+		if ((tok & 0x10000000u) != 0u)
+		{
+			streamOffset += ((tok >> 16) & 0xFu) * 4u;
+			continue;
+		}
+		const uint32_t dataType = (tok >> 16) & 0xFu;
+		uint32_t dataSize = 0u;
+		switch (dataType)
+		{
+			case 0u: dataSize = 4u; break;
+			case 1u: dataSize = 8u; break;
+			case 2u: dataSize = 12u; break;
+			case 3u: dataSize = 16u; break;
+			case 4u:
+			case 5u:
+			case 6u: dataSize = 4u; break;
+			case 7u: dataSize = 8u; break;
+			default:
+				outError = "unsupported vs declaration dataType";
+				return false;
+		}
+		outShader.inputs.push_back({ tok & 0xFu, dataType, streamOffset });
+		streamOffset += dataSize;
+	}
+	if (!declEnded)
+	{
+		outError = "missing vs declaration end";
+		return false;
+	}
+
+	struct VsInst
+	{
+		uint32_t op = 0u;
+		uint32_t dst = 0u;
+		std::vector<uint32_t> srcs;
+	};
+	std::vector<VsInst> parsed;
+	bool funcEnded = false;
+	uint32_t pos = 1u;
+	while (pos < funcDwords)
+	{
+		const uint32_t tok = function[pos++];
+		const uint32_t op = tok & 0xFFFFu;
+		if (op == 0xFFFFu)
+		{
+			funcEnded = true;
+			break;
+		}
+		if (op == 0xFFFEu)
+		{
+			const uint32_t skip = (tok >> 16) & 0x7FFFu;
+			if (pos + skip > funcDwords)
+			{
+				outError = "truncated vs comment";
+				return false;
+			}
+			pos += skip;
+			continue;
+		}
+		if (op == 0u) continue;
+		uint32_t srcCount = 0u;
+		switch (op)
+		{
+			case 1u: case 6u: case 7u: case 14u: case 15u: case 16u: case 19u: case 78u: case 79u:
+				srcCount = 1u;
+				break;
+			case 2u: case 3u: case 5u: case 8u: case 9u: case 10u: case 11u:
+			case 12u: case 13u: case 17u: case 20u: case 21u: case 22u: case 23u: case 24u:
+				srcCount = 2u;
+				break;
+			case 4u:
+				srcCount = 3u;
+				break;
+			default:
+				outError = "unsupported vs opcode " + std::to_string(op);
+				return false;
+		}
+		if (pos + 1u + srcCount > funcDwords)
+		{
+			outError = "truncated vs instruction";
+			return false;
+		}
+		VsInst inst;
+		inst.op = op;
+		inst.dst = function[pos++];
+		for (uint32_t s = 0u; s < srcCount; ++s)
+		{
+			inst.srcs.push_back(function[pos++]);
+		}
+		parsed.push_back(std::move(inst));
+	}
+	if (!funcEnded)
+	{
+		outError = "missing vs end token";
+		return false;
+	}
+
+	auto formatVsSource = [](uint32_t token, uint32_t constOffset) -> std::string {
+		const uint32_t type = vkGetRegType(token);
+		const uint32_t idx = vkGetRegIndex(token);
+		std::string base = "vec4(0.0)";
+		if (type == 0u && idx < 12u)
+		{
+			base = "r" + std::to_string(idx);
+		}
+		else if (type == 1u && idx < 16u)
+		{
+			base = "v" + std::to_string(idx);
+		}
+		else if (type == 2u)
+		{
+			const bool relative = (token & 0x2000u) != 0u;
+			if (relative)
+			{
+				base = "u_vs.vsConst[clamp(int(floor(a0.x + 0.5)) + " + std::to_string(idx + constOffset) + ", 0, 95)]";
+			}
+			else
+			{
+				const uint32_t cIdx = idx + constOffset;
+				base = (cIdx < 96u) ? ("u_vs.vsConst[" + std::to_string(cIdx) + "]") : "vec4(0.0)";
+			}
+		}
+		else if (type == 3u)
+		{
+			base = "a0";
+		}
+		std::string expr = base + vkFormatSwizzle(token);
+		if (((token >> 24) & 0xFu) == 1u)
+		{
+			expr = "(-" + expr + ")";
+		}
+		return expr;
+	};
+
+	auto formatVsDest = [](uint32_t token, bool &outWroteFog) -> std::string {
+		const uint32_t type = vkGetRegType(token);
+		const uint32_t idx = vkGetRegIndex(token);
+		if (type == 0u && idx < 12u) return "r" + std::to_string(idx);
+		if (type == 3u) return "a0";
+		if (type == 4u)
+		{
+			if (idx == 0u) return "oPos";
+			if (idx == 1u)
+			{
+				if ((token & 0x00010000u) != 0u) outWroteFog = true;
+				return "oFog";
+			}
+			if (idx == 2u) return "oPts";
+		}
+		if (type == 5u && idx < 2u) return "oD" + std::to_string(idx);
+		if (type == 6u && idx < 8u) return "oT" + std::to_string(idx);
+		return "vs_discard_out";
+	};
+
+	std::ostringstream ss;
+	ss << "#version 450\n\n";
+	if (outShader.inputs.empty())
+	{
+		ss << "layout(location = 0) in vec4 a_v0;\n";
+	}
+	else
+	{
+		for (const auto &el : outShader.inputs)
+		{
+			ss << "layout(location = " << el.regIndex << ") in vec4 a_v" << el.regIndex << ";\n";
+		}
+	}
+	ss << "\nlayout(set = 0, binding = 0, std140) uniform VsCustomUniforms\n{\n"
+	   << "    vec4 vsConst[96];\n"
+	   << "    vec4 viewport;\n"
+	   << "    uvec4 flags;\n"
+	   << "} u_vs;\n\n"
+	   << "layout(location = 0) out vec4 v_color;\n"
+	   << "layout(location = 1) out vec2 v_uv0;\n"
+	   << "layout(location = 2) out vec2 v_uv1;\n"
+	   << "layout(location = 3) out vec2 v_uv2;\n"
+	   << "layout(location = 4) out vec2 v_uv3;\n"
+	   << "layout(location = 5) out float v_fog;\n\n"
+	   << "void main()\n{\n";
+
+	for (const auto &el : outShader.inputs)
+	{
+		if (el.dataType == 4u)
+		{
+			ss << "    vec4 v" << el.regIndex << " = a_v" << el.regIndex << ".zyxw;\n";
+		}
+		else if (el.dataType == 5u)
+		{
+			ss << "    vec4 v" << el.regIndex << " = a_v" << el.regIndex << " * 255.0;\n";
+		}
+		else if (el.dataType == 6u)
+		{
+			ss << "    vec4 v" << el.regIndex << " = vec4(a_v" << el.regIndex << ".xy * 32767.0, 0.0, 1.0);\n";
+		}
+		else if (el.dataType == 7u)
+		{
+			ss << "    vec4 v" << el.regIndex << " = a_v" << el.regIndex << " * 32767.0;\n";
+		}
+		else
+		{
+			ss << "    vec4 v" << el.regIndex << " = a_v" << el.regIndex << ";\n";
+		}
+	}
+	for (uint32_t r = 0u; r < 12u; ++r)
+	{
+		ss << "    vec4 r" << r << " = vec4(0.0);\n";
+	}
+	ss << "    vec4 a0 = vec4(0.0);\n"
+	   << "    vec4 oPos = vec4(0.0, 0.0, 0.0, 1.0);\n"
+	   << "    vec4 oFog = vec4(1.0);\n"
+	   << "    vec4 oPts = vec4(1.0);\n"
+	   << "    vec4 oD0 = vec4(1.0);\n"
+	   << "    vec4 oD1 = vec4(0.0);\n";
+	for (uint32_t t = 0u; t < 8u; ++t)
+	{
+		ss << "    vec4 oT" << t << " = vec4(0.0, 0.0, 0.0, 1.0);\n";
+	}
+	ss << "    vec4 vs_discard_out = vec4(0.0);\n";
+
+	bool wroteFog = false;
+	for (const VsInst &inst : parsed)
+	{
+		const std::string dstName = formatVsDest(inst.dst, wroteFog);
+		const uint32_t maskBits = (inst.dst >> 16) & 0xFu;
+		const std::string writeMask = vkFormatWriteMask(maskBits);
+		auto arg = [&](size_t idx, uint32_t off = 0u) -> std::string {
+			return idx < inst.srcs.size() ? formatVsSource(inst.srcs[idx], off) : "vec4(0.0)";
+		};
+
+		if (inst.op >= 20u && inst.op <= 24u)
+		{
+			const uint32_t rows = (inst.op == 20u || inst.op == 22u) ? 4u : (inst.op == 24u ? 2u : 3u);
+			const uint32_t cols = (inst.op == 20u || inst.op == 21u) ? 4u : 3u;
+			static constexpr char kCh[4] = { 'x', 'y', 'z', 'w' };
+			ss << "    {\n        vec4 _v = " << arg(0) << ";\n";
+			for (uint32_t row = 0u; row < rows; ++row)
+			{
+				const uint32_t bit = 1u << row;
+				if (maskBits != 0u && (maskBits & bit) == 0u) continue;
+				const std::string swz = (cols == 4u) ? "" : ".xyz";
+				ss << "        " << dstName << "." << kCh[row] << " = dot(_v" << swz << ", (" << arg(1, row) << ")" << swz << ");\n";
+			}
+			ss << "    }\n";
+			continue;
+		}
+
+		std::string rhs;
+		switch (inst.op)
+		{
+			case 1u:  rhs = arg(0); break;
+			case 2u:  rhs = "(" + arg(0) + " + " + arg(1) + ")"; break;
+			case 3u:  rhs = "(" + arg(0) + " - " + arg(1) + ")"; break;
+			case 4u:  rhs = "(" + arg(0) + " * " + arg(1) + " + " + arg(2) + ")"; break;
+			case 5u:  rhs = "(" + arg(0) + " * " + arg(1) + ")"; break;
+			case 6u:  rhs = "{ float _d = (" + arg(0) + ").w; float _r = (abs(_d) > 1.0e-20) ? (1.0 / _d) : ((_d < 0.0) ? -1.0e20 : 1.0e20); " + dstName + "." + writeMask + " = vec4(_r)." + writeMask + "; }"; break;
+			case 7u:  rhs = "{ float _a = abs((" + arg(0) + ").w); float _r = (_a > 1.0e-20) ? inversesqrt(_a) : 1.0e20; " + dstName + "." + writeMask + " = vec4(_r)." + writeMask + "; }"; break;
+			case 8u:  rhs = "vec4(dot((" + arg(0) + ").xyz, (" + arg(1) + ").xyz))"; break;
+			case 9u:  rhs = "vec4(dot(" + arg(0) + ", " + arg(1) + "))"; break;
+			case 10u: rhs = "min(" + arg(0) + ", " + arg(1) + ")"; break;
+			case 11u: rhs = "max(" + arg(0) + ", " + arg(1) + ")"; break;
+			case 12u: rhs = "mix(vec4(0.0), vec4(1.0), lessThan(" + arg(0) + ", " + arg(1) + "))"; break;
+			case 13u: rhs = "mix(vec4(0.0), vec4(1.0), greaterThanEqual(" + arg(0) + ", " + arg(1) + "))"; break;
+			case 14u:
+			case 78u: rhs = "{ float _w = (" + arg(0) + ").w; float _fl = floor(_w); vec4 _e = vec4(exp2(_fl), _w - _fl, exp2(_w), 1.0); " + dstName + "." + writeMask + " = _e." + writeMask + "; }"; break;
+			case 15u:
+			case 79u: rhs = "{ float _v = abs((" + arg(0) + ").w); vec4 _l = (_v > 1.0e-20) ? vec4(floor(log2(_v)), _v / exp2(floor(log2(_v))), log2(_v), 1.0) : vec4(-1.0e20, 1.0, -1.0e20, 1.0); " + dstName + "." + writeMask + " = _l." + writeMask + "; }"; break;
+			case 16u: rhs = "{ vec4 _s = " + arg(0) + "; float _p = clamp(_s.w, -127.9961, 127.9961); vec4 _lt = vec4(1.0, max(_s.x, 0.0), (_s.x > 0.0 && _s.y > 0.0) ? pow(_s.y, _p) : 0.0, 1.0); " + dstName + "." + writeMask + " = _lt." + writeMask + "; }"; break;
+			case 17u: rhs = "{ vec4 _a = " + arg(0) + "; vec4 _b = " + arg(1) + "; vec4 _ds = vec4(1.0, _a.y * _b.y, _a.z, _b.w); " + dstName + "." + writeMask + " = _ds." + writeMask + "; }"; break;
+			case 19u: rhs = "fract(" + arg(0) + ")"; break;
+			default:
+				outError = "unhandled vs opcode " + std::to_string(inst.op);
+				return false;
+		}
+		if (inst.op == 6u || inst.op == 7u || inst.op == 14u || inst.op == 78u || inst.op == 15u || inst.op == 79u || inst.op == 16u || inst.op == 17u)
+		{
+			ss << "    " << rhs << "\n";
+		}
+		else
+		{
+			ss << "    " << dstName << "." << writeMask << " = vec4(" << rhs << ")." << writeMask << ";\n";
+		}
+	}
+
+	ss << "    if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0)\n    {\n"
+	   << "        oPos.x += oPos.w / u_vs.viewport.z;\n"
+	   << "        oPos.y -= oPos.w / u_vs.viewport.w;\n    }\n"
+	   << "    gl_Position = vec4(oPos.x, -oPos.y, oPos.z, oPos.w);\n"
+	   << "    v_color = clamp(oD0, vec4(0.0), vec4(1.0));\n"
+	   << "    v_uv0 = oT0.xy;\n"
+	   << "    v_uv1 = oT1.xy;\n"
+	   << "    v_uv2 = oT2.xy;\n"
+	   << "    v_uv3 = oT3.xy;\n"
+	   << "    v_fog = " << (wroteFog ? "((u_vs.flags.x != 0u) ? clamp(oFog.x, 0.0, 1.0) : 1.0)" : "1.0") << ";\n"
+	   << "}\n";
+	outShader.glsl450 = ss.str();
+	return true;
 }
 
 } // namespace Vulkan

@@ -52,6 +52,18 @@ public:
 	bool resetDevice(const RHI::GfxSwapchainDesc &desc) override;
 	bool canSubmitFrame() const override;
 
+	bool supportsCustomPixelShaders() const override;
+	RHI::PixelShaderHandle createPixelShader(const uint32_t *bytecode, uint32_t dwordCount) override;
+	void destroyPixelShader(RHI::PixelShaderHandle handle) override;
+
+	bool supportsCustomVertexShaders() const override;
+	RHI::VertexShaderHandle createVertexShader(
+		const uint32_t *declaration,
+		uint32_t declDwords,
+		const uint32_t *function,
+		uint32_t funcDwords) override;
+	void destroyVertexShader(RHI::VertexShaderHandle handle) override;
+
 	static bool canSubmitFrameActive();
 
 	RHI::TextureHandle createTexture(const RHI::GfxTextureDesc &desc) override;

@@ -36,6 +36,10 @@
 #include <SDL3/SDL_vulkan.h>
 #endif
 
+#if defined(SAGE_VULKAN_HAS_SHADERC)
+#include <shaderc/shaderc.hpp>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -132,6 +136,8 @@ struct RenderPassKeyHash
 struct PipelineKey
 {
 	bool isFfp = false;
+	RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader;
+	RHI::PixelShaderHandle customPixelShader = RHI::kInvalidPixelShader;
 	uint32_t colorFormat = 0u;
 	uint32_t depthFormat = 0u;
 	uint8_t sampleCount = 1u;
@@ -159,6 +165,8 @@ struct PipelineKey
 	bool operator==(const PipelineKey &other) const
 	{
 		if (isFfp != other.isFfp ||
+			customVertexShader != other.customVertexShader ||
+			customPixelShader != other.customPixelShader ||
 			colorFormat != other.colorFormat ||
 			depthFormat != other.depthFormat ||
 			sampleCount != other.sampleCount ||
@@ -184,9 +192,13 @@ struct PipelineKey
 		{
 			return false;
 		}
-		if (!isFfp)
+		if (!isFfp && customVertexShader == RHI::kInvalidVertexShader)
 		{
 			return true;
+		}
+		if (customVertexShader != RHI::kInvalidVertexShader)
+		{
+			return layout.stride == other.layout.stride;
 		}
 		if (layout.fvfKey != other.layout.fvfKey ||
 			layout.stride != other.layout.stride ||
@@ -218,6 +230,8 @@ struct PipelineKeyHash
 			h *= 1099511628211ull;
 		};
 		mix(key.isFfp ? 1ull : 0ull);
+		mix(key.customVertexShader);
+		mix(key.customPixelShader);
 		mix(key.colorFormat);
 		mix(key.depthFormat);
 		mix(key.sampleCount);
@@ -349,6 +363,7 @@ struct DescriptorKey
 {
 	VkBuffer vsBuffer = VK_NULL_HANDLE;
 	VkBuffer psBuffer = VK_NULL_HANDLE;
+	VkDeviceSize psRange = sizeof(RHI::GfxCombinerUniforms);
 	std::array<VkImageView, 4> views = {};
 	std::array<VkSampler, 4> samplers = {};
 
@@ -356,6 +371,7 @@ struct DescriptorKey
 	{
 		return vsBuffer == other.vsBuffer &&
 			psBuffer == other.psBuffer &&
+			psRange == other.psRange &&
 			views == other.views &&
 			samplers == other.samplers;
 	}
@@ -369,6 +385,8 @@ struct DescriptorKeyHash
 		h ^= reinterpret_cast<uint64_t>(k.vsBuffer);
 		h *= 1099511628211ull;
 		h ^= reinterpret_cast<uint64_t>(k.psBuffer);
+		h *= 1099511628211ull;
+		h ^= static_cast<uint64_t>(k.psRange);
 		h *= 1099511628211ull;
 		for (size_t i = 0u; i < 4u; ++i)
 		{
@@ -800,6 +818,18 @@ struct VulkanBackend::Impl
 	std::unordered_map<RenderPassKey, VkRenderPass, RenderPassKeyHash> renderPassCache;
 	std::unordered_map<FramebufferKey, VkFramebuffer, FramebufferKeyHash> framebufferCache;
 	std::unordered_map<PipelineKey, VkPipeline, PipelineKeyHash> pipelineCache;
+	struct VkCustomVertexShader
+	{
+		VkShaderModule module = VK_NULL_HANDLE;
+		std::vector<VulkanVsInputElement> inputs;
+	};
+	std::unordered_map<RHI::VertexShaderHandle, VkCustomVertexShader> customVertexShaders;
+	std::unordered_map<RHI::PixelShaderHandle, VkShaderModule> customPixelShaders;
+	RHI::VertexShaderHandle nextVertexShaderHandle = 1u;
+	RHI::PixelShaderHandle nextPixelShaderHandle = 1u;
+#if defined(SAGE_VULKAN_HAS_SHADERC)
+	shaderc::Compiler shaderCompiler;
+#endif
 	RHI::TextureHandle nextTextureHandle = 1u;
 	RHI::BufferHandle nextBufferHandle = 1u;
 
@@ -1809,19 +1839,70 @@ struct VulkanBackend::Impl
 			return it->second;
 		}
 
+		VkShaderModule vsMod = key.isFfp ? ffpVertMod : canonicalVertMod;
+		const VkCustomVertexShader *customVsEntry = nullptr;
+		if (key.customVertexShader != RHI::kInvalidVertexShader)
+		{
+			const auto vsIt = customVertexShaders.find(key.customVertexShader);
+			if (vsIt == customVertexShaders.end() || !vsIt->second.module)
+			{
+				return VK_NULL_HANDLE;
+			}
+			vsMod = vsIt->second.module;
+			customVsEntry = &vsIt->second;
+		}
+		VkShaderModule psMod = combinerFragMod;
+		if (key.customPixelShader != RHI::kInvalidPixelShader)
+		{
+			const auto psIt = customPixelShaders.find(key.customPixelShader);
+			if (psIt == customPixelShaders.end() || !psIt->second)
+			{
+				return VK_NULL_HANDLE;
+			}
+			psMod = psIt->second;
+		}
+
 		VkPipelineShaderStageCreateInfo stages[2] = {};
 		stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-		stages[0].module = key.isFfp ? ffpVertMod : canonicalVertMod;
+		stages[0].module = vsMod;
 		stages[0].pName = "main";
 		stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-		stages[1].module = combinerFragMod;
+		stages[1].module = psMod;
 		stages[1].pName = "main";
 
 		std::vector<VkVertexInputBindingDescription> bindings;
 		std::vector<VkVertexInputAttributeDescription> attrs;
-		if (!key.isFfp)
+		if (customVsEntry)
+		{
+			bindings.push_back({ 0u, key.layout.stride > 0u ? key.layout.stride : 16u, VK_VERTEX_INPUT_RATE_VERTEX });
+			if (customVsEntry->inputs.empty())
+			{
+				attrs.push_back({ 0u, 0u, VK_FORMAT_R32G32B32_SFLOAT, 0u });
+			}
+			else
+			{
+				for (const VulkanVsInputElement &el : customVsEntry->inputs)
+				{
+					VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT;
+					switch (el.dataType)
+					{
+						case 0u: fmt = VK_FORMAT_R32_SFLOAT; break;
+						case 1u: fmt = VK_FORMAT_R32G32_SFLOAT; break;
+						case 2u: fmt = VK_FORMAT_R32G32B32_SFLOAT; break;
+						case 3u: fmt = VK_FORMAT_R32G32B32A32_SFLOAT; break;
+						case 4u:
+						case 5u: fmt = VK_FORMAT_R8G8B8A8_UNORM; break;
+						case 6u: fmt = VK_FORMAT_R16G16_SNORM; break;
+						case 7u: fmt = VK_FORMAT_R16G16B16A16_SNORM; break;
+						default: break;
+					}
+					attrs.push_back({ el.regIndex, 0u, fmt, el.offset });
+				}
+			}
+		}
+		else if (!key.isFfp)
 		{
 			bindings.push_back({ 0u, static_cast<uint32_t>(sizeof(RHI::GfxCanonicalVertex)), VK_VERTEX_INPUT_RATE_VERTEX });
 			attrs.push_back({ 0u, 0u, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(RHI::GfxCanonicalVertex, position)) });
@@ -2095,6 +2176,9 @@ struct VulkanBackend::Impl
 		DescriptorKey dkey;
 		dkey.vsBuffer = vsBuffer;
 		dkey.psBuffer = psBuffer;
+		dkey.psRange = (bindings.pixelShader != RHI::kInvalidPixelShader)
+			? sizeof(VulkanCustomPsUniformBlock)
+			: sizeof(RHI::GfxCombinerUniforms);
 		for (uint32_t stage = 0u; stage < 4u; ++stage)
 		{
 			VkImageView view = whiteTexture.view;
@@ -2154,7 +2238,7 @@ struct VulkanBackend::Impl
 		}
 
 		VkDescriptorBufferInfo vsBufInfo = { vsBuffer, 0u, sizeof(VulkanVertexUniformBlock) };
-		VkDescriptorBufferInfo psBufInfo = { psBuffer, 0u, sizeof(RHI::GfxCombinerUniforms) };
+		VkDescriptorBufferInfo psBufInfo = { psBuffer, 0u, dkey.psRange };
 		VkDescriptorImageInfo imgInfos[4] = {};
 		for (uint32_t s = 0u; s < 4u; ++s)
 		{
@@ -2198,10 +2282,14 @@ struct VulkanBackend::Impl
 		const RHI::GfxPipelineState &pipeline,
 		const RHI::GfxVertexLayout *vertexLayout,
 		const RHI::GfxDrawBindings &bindings,
-		const RHI::GfxVertexUniforms *vertexUniforms)
+		const RHI::GfxVertexUniforms *vertexUniforms,
+		RHI::VertexShaderHandle customVertexShader,
+		const std::array<std::array<float, 4>, 96> *customVsConstants)
 	{
 		PipelineKey pkey;
 		pkey.isFfp = isFfp;
+		pkey.customVertexShader = customVertexShader;
+		pkey.customPixelShader = bindings.pixelShader;
 		pkey.colorFormat = static_cast<uint32_t>(activeColorFormat);
 		pkey.depthFormat = static_cast<uint32_t>(activeDepthFormat);
 		pkey.sampleCount = activeSampleCount;
@@ -2230,7 +2318,7 @@ struct VulkanBackend::Impl
 			pkey.stencilDepthFail = static_cast<uint8_t>(pipeline.stencilDepthFail);
 			pkey.stencilPass = static_cast<uint8_t>(pipeline.stencilPass);
 		}
-		if (isFfp && vertexLayout)
+		if ((isFfp || customVertexShader != RHI::kInvalidVertexShader) && vertexLayout)
 		{
 			pkey.layout = *vertexLayout;
 		}
@@ -2294,7 +2382,29 @@ struct VulkanBackend::Impl
 		}
 
 		bool dynOffsetChanged = false;
-		if (isFfp && vertexUniforms)
+		if (customVertexShader != RHI::kInvalidVertexShader && vertexUniforms)
+		{
+			VulkanCustomVsUniformBlock customVsBlock;
+			if (customVsConstants)
+			{
+				std::memcpy(customVsBlock.vsConst, customVsConstants->data(), sizeof(customVsBlock.vsConst));
+			}
+			std::memcpy(customVsBlock.viewport, vertexUniforms->viewport, sizeof(customVsBlock.viewport));
+			customVsBlock.flags[0] = vertexUniforms->fogEnable;
+			VkBuffer buf = VK_NULL_HANDLE;
+			uint32_t offset = 0u;
+			void *mapped = nullptr;
+			if (!allocateUniformSlice(sizeof(VulkanVertexUniformBlock), buf, offset, mapped))
+			{
+				return false;
+			}
+			std::memcpy(mapped, &customVsBlock, sizeof(customVsBlock));
+			boundVsUboBuffer = buf;
+			boundVsUboOffset = offset;
+			hasLastVertexBlock = false;
+			dynOffsetChanged = true;
+		}
+		else if (isFfp && vertexUniforms)
 		{
 			const uint32_t fvfFlags = fvfFlagsFromLayout(*vertexLayout);
 			const bool versionSkip = (hasLastVertexBlock &&
@@ -2328,7 +2438,36 @@ struct VulkanBackend::Impl
 			}
 		}
 
-		if (!hasLastCombinerUniforms || boundPsUboOffset == UINT32_MAX ||
+		if (bindings.pixelShader != RHI::kInvalidPixelShader)
+		{
+			VulkanCustomPsUniformBlock psCustomBlock;
+			std::memcpy(psCustomBlock.psConst, bindings.pixelShaderConstants.data(), sizeof(psCustomBlock.psConst));
+			std::memcpy(psCustomBlock.fogColor, bindings.uniforms.fogColor, sizeof(psCustomBlock.fogColor));
+			psCustomBlock.alphaParams[0] = floatToBits(bindings.uniforms.alphaRef);
+			psCustomBlock.alphaParams[1] = bindings.uniforms.alphaFunc;
+			psCustomBlock.alphaParams[2] = bindings.uniforms.alphaTestEnable;
+			psCustomBlock.alphaParams[3] = 0u;
+			for (size_t s = 0u; s < 4u; ++s)
+			{
+				std::memcpy(psCustomBlock.bumpEnvMat[s], bindings.bumpEnvMat[s].data(), sizeof(psCustomBlock.bumpEnvMat[s]));
+				psCustomBlock.bumpEnvLum[s][0] = bindings.bumpEnvLum[s][0];
+				psCustomBlock.bumpEnvLum[s][1] = bindings.bumpEnvLum[s][1];
+				psCustomBlock.texTransformFlags[s] = bindings.texTransformFlags[s];
+			}
+			VkBuffer buf = VK_NULL_HANDLE;
+			uint32_t offset = 0u;
+			void *mapped = nullptr;
+			if (!allocateUniformSlice(sizeof(VulkanCustomPsUniformBlock), buf, offset, mapped))
+			{
+				return false;
+			}
+			std::memcpy(mapped, &psCustomBlock, sizeof(psCustomBlock));
+			boundPsUboBuffer = buf;
+			boundPsUboOffset = offset;
+			hasLastCombinerUniforms = false;
+			dynOffsetChanged = true;
+		}
+		else if (!hasLastCombinerUniforms || boundPsUboOffset == UINT32_MAX ||
 			std::memcmp(&bindings.uniforms, &lastCombinerUniforms, sizeof(bindings.uniforms)) != 0)
 		{
 			VkBuffer buf = VK_NULL_HANDLE;
@@ -2433,6 +2572,19 @@ struct VulkanBackend::Impl
 				if (pso) vk.vkDestroyPipeline(device, pso, nullptr);
 			}
 			pipelineCache.clear();
+
+			for (auto &[handle, cvs] : customVertexShaders)
+			{
+				(void)handle;
+				if (cvs.module) vk.vkDestroyShaderModule(device, cvs.module, nullptr);
+			}
+			customVertexShaders.clear();
+			for (auto &[handle, cps] : customPixelShaders)
+			{
+				(void)handle;
+				if (cps) vk.vkDestroyShaderModule(device, cps, nullptr);
+			}
+			customPixelShaders.clear();
 
 			for (auto &[key, fb] : framebufferCache)
 			{
@@ -3264,6 +3416,158 @@ bool VulkanBackend::resetDevice(const RHI::GfxSwapchainDesc &desc)
 	m_impl->targetHeight = m_impl->swapchainDesc.height;
 	m_impl->currentViewport = { 0u, 0u, m_impl->targetWidth, m_impl->targetHeight, 0.0f, 1.0f };
 	return true;
+}
+
+bool VulkanBackend::supportsCustomPixelShaders() const
+{
+#if defined(SAGE_VULKAN_HAS_SHADERC)
+	return true;
+#else
+	return false;
+#endif
+}
+
+RHI::PixelShaderHandle VulkanBackend::createPixelShader(const uint32_t *bytecode, uint32_t dwordCount)
+{
+#if defined(SAGE_VULKAN_HAS_SHADERC)
+	if (!m_impl->deviceReady)
+	{
+		return RHI::kInvalidPixelShader;
+	}
+	std::string glsl;
+	std::string err;
+	if (!translateD3D8PixelShaderToGLSL450(bytecode, dwordCount, glsl, err))
+	{
+		fprintf(stderr, "WARNING: VulkanBackend::createPixelShader translation failed: %s\n", err.c_str());
+		fflush(stderr);
+		return RHI::kInvalidPixelShader;
+	}
+	shaderc::CompileOptions options;
+	options.SetOptimizationLevel(shaderc_optimization_level_performance);
+	options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_1);
+	const shaderc::SpvCompilationResult result = m_impl->shaderCompiler.CompileGlslToSpv(
+		glsl, shaderc_fragment_shader, "d3d8_ps.frag", options);
+	if (result.GetCompilationStatus() != shaderc_compilation_status_success)
+	{
+		fprintf(stderr, "WARNING: VulkanBackend::createPixelShader shaderc failed: %s\n", result.GetErrorMessage().c_str());
+		fflush(stderr);
+		return RHI::kInvalidPixelShader;
+	}
+	const std::vector<uint32_t> spirv(result.cbegin(), result.cend());
+	VkShaderModuleCreateInfo smci = {};
+	smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+	smci.codeSize = spirv.size() * sizeof(uint32_t);
+	smci.pCode = spirv.data();
+	VkShaderModule mod = VK_NULL_HANDLE;
+	if (m_impl->vk.vkCreateShaderModule(m_impl->device, &smci, nullptr, &mod) != VK_SUCCESS || !mod)
+	{
+		return RHI::kInvalidPixelShader;
+	}
+	const RHI::PixelShaderHandle handle = m_impl->nextPixelShaderHandle++;
+	m_impl->customPixelShaders.emplace(handle, mod);
+	return handle;
+#else
+	(void)bytecode;
+	(void)dwordCount;
+	return RHI::kInvalidPixelShader;
+#endif
+}
+
+void VulkanBackend::destroyPixelShader(RHI::PixelShaderHandle handle)
+{
+	const auto it = m_impl->customPixelShaders.find(handle);
+	if (it == m_impl->customPixelShaders.end())
+	{
+		return;
+	}
+	if (m_impl->device)
+	{
+		m_impl->vk.vkDeviceWaitIdle(m_impl->device);
+		if (it->second)
+		{
+			m_impl->vk.vkDestroyShaderModule(m_impl->device, it->second, nullptr);
+		}
+	}
+	m_impl->customPixelShaders.erase(it);
+}
+
+bool VulkanBackend::supportsCustomVertexShaders() const
+{
+#if defined(SAGE_VULKAN_HAS_SHADERC)
+	return true;
+#else
+	return false;
+#endif
+}
+
+RHI::VertexShaderHandle VulkanBackend::createVertexShader(
+	const uint32_t *declaration,
+	uint32_t declDwords,
+	const uint32_t *function,
+	uint32_t funcDwords)
+{
+#if defined(SAGE_VULKAN_HAS_SHADERC)
+	if (!m_impl->deviceReady)
+	{
+		return RHI::kInvalidVertexShader;
+	}
+	VulkanTranslatedVertexShader translated;
+	std::string err;
+	if (!translateD3D8VertexShaderToGLSL450(declaration, declDwords, function, funcDwords, translated, err))
+	{
+		fprintf(stderr, "WARNING: VulkanBackend::createVertexShader translation failed: %s\n", err.c_str());
+		fflush(stderr);
+		return RHI::kInvalidVertexShader;
+	}
+	shaderc::CompileOptions options;
+	options.SetOptimizationLevel(shaderc_optimization_level_performance);
+	options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_1);
+	const shaderc::SpvCompilationResult result = m_impl->shaderCompiler.CompileGlslToSpv(
+		translated.glsl450, shaderc_vertex_shader, "d3d8_vs.vert", options);
+	if (result.GetCompilationStatus() != shaderc_compilation_status_success)
+	{
+		fprintf(stderr, "WARNING: VulkanBackend::createVertexShader shaderc failed: %s\n", result.GetErrorMessage().c_str());
+		fflush(stderr);
+		return RHI::kInvalidVertexShader;
+	}
+	const std::vector<uint32_t> spirv(result.cbegin(), result.cend());
+	VkShaderModuleCreateInfo smci = {};
+	smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+	smci.codeSize = spirv.size() * sizeof(uint32_t);
+	smci.pCode = spirv.data();
+	VkShaderModule mod = VK_NULL_HANDLE;
+	if (m_impl->vk.vkCreateShaderModule(m_impl->device, &smci, nullptr, &mod) != VK_SUCCESS || !mod)
+	{
+		return RHI::kInvalidVertexShader;
+	}
+	const RHI::VertexShaderHandle handle = m_impl->nextVertexShaderHandle++;
+	m_impl->customVertexShaders.emplace(handle, Impl::VkCustomVertexShader{ mod, std::move(translated.inputs) });
+	return handle;
+#else
+	(void)declaration;
+	(void)declDwords;
+	(void)function;
+	(void)funcDwords;
+	return RHI::kInvalidVertexShader;
+#endif
+}
+
+void VulkanBackend::destroyVertexShader(RHI::VertexShaderHandle handle)
+{
+	const auto it = m_impl->customVertexShaders.find(handle);
+	if (it == m_impl->customVertexShaders.end())
+	{
+		return;
+	}
+	if (m_impl->device)
+	{
+		m_impl->vk.vkDeviceWaitIdle(m_impl->device);
+		if (it->second.module)
+		{
+			m_impl->vk.vkDestroyShaderModule(m_impl->device, it->second.module, nullptr);
+		}
+	}
+	m_impl->customVertexShaders.erase(it);
 }
 
 RHI::TextureHandle VulkanBackend::createTexture(const RHI::GfxTextureDesc &desc)
@@ -4553,7 +4857,7 @@ bool VulkanBackend::drawVertices(
 		return false;
 	}
 
-	if (!m_impl->bindPipelineAndDescriptors(false, pipeline, nullptr, bindings, nullptr))
+	if (!m_impl->bindPipelineAndDescriptors(false, pipeline, nullptr, bindings, nullptr, RHI::kInvalidVertexShader, nullptr))
 	{
 		return false;
 	}
@@ -4635,7 +4939,8 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		ibIt->second.pool[ibIt->second.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
 	}
 
-	if (!m_impl->bindPipelineAndDescriptors(true, draw.pipeline, &draw.vertexLayout, draw.bindings, &draw.vertexUniforms))
+	const bool isCustomVs = (draw.vertexShader != RHI::kInvalidVertexShader);
+	if (!m_impl->bindPipelineAndDescriptors(!isCustomVs, draw.pipeline, &draw.vertexLayout, draw.bindings, &draw.vertexUniforms, draw.vertexShader, draw.vertexShaderConstants))
 	{
 		return false;
 	}
@@ -4644,7 +4949,18 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	vbIt->second.pool[vbIt->second.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
 	VkBuffer vb = vbIt->second.active.buffer;
 
-	if (m_impl->boundVB != vb || m_impl->boundVBOffset != draw.vertexOffsetBytes || !m_impl->defaultAttrBound)
+	if (isCustomVs)
+	{
+		if (m_impl->boundVB != vb || m_impl->boundVBOffset != draw.vertexOffsetBytes || m_impl->defaultAttrBound)
+		{
+			const VkDeviceSize offset = draw.vertexOffsetBytes;
+			m_impl->vk.vkCmdBindVertexBuffers(cmd, 0u, 1u, &vb, &offset);
+			m_impl->boundVB = vb;
+			m_impl->boundVBOffset = draw.vertexOffsetBytes;
+			m_impl->defaultAttrBound = false;
+		}
+	}
+	else if (m_impl->boundVB != vb || m_impl->boundVBOffset != draw.vertexOffsetBytes || !m_impl->defaultAttrBound)
 	{
 		const VkBuffer vbs[2] = { vb, m_impl->defaultAttrBuffer.buffer };
 		const VkDeviceSize offsets[2] = { draw.vertexOffsetBytes, 0u };
