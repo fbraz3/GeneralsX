@@ -84,7 +84,11 @@ W3DPostProcess::~W3DPostProcess()
 {
 	DX8Wrapper::RemoveCleanupHook(this);
 	releaseResources();
+	releaseShaders();
+}
 
+void W3DPostProcess::releaseShaders()
+{
 	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
 	if (pDev)
 	{

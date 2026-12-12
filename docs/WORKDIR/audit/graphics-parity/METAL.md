@@ -113,7 +113,7 @@ Apply these concrete lessons learned when upgrading `Core/Drivers/Graphics/Metal
 ## 7. Prioritized Remediation Checklist (`Metal`)
 
 > [!NOTE]
-> **Implementation Status (`MetalShaders.cpp` MSVC `/W3 /WX` Compile-Verified; `MetalBackend.mm` Awaiting macOS Xcode Build & Runtime Testing)**: All P0, P1, and core P2/P3 parity items below are implemented in `Core/Drivers/Graphics/Metal/` (`MetalShaders.{h,cpp}`, `MetalBackend.{h,mm}`, `MetalGraphicsDriver.cpp`, commit `d164bec7b`). Objective-C++ compilation (`MetalBackend.mm`), Metal GPU execution, ProMotion / Retina validation, and optional `MTLBinaryArchive` PSO persistence await testing on macOS.
+> **Implementation Status (macOS AppleClang Compile & Live Runtime Verified)**: All P0, P1, and core P2/P3 parity items below are implemented in `Core/Drivers/Graphics/Metal/` (`MetalShaders.{h,cpp}`, `MetalBackend.{h,mm}`, `MetalGraphicsDriver.cpp`, `d164bec7b` + macOS validation fixes). `graphics_driver_test` passes (25/25), and both `GeneralsXZH` (Zero Hour) and `GeneralsX` (Generals base) are runtime-verified on macOS Apple Silicon in windowed and fullscreen Retina modes. Optional `MTLBinaryArchive` PSO persistence remains as a future optimization.
 
 ### P0 — Safety, Crashes & Rendering Corruption
 - [x] Fix CPU UAF in `MetalGraphicsDriver.cpp` (`&s_lastError`) and 16-byte stack over-read in `MetalBackend.mm` (`defaultAttrs[16]`).

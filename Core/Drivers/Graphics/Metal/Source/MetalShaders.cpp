@@ -177,7 +177,7 @@ struct VertexOut
     float4 uv2;
     float4 uv3;
     float  fog;
-    float  clipDist[6] [[clip_distance]];
+    float  clipDist [[clip_distance]] [6];
     float  pointSize [[point_size]];
 };
 
@@ -500,11 +500,12 @@ vertex VertexOut ffp_vs(
     out.uv2      = computeStageUV(in, u_vs, 2u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.z, u_vs.texTransformFlags.z);
     out.uv3      = computeStageUV(in, u_vs, 3u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w);
     out.fog      = fogFactor;
+    float4 clipWorldPos = (!preTransformed && u_vs.miscFlags.y != 0u) ? (u_vs.world * worldPos) : float4(0.0f);
     for (int p = 0; p < 6; ++p)
     {
         if (!preTransformed && (u_vs.miscFlags.y & (1u << p)) != 0u)
         {
-            out.clipDist[p] = dot(worldPos, u_vs.clipPlanes[p]);
+            out.clipDist[p] = dot(clipWorldPos, u_vs.clipPlanes[p]);
         }
         else
         {
@@ -1538,7 +1539,7 @@ bool translateD3D8VertexShaderToMsl(
 	   << "    float4 uv2;\n"
 	   << "    float4 uv3;\n"
 	   << "    float  fog;\n"
-	   << "    float  clipDist[6] [[clip_distance]];\n"
+	   << "    float  clipDist [[clip_distance]] [6];\n"
 	   << "    float  pointSize [[point_size]];\n"
 	   << "};\n\n";
 	ss << "vertex VertexOut custom_vs(\n"

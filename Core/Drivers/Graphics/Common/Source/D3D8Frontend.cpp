@@ -723,6 +723,10 @@ D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3
 	{
 		m_parameters.BackBufferHeight = info.defaultDisplayMode.height ? info.defaultDisplayMode.height : 768U;
 	}
+	if (m_parameters.BackBufferFormat == D3DFMT_UNKNOWN)
+	{
+		m_parameters.BackBufferFormat = D3DFMT_X8R8G8B8;
+	}
 	m_viewport = { 0, 0, m_parameters.BackBufferWidth, m_parameters.BackBufferHeight, 0.0f, 1.0f };
 	m_material.Diffuse = { 1.0f, 1.0f, 1.0f, 1.0f };
 	m_material.Ambient = m_material.Diffuse;
@@ -976,7 +980,7 @@ HRESULT D3D8Device::GetDisplayMode(D3DDISPLAYMODE *mode)
 	mode->Width = m_parameters.BackBufferWidth;
 	mode->Height = m_parameters.BackBufferHeight;
 	mode->RefreshRate = refresh ? refresh : 60U;
-	mode->Format = m_parameters.BackBufferFormat;
+	mode->Format = m_parameters.BackBufferFormat != D3DFMT_UNKNOWN ? m_parameters.BackBufferFormat : D3DFMT_X8R8G8B8;
 	return D3D_OK;
 }
 
@@ -1006,6 +1010,10 @@ HRESULT D3D8Device::Reset(D3DPRESENT_PARAMETERS *parameters)
 	if (!m_parameters.BackBufferHeight)
 	{
 		m_parameters.BackBufferHeight = info.defaultDisplayMode.height ? info.defaultDisplayMode.height : 768U;
+	}
+	if (m_parameters.BackBufferFormat == D3DFMT_UNKNOWN)
+	{
+		m_parameters.BackBufferFormat = D3DFMT_X8R8G8B8;
 	}
 	const bool wasDeviceLost = m_backend->isDeviceLost();
 	releaseInternalGpuBuffers();

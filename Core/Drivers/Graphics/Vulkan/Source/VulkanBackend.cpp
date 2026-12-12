@@ -2943,20 +2943,10 @@ bool VulkanBackend::initializeAdapter()
 		SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(primaryDisplay, &modeCount);
 		if (modes)
 		{
-			for (int i = 0; i < modeCount; ++i)
-			{
-				const SDL_DisplayMode *mode = modes[i];
-				if (!mode)
-				{
-					continue;
-				}
-				const float density = mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
-				const uint32_t w = static_cast<uint32_t>(mode->w * density + 0.5f);
-				const uint32_t h = static_cast<uint32_t>(mode->h * density + 0.5f);
-				const uint32_t hz = mode->refresh_rate > 0.0f ? static_cast<uint32_t>(mode->refresh_rate + 0.5f) : 60u;
+			auto addMode = [&info](uint32_t w, uint32_t h, uint32_t hz) {
 				if (w < 800u || h < 600u)
 				{
-					continue;
+					return;
 				}
 				const bool duplicate = std::any_of(
 					info.displayModes.begin(),
@@ -2967,6 +2957,28 @@ bool VulkanBackend::initializeAdapter()
 				if (!duplicate)
 				{
 					info.displayModes.push_back({ w, h, hz });
+				}
+			};
+			for (int i = 0; i < modeCount; ++i)
+			{
+				const SDL_DisplayMode *mode = modes[i];
+				if (!mode)
+				{
+					continue;
+				}
+				const float density = mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
+				const uint32_t physW = static_cast<uint32_t>(mode->w * density + 0.5f);
+				const uint32_t physH = static_cast<uint32_t>(mode->h * density + 0.5f);
+				const uint32_t hz = mode->refresh_rate > 0.0f ? static_cast<uint32_t>(mode->refresh_rate + 0.5f) : 60u;
+				addMode(physW, physH, hz);
+				if (mode->w > 0 && mode->h > 0)
+				{
+					const uint32_t logW = static_cast<uint32_t>(mode->w);
+					const uint32_t logH = static_cast<uint32_t>(mode->h);
+					if (logW != physW || logH != physH)
+					{
+						addMode(logW, logH, hz);
+					}
 				}
 			}
 			SDL_free(modes);

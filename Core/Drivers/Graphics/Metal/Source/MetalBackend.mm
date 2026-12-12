@@ -1158,7 +1158,7 @@ struct MetalBackend::Impl
 		}
 	}
 
-	bool ensureUniformCapacity(FrameRingResources &ring, size_t bytes, id<MTLBuffer> &outBuffer, size_t &outOffset)
+	bool ensureUniformCapacity(FrameRingResources &ring, size_t bytes, __strong id<MTLBuffer> &outBuffer, size_t &outOffset)
 	{
 		const size_t aligned = ((bytes + kUniformAlignment - 1u) / kUniformAlignment) * kUniformAlignment;
 		if (ring.uniformOffset + aligned > [ring.uniformBuffer length])
@@ -1563,20 +1563,10 @@ bool MetalBackend::initializeAdapter()
 			SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(primaryDisplay, &modeCount);
 			if (modes)
 			{
-				for (int i = 0; i < modeCount; ++i)
-				{
-					const SDL_DisplayMode *mode = modes[i];
-					if (!mode)
-					{
-						continue;
-					}
-					const float density = mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
-					const uint32_t w = static_cast<uint32_t>(mode->w * density + 0.5f);
-					const uint32_t h = static_cast<uint32_t>(mode->h * density + 0.5f);
-					const uint32_t hz = mode->refresh_rate > 0.0f ? static_cast<uint32_t>(mode->refresh_rate + 0.5f) : 60u;
+				auto addMode = [&info](uint32_t w, uint32_t h, uint32_t hz) {
 					if (w < 800u || h < 600u)
 					{
-						continue;
+						return;
 					}
 					const bool duplicate = std::any_of(
 						info.displayModes.begin(),
@@ -1587,6 +1577,28 @@ bool MetalBackend::initializeAdapter()
 					if (!duplicate)
 					{
 						info.displayModes.push_back({ w, h, hz });
+					}
+				};
+				for (int i = 0; i < modeCount; ++i)
+				{
+					const SDL_DisplayMode *mode = modes[i];
+					if (!mode)
+					{
+						continue;
+					}
+					const float density = mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
+					const uint32_t physW = static_cast<uint32_t>(mode->w * density + 0.5f);
+					const uint32_t physH = static_cast<uint32_t>(mode->h * density + 0.5f);
+					const uint32_t hz = mode->refresh_rate > 0.0f ? static_cast<uint32_t>(mode->refresh_rate + 0.5f) : 60u;
+					addMode(physW, physH, hz);
+					if (mode->w > 0 && mode->h > 0)
+					{
+						const uint32_t logW = static_cast<uint32_t>(mode->w);
+						const uint32_t logH = static_cast<uint32_t>(mode->h);
+						if (logW != physW || logH != physH)
+						{
+							addMode(logW, logH, hz);
+						}
 					}
 				}
 				SDL_free(modes);
@@ -2318,8 +2330,8 @@ bool MetalBackend::copyTexture(
 				quad[i].color[1] = 1.0f;
 				quad[i].color[2] = 1.0f;
 				quad[i].color[3] = 1.0f;
-				quad[i].uv[0] = us[i];
-				quad[i].uv[1] = vs[i];
+				quad[i].uv[0][0] = us[i];
+				quad[i].uv[0][1] = vs[i];
 				quad[i].fog = 1.0f;
 			}
 			RHI::GfxDrawBindings quadBind;
@@ -2855,12 +2867,18 @@ bool MetalBackend::beginPass(
 	}
 	m_impl->pendingReopenTarget = false;
 
-	const uint32_t logicalW = (target.colorTexture != RHI::kInvalidTexture)
-		? m_impl->targetWidth
-		: (m_impl->swapchain.width ? m_impl->swapchain.width : 1024u);
-	const uint32_t logicalH = (target.colorTexture != RHI::kInvalidTexture)
-		? m_impl->targetHeight
-		: (m_impl->swapchain.height ? m_impl->swapchain.height : 768u);
+	uint32_t logicalW = m_impl->swapchain.width ? m_impl->swapchain.width : 1024u;
+	uint32_t logicalH = m_impl->swapchain.height ? m_impl->swapchain.height : 768u;
+	if (target.colorTexture != RHI::kInvalidTexture)
+	{
+		const auto colorIt = m_impl->textures.find(target.colorTexture);
+		if (colorIt == m_impl->textures.end() || !colorIt->second.texture)
+		{
+			return false;
+		}
+		logicalW = (std::max)(1u, colorIt->second.desc.width >> target.colorMipLevel);
+		logicalH = (std::max)(1u, colorIt->second.desc.height >> target.colorMipLevel);
+	}
 
 	const bool isPartialRectClear = (clear.flags != RHI::GfxClear_None) && (clear.rectCount > 0u);
 	const bool isSubViewportClear = (clear.flags != RHI::GfxClear_None) && !isPartialRectClear &&
@@ -3397,6 +3415,7 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 			std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
 				&vsCustom, sizeof(MetalVsCustomConstantsBlock));
 			[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
+			m_impl->hasLastVertexBlock = false;
 		}
 	}
 	else

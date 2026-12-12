@@ -1483,8 +1483,30 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 		/*
 		** Try to find a mode that matches the user's desired bit-depth.
 		*/
-		Find_Color_And_Z_Mode(ResolutionWidth,ResolutionHeight,BitDepth,&DisplayFormat,
-			&_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat);
+		if (!Find_Color_And_Z_Mode(ResolutionWidth,ResolutionHeight,BitDepth,&DisplayFormat,
+			&_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat) ||
+			DisplayFormat == D3DFMT_UNKNOWN)
+		{
+			// GeneralsX @bugfix fbraz3 12/12/2026 Ensure fullscreen DisplayFormat and BackBufferFormat never remain D3DFMT_UNKNOWN on HiDPI/Pillarbox setups where logical game resolution differs from physical display modes.
+			D3DDISPLAYMODE desktop_mode;
+			::ZeroMemory(&desktop_mode, sizeof(D3DDISPLAYMODE));
+			if (SUCCEEDED(D3DInterface->GetAdapterDisplayMode(CurRenderDevice, &desktop_mode)) &&
+				desktop_mode.Format != D3DFMT_UNKNOWN)
+			{
+				DisplayFormat = _PresentParameters.BackBufferFormat = desktop_mode.Format;
+			}
+			else
+			{
+				DisplayFormat = _PresentParameters.BackBufferFormat =
+					(BitDepth == 16) ? D3DFMT_R5G6B5 : D3DFMT_X8R8G8B8;
+			}
+			if (BitDepth == 32 && DisplayFormat == D3DFMT_X8R8G8B8 &&
+				D3DInterface->CheckDeviceType(CurRenderDevice, D3DDEVTYPE_HAL, DisplayFormat, D3DFMT_A8R8G8B8, TRUE) == D3D_OK)
+			{
+				_PresentParameters.BackBufferFormat = D3DFMT_A8R8G8B8;
+			}
+			Find_Z_Mode(DisplayFormat, _PresentParameters.BackBufferFormat, &_PresentParameters.AutoDepthStencilFormat);
+		}
 	}
 
 	/*

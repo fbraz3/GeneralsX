@@ -76,7 +76,9 @@ TEST(MetalDriverTest, PacksVertexUniformBlockInColumnMajorLayout)
 		GeneralsX::Graphics::Metal::packMetalVertexUniformBlock(
 			src,
 			GeneralsX::Graphics::Metal::kMetalFvfFlag_HasNormal |
-			GeneralsX::Graphics::Metal::kMetalFvfFlag_HasDiffuse);
+			GeneralsX::Graphics::Metal::kMetalFvfFlag_HasDiffuse,
+			1024.0f,
+			768.0f);
 
 	EXPECT_FLOAT_EQ(block.worldViewProj[0], 2.0f);
 	EXPECT_FLOAT_EQ(block.worldViewProj[12], -3.5f);
