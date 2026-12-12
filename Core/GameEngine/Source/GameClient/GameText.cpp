@@ -1745,7 +1745,7 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 		{
 			if ( exists )
 				*exists = TRUE;
-			static UnicodeString s_simulationRateNote(L"Applies to new single-player games only.");
+			static UnicodeString s_simulationRateNote(L"Applies to new single-player games and LAN games you host.");
 			return s_simulationRateNote;
 		}
 

@@ -62,6 +62,16 @@ Int NET_CRC_INTERVAL = 1;
 Int NET_CRC_INTERVAL = GameInfo::defaultCRCInterval;
 #endif
 
+// GeneralsX @feature Captain97r 12/12/2026 Debug CRC intervals are specified in ticks, normal LAN intervals in game time.
+Int networkCRCIntervalForRate(Int rate)
+{
+#if defined(DEBUG_CRC) && !RETAIL_COMPATIBLE_NETWORKING
+	return GameInfo::clampCRCInterval(NET_CRC_INTERVAL, GameInfo::crcIntervalForRate(rate));
+#else
+	return GameInfo::crcIntervalForRate(rate);
+#endif
+}
+
 // DEFINES ////////////////////////////////////////////////////////////////////
 
 #define RESEND_INTERVAL 1
@@ -106,7 +116,7 @@ class Network : public NetworkInterface
 public:
 	//---------------------------------------------------------------------------------------
 	// Setup / Teardown functions
-	Network();
+	explicit Network(Int nativeSimulationRate);
 	virtual ~Network() override;
 	virtual void init() override;																				///< Initialize or re-initialize the instance
 	virtual void reset() override;																				///< Reinitialize the network
@@ -263,9 +273,13 @@ Bool Network::isPlayerConnected( Int playerID ) {
 /**
  * This creates a network object and returns it.
  */
-NetworkInterface *NetworkInterface::createNetwork()
+// GeneralsX @feature Captain97r 12/12/2026 Capture the native rate before initializing the transport and map transfer.
+NetworkInterface *NetworkInterface::createNetwork(Int nativeSimulationRate)
 {
-	return NEW Network;
+	DEBUG_ASSERTCRASH(TheNetwork == nullptr, ("Release the current network before creating another one."));
+	if (nativeSimulationRate != BaseFps && nativeSimulationRate != 60)
+		nativeSimulationRate = DefaultSimulationRate;
+	return NEW Network(nativeSimulationRate);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -273,8 +287,11 @@ NetworkInterface *NetworkInterface::createNetwork()
 /**
  * The constructor.
  */
-Network::Network()
+Network::Network(Int nativeSimulationRate) : NetworkInterface(nativeSimulationRate)
 {
+	// GeneralsX @feature Captain97r 12/12/2026 Set the frame windows before ConnectionManager allocates its history in init().
+	if (!TheNetwork)
+		configureNetworkTiming(getNativeSimulationRate());
 	m_checkCRCsThisFrame = FALSE;
 	m_didSelfSlug = FALSE;
 	m_frameDataReady = FALSE;
@@ -294,6 +311,9 @@ Network::Network()
 Network::~Network()
 {
 	deinit();
+	// GeneralsX @feature Captain97r 12/12/2026 Restore defaults only after all frame buffers have been released.
+	if (!TheNetwork || TheNetwork == this)
+		configureNetworkTiming(DefaultSimulationRate);
 }
 
 /**
@@ -338,7 +358,7 @@ void Network::init()
 
 	m_lastFrame = 0;
 	// GeneralsX @feature Codex 22/11/2026 Start all peers with the same one-second command horizon and tick rate.
-	m_frameRate = LOGICFRAMES_PER_SECOND;
+	m_frameRate = getNativeSimulationRate();
 	m_runAhead = std::clamp(m_frameRate, MIN_RUNAHEAD, MAX_FRAMES_AHEAD / 2);
 	m_lastExecutionFrame = m_runAhead - 1; // subtract 1 since we're starting on frame 0
 	m_lastFrameCompleted = m_runAhead - 1; // subtract 1 since we're starting on frame 0

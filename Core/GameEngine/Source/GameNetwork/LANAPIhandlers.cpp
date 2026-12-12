@@ -152,7 +152,7 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 	OnNameChange(player->getIP(), player->getName());
 }
 
-void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation )
+void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Int simulationRate )
 {
 	/* 	fprintf(stderr, "[LAN86] handleGameAnnounce sender=%d.%d.%d.%d game=%ls inProgress=%d direct=%d\n",
 		PRINTF_IP_AS_4_INTS(senderIP), GetWindowsWideCharAsWchar(msg->GameInfo.gameName),
@@ -166,7 +166,8 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 	{
 		return; // Don't care about games if we're playing
 	}
-	else if (senderIP == m_directConnectRemoteIP)
+	// GeneralsX @bugfix Captain97r 12/12/2026 A delayed Direct Connect response must not start another join.
+	else if (senderIP == m_directConnectRemoteIP && m_pendingAction == ACT_JOINDIRECTCONNECT)
 	{
 
 		if (m_currentGame == nullptr)
@@ -180,7 +181,7 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 				game->setName(UnicodeString(GetWindowsWideCharAsWchar(msg->GameInfo.gameName)));
 				addGame(game);
 			}
-			game->setCompatibleSimulation(compatibleSimulation);
+			game->setSimulationRate(simulationRate);
 			Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
 			game->setGameInProgress(msg->GameInfo.inProgress);
 			game->setIsDirectConnect(msg->GameInfo.isDirectConnect);
@@ -206,7 +207,10 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 			game->setName(UnicodeString(GetWindowsWideCharAsWchar(msg->GameInfo.gameName)));
 			addGame(game);
 		}
-		game->setCompatibleSimulation(compatibleSimulation);
+		// GeneralsX @feature Captain97r 12/12/2026 Discovery cannot change a joined room or its agreed clock.
+		if (game == m_currentGame)
+			return;
+		game->setSimulationRate(simulationRate);
 		Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
 		game->setGameInProgress(msg->GameInfo.inProgress);
 		game->setIsDirectConnect(msg->GameInfo.isDirectConnect);
@@ -334,7 +338,7 @@ static Bool ContainsAnyReadableChars(const WideChar* playerName)
 	return false;
 }
 
-void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation )
+void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simulationRate )
 {
 	UnsignedInt responseIP = senderIP;	// need this cause the player may or may not be
 																			// in the player list at the sendMessage.
@@ -355,7 +359,7 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 	// Keeping m_localIP consistent with slot 0 ensures host-role checks and game announcements remain intact.
 	UnsignedInt replyGameIP = msg->GameToJoin.gameIP;
 
-	LANMessage reply;
+	LANMessage reply{};
 	fillInLANMessage( &reply );
 	if (!m_inLobby && m_currentGame && AmIHost())
 	{
@@ -370,7 +374,8 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 			DEBUG_LOG(("LANAPI::handleRequestJoin - join denied because game already started."));
 		}
 		// GeneralsX @feature Captain97r 26/11/2026 Reject mismatched simulation profiles before assigning a lobby slot.
-		else if (!compatibleSimulation || msg->messageType != LANMessage::localJoinRequest)
+		else if (!simulationRate || simulationRate != m_currentGame->getSimulationRate() ||
+			msg->messageType != LANMessage::joinRequest(simulationRate))
 		{
 			reply.messageType = LANMessage::MSG_JOIN_DENY;
 			// Original clients understand the existing game-version mismatch reason.
@@ -562,7 +567,7 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 	RequestGameOptions(GenerateGameOptionsString(), true);
 }
 
-void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
+void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simulationRate )
 {
 	// GeneralsX @build GitHubCopilot 12/04/2026 Trace directed join-accept processing and pending action transitions for LAN/direct-connect debugging.
 	/* 	fprintf(stderr, "[LAN86] handleJoinAccept sender=%d.%d.%d.%d playerIP=%d.%d.%d.%d localIP=%d.%d.%d.%d pending=%d slot=%d game=%ls\n",
@@ -573,6 +578,21 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
 	{
 		if (m_pendingAction == ACT_JOIN) // Are we trying to join?
 		{
+			// GeneralsX @feature Captain97r 12/12/2026 Allow a reply interface alias but require the requested host and room.
+			if (msg->GameJoined.gameIP != m_joinHost || m_joinName.compare(GetWindowsWideCharAsWchar(msg->GameJoined.gameName)) ||
+				msg->GameJoined.slotPosition <= 0 || msg->GameJoined.slotPosition >= MAX_SLOTS)
+				return;
+			LANGameInfo *room = LookupGame(m_joinName);
+			if (!room || room->getHostIP() != m_joinHost || !simulationRate || simulationRate != m_joinRate ||
+				room->getSimulationRate() != simulationRate)
+			{
+				m_pendingAction = ACT_NONE;
+				m_expiration = 0;
+				m_directConnectRemoteIP = 0;
+				OnGameJoin(RET_SIMULATION_MISMATCH, nullptr);
+				return;
+			}
+
 			// If host responded using a different local interface IP (e.g. Ethernet while m_localIP was Wi-Fi),
 			// align our active local IP with the real interface the host accepted us on.
 			// Note: We assign m_localIP directly instead of calling SetLocalIP() to avoid resetting
@@ -582,45 +602,32 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
 				m_localIP = msg->GameJoined.playerIP;
 			}
 
-			// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-			m_currentGame = LookupGame(UnicodeString(GetWindowsWideCharAsWchar(msg->GameJoined.gameName)));
+			m_currentGame = room;
+			m_inLobby = false;
+			AsciiString options = GameInfoToAsciiString(m_currentGame);
+			m_currentGame->enterGame();
+			ParseAsciiStringToGameInfo(m_currentGame, options, simulationRate);
 
-			if (!m_currentGame)
-			{
-				DEBUG_CRASH(("Could not find game to join!"));
-				OnGameJoin(RET_UNKNOWN, nullptr);
-			}
-			else
-			{
-				m_inLobby = false;
-				AsciiString options = GameInfoToAsciiString(m_currentGame);
-				m_currentGame->enterGame();
-				ParseAsciiStringToGameInfo(m_currentGame, options);
+			Int pos = msg->GameJoined.slotPosition;
+			LANGameSlot slot;
+			slot.setState(SLOT_PLAYER, m_name);
+			slot.setIP(m_localIP);
+			slot.setPort(NETWORK_BASE_PORT_NUMBER);
+			slot.setLastHeard(0);
+			slot.setLogin(m_userName);
+			slot.setHost(m_hostName);
+			m_currentGame->setSlot(pos, slot);
 
-				Int pos = msg->GameJoined.slotPosition;
+			m_currentGame->getLANSlot(0)->setHost(msg->hostName);
+			m_currentGame->getLANSlot(0)->setLogin(msg->userName);
 
-				LANGameSlot slot;
-				slot.setState(SLOT_PLAYER, m_name);
-				slot.setIP(m_localIP);
-				slot.setPort(NETWORK_BASE_PORT_NUMBER);
-				slot.setLastHeard(0);
-				slot.setLogin(m_userName);
-				slot.setHost(m_hostName);
-				m_currentGame->setSlot(pos, slot);
+			LANPreferences prefs;
+			AsciiString entry;
+			entry.format("%d.%d.%d.%d:%s", PRINTF_IP_AS_4_INTS(senderIP), UnicodeStringToQuotedPrintable(m_currentGame->getSlot(0)->getName()).str());
+			prefs["RemoteIP0"] = entry;
+			prefs.write();
 
-				m_currentGame->getLANSlot(0)->setHost(msg->hostName);
-				m_currentGame->getLANSlot(0)->setLogin(msg->userName);
-
-				LANPreferences prefs;
-				AsciiString entry;
-				entry.format("%d.%d.%d.%d:%s", PRINTF_IP_AS_4_INTS(senderIP), UnicodeStringToQuotedPrintable(m_currentGame->getSlot(0)->getName()).str());
-				prefs["RemoteIP0"] = entry;
-				prefs.write();
-
-				OnGameJoin(RET_OK, m_currentGame);
-				//DEBUG_CRASH(("setting host to %ls@%ls", m_currentGame->getLANSlot(0)->getUser()->getLogin().str(),
-				//	m_currentGame->getLANSlot(0)->getUser()->getHost().str()));
-			}
+			OnGameJoin(RET_OK, m_currentGame);
 			m_pendingAction = ACT_NONE;
 			m_expiration = 0;
 		}
@@ -638,12 +645,12 @@ void LANAPI::handleJoinDeny( LANMessage *msg, UnsignedInt senderIP )
 		PRINTF_IP_AS_4_INTS(senderIP), PRINTF_IP_AS_4_INTS(msg->GameJoined.playerIP), PRINTF_IP_AS_4_INTS(m_localIP),
 		m_pendingAction, msg->GameNotJoined.reason, GetWindowsWideCharAsWchar(msg->GameNotJoined.gameName)); */
 	// GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Accept join deny if playerIP matches m_localIP or any local interface IP.
-	if (msg->GameJoined.playerIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(msg->GameJoined.playerIP)) // Is it for us?
+	if (msg->GameNotJoined.playerIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(msg->GameNotJoined.playerIP))
 	{
-		if (m_pendingAction == ACT_JOIN) // Are we trying to join?
+		// GeneralsX @bugfix Captain97r 12/12/2026 Older hosts can omit the name on denial. Ignore a late reply from another host.
+		if (m_pendingAction == ACT_JOIN && msg->GameNotJoined.gameIP == m_joinHost)
 		{
-			// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-			OnGameJoin(msg->GameNotJoined.reason, LookupGame(UnicodeString(GetWindowsWideCharAsWchar(msg->GameNotJoined.gameName))));
+			OnGameJoin(msg->GameNotJoined.reason, LookupGame(m_joinName));
 			m_pendingAction = ACT_NONE;
 			m_expiration = 0;
 		}

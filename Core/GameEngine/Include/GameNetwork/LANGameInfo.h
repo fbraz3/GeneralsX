@@ -88,8 +88,9 @@ public:
 
 	UnsignedInt getLastHeard() { return m_lastHeard; }
 	void setLastHeard( UnsignedInt lastHeard ) { m_lastHeard = lastHeard; }
-	Bool hasCompatibleSimulation() const { return m_compatibleSimulation; }
-	void setCompatibleSimulation(Bool compatible) { m_compatibleSimulation = compatible; }
+	// GeneralsX @feature Captain97r 12/12/2026 The room owns the rate. Zero marks an unsupported profile.
+	Int getSimulationRate() const { return m_simulationRate; }
+	void setSimulationRate(Int rate) { m_simulationRate = rate == BaseFps || rate == 60 ? rate : 0; }
 	LANGameInfo *getNext() { return m_next; }
 	void setNext( LANGameInfo *next ) { m_next = next; }
 
@@ -166,7 +167,7 @@ public:
 
 
 private:
-	Bool m_compatibleSimulation = false;
+	Int m_simulationRate = 0;
 	LANGameInfo *m_next;																///< Pointer for linked list
 	UnsignedInt m_lastHeard;														///< The last time we heard from this game (for timeout purposes)
 	UnicodeString m_gameName;														///< Game name.  @todo: are game names based off of host player names?

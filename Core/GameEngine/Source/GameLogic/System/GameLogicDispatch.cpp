@@ -910,13 +910,16 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 	//DEBUG_ASSERTCRASH(msg->getArgumentCount() == 1 || msg->getArgumentCount() == 2, ("%d arguments to MSG_NEW_GAME", msg->getArgumentCount()));
 	GameMode gameMode = (GameMode)msg->getArgument( 0 )->integer;
 	// GeneralsX @feature Captain97r 05/12/2026 Select the clock before initializing the map and its objects.
-	// GeneralsX @feature Captain97r 12/12/2026 Only new offline worlds use the menu preference. Network games keep their build profile.
+	// GeneralsX @feature Captain97r 12/12/2026 Only new offline worlds use the menu preference.
 	Int rate = DefaultSimulationRate;
 	if (gameMode == GAME_REPLAY)
 		rate = TheRecorder->getPlaybackSimulationRate();
 	// GeneralsX @bugfix Captain97r 20/12/2026 The recorder has already selected the rate for this offline start.
 	else if (gameMode == GAME_SKIRMISH || gameMode == GAME_SINGLE_PLAYER)
 		rate = TheRecorder->getRecordingSimulationRate();
+	// GeneralsX @feature Captain97r 12/12/2026 Adopt the host clock after any shell reset and successful map transfer.
+	else if (gameMode == GAME_LAN)
+		rate = getNetworkSimulationRate();
 	prepareSimulationRateForGame(rate);
 	Int rankPoints = 0;
 	GameDifficulty diff = DIFFICULTY_NORMAL;

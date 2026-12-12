@@ -167,6 +167,51 @@ TEST_F(FileSystemTestFixture, RejectSaveWithoutGameState)
 	}
 }
 
+// GeneralsX @feature Captain97r 12/12/2026 LAN initialization runs while the previous world can still use a different clock.
+TEST(FixedSimulationProfile, NetworkTimingFollowsTheRoomBeforeMapLoad)
+{
+	ASSERT_EQ(nullptr, TheNetwork);
+	for (Int rate : {30, 60, 30})
+	{
+		SCOPED_TRACE(rate);
+		const Int shellRate = rate == 30 ? 60 : 30;
+		prepareSimulationRateForGame(shellRate);
+		TheNetwork = NetworkInterface::createNetwork(rate);
+		EXPECT_EQ(shellRate, getSimulationRate());
+		EXPECT_EQ(rate, getNetworkSimulationRate());
+		EXPECT_EQ(5 * rate / BaseFps, MIN_LOGIC_FRAMES);
+		EXPECT_EQ(4 * rate / BaseFps, MIN_RUNAHEAD);
+		EXPECT_EQ(128 * rate / BaseFps, MAX_FRAMES_AHEAD);
+		EXPECT_EQ((MAX_FRAMES_AHEAD + 1) * 2, FRAME_DATA_LENGTH);
+		EXPECT_EQ(MAX_FRAMES_AHEAD / 2 + 1, FRAMES_TO_KEEP);
+		EXPECT_EQ(rate, clampNetworkFrameRate(144, 30));
+		EXPECT_EQ(MIN_LOGIC_FRAMES, clampNetworkFrameRate(1, 120));
+#if defined(DEBUG_CRC) && !RETAIL_COMPATIBLE_NETWORKING
+		EXPECT_EQ(1, networkCRCIntervalForRate(rate));
+#else
+		EXPECT_EQ(100 * rate / BaseFps, networkCRCIntervalForRate(rate));
+#endif
+		delete TheNetwork;
+		TheNetwork = nullptr;
+		EXPECT_EQ(DefaultSimulationRate, getNetworkSimulationRate());
+		EXPECT_EQ(128 * DefaultSimulationRate / BaseFps, MAX_FRAMES_AHEAD);
+		EXPECT_EQ(shellRate, getSimulationRate());
+	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
+	TheNetwork = NetworkInterface::createNetwork();
+	EXPECT_EQ(DefaultSimulationRate, TheNetwork->getNativeSimulationRate());
+	delete TheNetwork;
+	TheNetwork = nullptr;
+	for (Int rate : {0, 45, -1})
+	{
+		TheNetwork = NetworkInterface::createNetwork(rate);
+		EXPECT_EQ(DefaultSimulationRate, TheNetwork->getNativeSimulationRate());
+		EXPECT_EQ(128 * DefaultSimulationRate / BaseFps, MAX_FRAMES_AHEAD);
+		delete TheNetwork;
+		TheNetwork = nullptr;
+	}
+}
+
 TEST(FixedSimulationProfile, NetworkNegotiationRespectsTheEffectiveRenderCap)
 {
 	for (Int storedCap : {0, 30, 50, 56, 60, 120})
@@ -178,24 +223,26 @@ TEST(FixedSimulationProfile, NetworkNegotiationRespectsTheEffectiveRenderCap)
 	EXPECT_EQ(LOGICFRAMES_PER_SECOND == BaseFps ? 20 : 60, clampNetworkFrameRate(144, 20));
 }
 
+// GeneralsX @feature Captain97r 12/12/2026 Both LAN wire formats are available regardless of the initial clock.
 TEST(FixedSimulationProfile, LANJoinUsesMatchingOpcodeAndPacketLayout)
 {
 	LANMessage packet{};
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
 	EXPECT_EQ(475u, sizeof(packet));
-	EXPECT_EQ(LANMessage::MSG_REQUEST_JOIN_60HZ, LANMessage::localJoinRequest);
-	EXPECT_FALSE(packet.matchesSimulationProfile(sizeof(packet)));
-	for (uint32_t olderProfile : {0x5A483604u, 0x474E3603u})
+	EXPECT_EQ(LANMessage::MSG_REQUEST_JOIN, LANMessage::joinRequest(30));
+	EXPECT_EQ(LANMessage::MSG_REQUEST_JOIN_60HZ, LANMessage::joinRequest(60));
+	for (Int rate : {30, 60, 30})
 	{
-		packet.simulationProfile = olderProfile;
-		EXPECT_FALSE(packet.matchesSimulationProfile(sizeof(packet)));
+		packet.setSimulationRate(rate);
+		const Int length = packet.wireSize();
+		EXPECT_EQ(rate == 30 ? 471 : 475, length);
+		EXPECT_EQ(rate, packet.advertisedSimulationRate(length));
+		EXPECT_EQ(0, packet.advertisedSimulationRate(length - 1));
+		EXPECT_EQ(0, packet.advertisedSimulationRate(length + 1));
 	}
-	packet.simulationProfile = LANMessage::native60Profile;
-#else
-	EXPECT_EQ(471u, sizeof(packet));
-	EXPECT_EQ(LANMessage::MSG_REQUEST_JOIN, LANMessage::localJoinRequest);
-#endif
-	EXPECT_TRUE(packet.matchesSimulationProfile(sizeof(packet)));
-	EXPECT_FALSE(packet.matchesSimulationProfile(sizeof(packet) - 1));
-	EXPECT_FALSE(packet.matchesSimulationProfile(sizeof(packet) + 1));
+	for (uint32_t unsupported : {0u, 0x5A483604u, 0x474E3603u})
+	{
+		packet.simulationProfile = unsupported;
+		EXPECT_EQ(0, packet.advertisedSimulationRate(sizeof(packet)));
+		EXPECT_EQ(30, packet.advertisedSimulationRate(LANMessage::legacySize()));
+	}
 }

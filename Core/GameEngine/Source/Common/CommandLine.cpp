@@ -1079,9 +1079,8 @@ Int parseRunAhead( char *args[], Int num )
 {
 	if (num > 2)
 	{
-		MIN_RUNAHEAD = atoi(args[1]);
-		MAX_FRAMES_AHEAD = atoi(args[2]);
-		FRAME_DATA_LENGTH = (MAX_FRAMES_AHEAD + 1)*2;
+		// GeneralsX @feature Captain97r 12/12/2026 Keep explicit runahead bounds in ticks across network sessions.
+		overrideNetworkRunAhead(atoi(args[1]), atoi(args[2]));
 	}
 	return 3;
 }

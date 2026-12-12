@@ -913,6 +913,9 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		{
 			ipStr.format(L"IP: %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(localIP));
 		}
+		// GeneralsX @feature Captain97r 12/12/2026 Show the host's clock alongside the local address, including Direct Connect.
+		if (LANGameInfo *room = TheLAN->GetMyGame())
+			ipStr.concat(room->getSimulationRate() == 60 ? L"  [60 Hz]" : L"  [30 Hz]");
 		GadgetStaticTextSetText(staticLocalIP, ipStr);
 	}
 	Int start = 0;

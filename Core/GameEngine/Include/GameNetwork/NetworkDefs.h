@@ -42,6 +42,11 @@ extern Int MIN_RUNAHEAD;
 extern Int FRAME_DATA_LENGTH;
 extern Int FRAMES_TO_KEEP;
 
+// GeneralsX @feature Captain97r 12/12/2026 Size the lockstep windows and LAN checksums for the selected room rate.
+void configureNetworkTiming(Int nativeSimulationRate);
+void overrideNetworkRunAhead(Int minimum, Int maximum);
+Int networkCRCIntervalForRate(Int rate);
+
 // This is the connection numbering: 1-8 are for players
 enum ConnectionNumbers CPP_11(: Int)
 {

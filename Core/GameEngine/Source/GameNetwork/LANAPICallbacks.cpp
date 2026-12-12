@@ -232,7 +232,8 @@ void LANAPI::OnGameStart()
 		TheNetwork = nullptr;
 
 		// Time to initialize TheNetwork for this game.
-		TheNetwork = NetworkInterface::createNetwork();
+		// GeneralsX @feature Captain97r 12/12/2026 Size network buffers for the room before any map transfers.
+		TheNetwork = NetworkInterface::createNetwork(m_currentGame->getSimulationRate());
 		TheNetwork->init();
 		TheNetwork->setLocalAddress(m_localIP, 8088);
 		TheNetwork->initTransport();

@@ -85,13 +85,13 @@ cmake --build build/linux64-deploy --target z_generals
 ```
 
 In Generals and Zero Hour, open **GeneralsX > Gameplay > Simulation Rate** to choose
-30 or 60 Hz for new single-player games. You can switch between games without
+30 or 60 Hz for new single-player games and LAN games you host. Switch between games without
 restarting. The setting is independent of the render cap and skirmish game speed.
 For normal speed, leave `TickRate` at its default of 30 in `Skirmish.ini` or
 `Options.ini`. The skirmish slider controls the rendering limit. Set it to
 60 FPS or higher to see the smoother movement at 60 Hz.
 
-The default is 30 Hz. To build with a 60 Hz default and 60 Hz multiplayer,
+The default is 30 Hz. To build with a 60 Hz default and 60 Hz online games,
 add the following CMake option.
 
 ```sh
@@ -99,8 +99,10 @@ cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMU
 cmake --build build/linux64-60hz --target z_generals g_generals
 ```
 
-Multiplayer always uses the build rate. Peers need matching builds, including
-in private GeneralsOnline games. LAN checks the rate when joining.
+The LAN list shows each host's rate. Joining a room, including through Direct
+Connect, uses that rate for the match and its replay. Your own preference stays
+unchanged. Fixed-rate clients need a room at their rate and compatible game
+files. GeneralsOnline still uses the build rate.
 
 Both builds load retail 30 Hz and same-edition 60 Hz saves and replays. Each file
 selects its own simulation rate without changing the preference for new games.

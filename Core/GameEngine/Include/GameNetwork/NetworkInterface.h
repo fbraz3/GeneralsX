@@ -49,12 +49,18 @@ CommandPacket *GetCommandPacket();											///< TheNetwork calls GetCommandPac
  */
 class NetworkInterface : public SubsystemInterface
 {
+private:
+	// GeneralsX @feature Captain97r 12/12/2026 The room clock stays fixed even when peers negotiate a lower frame rate.
+	const Int m_nativeSimulationRate;
+
 protected:
+	explicit NetworkInterface(Int nativeSimulationRate) : m_nativeSimulationRate(nativeSimulationRate) {}
 
 public:
 	virtual ~NetworkInterface() override { };
 
-	static NetworkInterface * createNetwork();
+	static NetworkInterface * createNetwork(Int nativeSimulationRate = DefaultSimulationRate);
+	Int getNativeSimulationRate() const { return m_nativeSimulationRate; }
 
 	virtual void liteupdate() = 0;															///< does a lightweight update for passing messages around.
 
@@ -128,6 +134,11 @@ public:
 	virtual Int getPingsReceived() = 0;
 };
 
+// GeneralsX @feature Captain97r 12/12/2026 Room setup precedes initialization of the simulation clock for the new map.
+inline Int getNetworkSimulationRate()
+{
+	return TheNetwork ? TheNetwork->getNativeSimulationRate() : DefaultSimulationRate;
+}
 
 /**
  * ResolveIP turns a string ("games2.westwood.com", or "192.168.0.1") into
