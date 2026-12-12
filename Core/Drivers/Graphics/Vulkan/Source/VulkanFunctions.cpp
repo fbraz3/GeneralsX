@@ -229,6 +229,7 @@ bool loadVulkanDevice(VulkanFunctions &vk, VkDevice device, std::string &outErro
 	GX_LOAD_VK_DEV(vkCmdDraw);
 	GX_LOAD_VK_DEV(vkCmdDrawIndexed);
 	GX_LOAD_VK_DEV(vkCmdPipelineBarrier);
+	GX_LOAD_VK_DEV(vkCmdCopyBuffer);
 	GX_LOAD_VK_DEV(vkCmdCopyBufferToImage);
 	GX_LOAD_VK_DEV(vkCmdCopyImageToBuffer);
 	GX_LOAD_VK_DEV(vkCmdCopyImage);

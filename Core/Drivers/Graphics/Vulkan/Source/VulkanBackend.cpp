@@ -801,7 +801,7 @@ struct VulkanBackend::Impl
 	uint32_t boundVsUboOffset = UINT32_MAX;
 	uint32_t boundPsUboOffset = UINT32_MAX;
 	bool hasLastCombinerUniforms = false;
-	RHI::GfxCombinerUniforms lastCombinerUniforms = {};
+	VulkanCombinerUniformBlock lastCombinerUniforms = {};
 	bool hasLastVertexBlock = false;
 	uint32_t lastVertexUniformVersion = 0u;
 	uint32_t lastVertexFvfFlags = 0u;
@@ -1667,7 +1667,7 @@ struct VulkanBackend::Impl
 		attachments[0].format = static_cast<VkFormat>(key.colorFormat);
 		attachments[0].samples = samples;
 		attachments[0].loadOp = static_cast<VkAttachmentLoadOp>(key.colorLoadOp);
-		attachments[0].storeOp = key.resolveToSwapchain ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+		attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 		attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 		attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 		attachments[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1719,10 +1719,10 @@ struct VulkanBackend::Impl
 
 		deps[1].srcSubpass = 0u;
 		deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-		deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-		deps[1].dstStageMask = key.isOffscreen ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-		deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-		deps[1].dstAccessMask = key.isOffscreen ? VK_ACCESS_SHADER_READ_BIT : (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+		deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		deps[1].dstStageMask = (key.isOffscreen ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		deps[1].dstAccessMask = (key.isOffscreen ? VK_ACCESS_SHADER_READ_BIT : (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)) | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
 		VkRenderPassCreateInfo rpci = {};
 		rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -2178,7 +2178,7 @@ struct VulkanBackend::Impl
 		dkey.psBuffer = psBuffer;
 		dkey.psRange = (bindings.pixelShader != RHI::kInvalidPixelShader)
 			? sizeof(VulkanCustomPsUniformBlock)
-			: sizeof(RHI::GfxCombinerUniforms);
+			: sizeof(VulkanCombinerUniformBlock);
 		for (uint32_t stage = 0u; stage < 4u; ++stage)
 		{
 			VkImageView view = whiteTexture.view;
@@ -2467,22 +2467,29 @@ struct VulkanBackend::Impl
 			hasLastCombinerUniforms = false;
 			dynOffsetChanged = true;
 		}
-		else if (!hasLastCombinerUniforms || boundPsUboOffset == UINT32_MAX ||
-			std::memcmp(&bindings.uniforms, &lastCombinerUniforms, sizeof(bindings.uniforms)) != 0)
+		else
 		{
-			VkBuffer buf = VK_NULL_HANDLE;
-			uint32_t offset = 0u;
-			void *mapped = nullptr;
-			if (!allocateUniformSlice(sizeof(RHI::GfxCombinerUniforms), buf, offset, mapped))
+			VulkanCombinerUniformBlock combinerBlock;
+			combinerBlock.base = bindings.uniforms;
+			std::memcpy(combinerBlock.colorArg0, bindings.colorArg0.data(), sizeof(combinerBlock.colorArg0));
+			std::memcpy(combinerBlock.alphaArg0, bindings.alphaArg0.data(), sizeof(combinerBlock.alphaArg0));
+			if (!hasLastCombinerUniforms || boundPsUboOffset == UINT32_MAX ||
+				std::memcmp(&combinerBlock, &lastCombinerUniforms, sizeof(combinerBlock)) != 0)
 			{
-				return false;
+				VkBuffer buf = VK_NULL_HANDLE;
+				uint32_t offset = 0u;
+				void *mapped = nullptr;
+				if (!allocateUniformSlice(sizeof(VulkanCombinerUniformBlock), buf, offset, mapped))
+				{
+					return false;
+				}
+				std::memcpy(mapped, &combinerBlock, sizeof(combinerBlock));
+				boundPsUboBuffer = buf;
+				boundPsUboOffset = offset;
+				lastCombinerUniforms = combinerBlock;
+				hasLastCombinerUniforms = true;
+				dynOffsetChanged = true;
 			}
-			std::memcpy(mapped, &bindings.uniforms, sizeof(RHI::GfxCombinerUniforms));
-			boundPsUboBuffer = buf;
-			boundPsUboOffset = offset;
-			lastCombinerUniforms = bindings.uniforms;
-			hasLastCombinerUniforms = true;
-			dynOffsetChanged = true;
 		}
 
 		VkDescriptorSet set = getOrAllocateDescriptorSet(bindings, boundVsUboBuffer, boundPsUboBuffer);
@@ -4222,18 +4229,56 @@ bool VulkanBackend::updateBuffer(
 		std::memcpy(staging.mapped, data, sizeBytes);
 
 		VkBufferCopy region = { 0u, offsetBytes, sizeBytes };
+		auto recordCopyWithBarriers = [&](VkCommandBuffer cmd) {
+			VkBufferMemoryBarrier preBarrier = {};
+			preBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+			preBarrier.srcAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+			preBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			preBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			preBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			preBarrier.buffer = res.active.buffer;
+			preBarrier.offset = offsetBytes;
+			preBarrier.size = sizeBytes;
+			m_impl->vk.vkCmdPipelineBarrier(
+				cmd,
+				VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_PIPELINE_STAGE_TRANSFER_BIT,
+				0u,
+				0u, nullptr,
+				1u, &preBarrier,
+				0u, nullptr);
+
+			m_impl->vk.vkCmdCopyBuffer(cmd, staging.buffer, res.active.buffer, 1u, &region);
+
+			VkBufferMemoryBarrier postBarrier = {};
+			postBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+			postBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+			postBarrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+			postBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			postBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			postBarrier.buffer = res.active.buffer;
+			postBarrier.offset = offsetBytes;
+			postBarrier.size = sizeBytes;
+			m_impl->vk.vkCmdPipelineBarrier(
+				cmd,
+				VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+				0u,
+				0u, nullptr,
+				1u, &postBarrier,
+				0u, nullptr);
+		};
 		if (m_impl->frameStarted)
 		{
 			m_impl->pauseRenderPassForCommandIfNeeded();
-			m_impl->vk.vkCmdCopyBuffer(m_impl->frames[m_impl->frameIndex].cmdBuffer,
-				staging.buffer, res.active.buffer, 1u, &region);
+			recordCopyWithBarriers(m_impl->frames[m_impl->frameIndex].cmdBuffer);
 			m_impl->retiredBuffers.push_back(RetiredBufferEntry{ staging, m_impl->currentFrameId });
 		}
 		else
 		{
 			VkCommandBufferBeginInfo cbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr };
 			m_impl->vk.vkBeginCommandBuffer(m_impl->uploadCmdBuffer, &cbi);
-			m_impl->vk.vkCmdCopyBuffer(m_impl->uploadCmdBuffer, staging.buffer, res.active.buffer, 1u, &region);
+			recordCopyWithBarriers(m_impl->uploadCmdBuffer);
 			m_impl->vk.vkEndCommandBuffer(m_impl->uploadCmdBuffer);
 			VkSubmitInfo sub = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
 			sub.commandBufferCount = 1u;
@@ -4248,7 +4293,7 @@ bool VulkanBackend::updateBuffer(
 
 	const bool inFlight = res.pool[res.activePoolIndex].lastUsedFrame > m_impl->completedFrameId;
 	if (mode == RHI::GfxBufferUpdateMode::Discard ||
-		(mode == RHI::GfxBufferUpdateMode::Default && inFlight && offsetBytes == 0u && sizeBytes == res.desc.sizeBytes))
+		(mode == RHI::GfxBufferUpdateMode::Default && inFlight))
 	{
 		size_t chosenIdx = res.pool.size();
 		for (size_t i = 0u; i < res.pool.size(); ++i)
@@ -4296,6 +4341,12 @@ bool VulkanBackend::updateBuffer(
 		}
 
 		VkBufferAllocation &chosen = res.pool[chosenIdx];
+		if (mode == RHI::GfxBufferUpdateMode::Default &&
+			chosen.buffer != res.active.buffer &&
+			(offsetBytes > 0u || sizeBytes < res.desc.sizeBytes))
+		{
+			std::memcpy(chosen.mapped, res.active.mapped, res.desc.sizeBytes);
+		}
 		std::memcpy(static_cast<uint8_t *>(chosen.mapped) + offsetBytes, data, sizeBytes);
 		chosen.lastUsedFrame = m_impl->currentFrameId;
 		res.active = chosen;
@@ -4325,7 +4376,9 @@ void *VulkanBackend::mapBuffer(
 		return nullptr;
 	}
 
-	if (mode == RHI::GfxBufferUpdateMode::Discard)
+	const bool inFlight = res.pool[res.activePoolIndex].lastUsedFrame > m_impl->completedFrameId;
+	if (mode == RHI::GfxBufferUpdateMode::Discard ||
+		(mode == RHI::GfxBufferUpdateMode::Default && inFlight))
 	{
 		size_t chosenIdx = res.pool.size();
 		for (size_t i = 0u; i < res.pool.size(); ++i)
@@ -4336,6 +4389,24 @@ void *VulkanBackend::mapBuffer(
 				break;
 			}
 		}
+
+		if (res.pool.size() > kMaxDynamicPoolEntries)
+		{
+			for (size_t i = res.pool.size(); i > 0u;)
+			{
+				--i;
+				if (i != res.activePoolIndex && i != chosenIdx &&
+					res.pool[i].lastUsedFrame + 8u < m_impl->currentFrameId &&
+					res.pool[i].lastUsedFrame <= m_impl->completedFrameId)
+				{
+					m_impl->retiredBuffers.push_back(RetiredBufferEntry{ res.pool[i], m_impl->nextRetireSerial() });
+					if (chosenIdx != res.pool.size() && chosenIdx > i) --chosenIdx;
+					if (res.activePoolIndex > i) --res.activePoolIndex;
+					res.pool.erase(res.pool.begin() + static_cast<ptrdiff_t>(i));
+				}
+			}
+		}
+
 		if (chosenIdx == res.pool.size())
 		{
 			const VkBufferUsageFlags usage = (res.desc.type == RHI::GfxBufferType::Index)
@@ -4352,6 +4423,12 @@ void *VulkanBackend::mapBuffer(
 				return nullptr;
 			}
 			res.pool.push_back(fresh);
+		}
+		if (mode == RHI::GfxBufferUpdateMode::Default &&
+			res.pool[chosenIdx].buffer != res.active.buffer &&
+			(offsetBytes > 0u || sizeBytes < res.desc.sizeBytes))
+		{
+			std::memcpy(res.pool[chosenIdx].mapped, res.active.mapped, res.desc.sizeBytes);
 		}
 		res.active = res.pool[chosenIdx];
 		res.activePoolIndex = chosenIdx;

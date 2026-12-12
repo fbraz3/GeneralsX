@@ -64,6 +64,8 @@ RUN apt-get update -qq && \
         libgles2-mesa-dev \
         libegl1-mesa-dev \
         libvulkan-dev \
+        libshaderc-dev \
+        glslc \
         libdbus-1-dev \
         libibus-1.0-dev \
         libudev-dev \

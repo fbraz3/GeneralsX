@@ -39,6 +39,24 @@ if(SAGE_SHADERC_INCLUDE_DIR AND SAGE_SHADERC_LIBRARY)
     target_compile_definitions(core_graphics_driver PRIVATE SAGE_VULKAN_HAS_SHADERC=1)
     target_include_directories(core_graphics_driver PRIVATE ${SAGE_SHADERC_INCLUDE_DIR})
     target_link_libraries(core_graphics_driver PRIVATE ${SAGE_SHADERC_LIBRARY})
+    if(UNIX AND SAGE_SHADERC_LIBRARY MATCHES "\\.a$")
+        foreach(_shaderc_dep IN ITEMS
+            SPIRV
+            glslang
+            MachineIndependent
+            OSDependent
+            OGLCompiler
+            GenericCodeGen
+            glslang-default-resource-limits
+            SPIRV-Tools-opt
+            SPIRV-Tools
+        )
+            find_library(_sage_shaderc_dep_${_shaderc_dep} NAMES ${_shaderc_dep} HINTS $ENV{VULKAN_SDK}/lib)
+            if(_sage_shaderc_dep_${_shaderc_dep})
+                target_link_libraries(core_graphics_driver PRIVATE ${_sage_shaderc_dep_${_shaderc_dep}})
+            endif()
+        endforeach()
+    endif()
     message(STATUS "Vulkan backend: shaderc enabled (${SAGE_SHADERC_LIBRARY}) — runtime vs_1_x/ps_1_x GPU shaders active")
 else()
     message(STATUS "Vulkan backend: shaderc not found — custom vs_1_x/ps_1_x shaders fall back to CPU evaluation / FFP")

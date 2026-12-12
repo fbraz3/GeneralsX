@@ -120,6 +120,15 @@ struct alignas(16) VulkanCustomPsUniformBlock
 
 static_assert(sizeof(VulkanCustomPsUniformBlock) % 16 == 0, "VulkanCustomPsUniformBlock must be 16-byte aligned for std140");
 
+struct alignas(16) VulkanCombinerUniformBlock
+{
+	RHI::GfxCombinerUniforms base = {};
+	uint32_t colorArg0[4]         = { 1u, 1u, 1u, 1u };
+	uint32_t alphaArg0[4]         = { 1u, 1u, 1u, 1u };
+};
+
+static_assert(sizeof(VulkanCombinerUniformBlock) == 192u, "VulkanCombinerUniformBlock must be 192 bytes for std140");
+
 struct VulkanVsInputElement
 {
 	uint32_t regIndex = 0u;

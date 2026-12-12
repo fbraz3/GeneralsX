@@ -20,6 +20,8 @@ layout(set = 0, binding = 1, std140) uniform CombinerUniforms
     vec4 fog_color;
     uvec4 alpha_params;     // x=uintBitsToFloat(alpha_ref), y=alpha_func, z=alpha_test_enable, w=padding
     uvec4 shader_params;    // x=pixel_shader_mode, y=pixel_shader_texture_count, z=specular_enable, w=padding
+    uvec4 color_arg0;       // per-stage D3DTSS_COLORARG0
+    uvec4 alpha_arg0;       // per-stage D3DTSS_ALPHAARG0
 } u_ps;
 
 layout(location = 0) out vec4 frag_color;
@@ -38,7 +40,7 @@ vec4 texture_argument(uint selector, vec4 texture_color, vec4 diffuse, vec4 curr
     return value;
 }
 
-vec3 combine_color(uint op, vec4 first, vec4 second, vec4 texture_color, vec4 diffuse, vec4 current)
+vec3 combine_color(uint op, vec4 first, vec4 second, vec4 third, vec4 texture_color, vec4 diffuse, vec4 current)
 {
     if (op == 2u)  return first.rgb;
     if (op == 3u)  return second.rgb;
@@ -59,12 +61,12 @@ vec3 combine_color(uint op, vec4 first, vec4 second, vec4 texture_color, vec4 di
     if (op == 20u) return (1.0 - first.a) * second.rgb + first.rgb;
     if (op == 21u) return (1.0 - second.a) * first.rgb + second.rgb;
     if (op == 24u) { float d = 4.0 * dot(first.rgb - vec3(0.5), second.rgb - vec3(0.5)); return vec3(d); }
-    if (op == 25u) return first.rgb * second.rgb + current.rgb;
-    if (op == 26u) return mix(second.rgb, first.rgb, current.rgb);
+    if (op == 25u) return first.rgb * second.rgb + third.rgb;
+    if (op == 26u) return mix(second.rgb, first.rgb, third.rgb);
     return first.rgb * second.rgb;
 }
 
-float combine_alpha(uint op, vec4 first, vec4 second, vec4 texture_color, vec4 diffuse, vec4 current)
+float combine_alpha(uint op, vec4 first, vec4 second, vec4 third, vec4 texture_color, vec4 diffuse, vec4 current)
 {
     if (op == 1u)  return current.a;
     if (op == 2u)  return first.a;
@@ -80,10 +82,12 @@ float combine_alpha(uint op, vec4 first, vec4 second, vec4 texture_color, vec4 d
     if (op == 13u) return mix(second.a, first.a, texture_color.a);
     if (op == 14u) return mix(second.a, first.a, u_ps.texture_factor.a);
     if (op == 16u) return mix(second.a, first.a, current.a);
+    if (op == 25u) return first.a * second.a + third.a;
+    if (op == 26u) return mix(second.a, first.a, third.a);
     return first.a * second.a;
 }
 
-vec4 apply_stage(vec4 current, vec4 diffuse, vec4 texture_color, uint color_op, uint color_arg1, uint color_arg2, uint alpha_op, uint alpha_arg1, uint alpha_arg2)
+vec4 apply_stage(vec4 current, vec4 diffuse, vec4 texture_color, uint color_op, uint color_arg1, uint color_arg2, uint color_arg0, uint alpha_op, uint alpha_arg1, uint alpha_arg2, uint alpha_arg0)
 {
     if (color_op == 1u)
     {
@@ -91,11 +95,13 @@ vec4 apply_stage(vec4 current, vec4 diffuse, vec4 texture_color, uint color_op, 
     }
     vec4 first = texture_argument(color_arg1, texture_color, diffuse, current);
     vec4 second = texture_argument(color_arg2, texture_color, diffuse, current);
+    vec4 third = texture_argument(color_arg0, texture_color, diffuse, current);
     vec4 alpha_first = texture_argument(alpha_arg1, texture_color, diffuse, current);
     vec4 alpha_second = texture_argument(alpha_arg2, texture_color, diffuse, current);
+    vec4 alpha_third = texture_argument(alpha_arg0, texture_color, diffuse, current);
     return vec4(
-        clamp(combine_color(color_op, first, second, texture_color, diffuse, current), vec3(0.0), vec3(1.0)),
-        clamp(combine_alpha(alpha_op, alpha_first, alpha_second, texture_color, diffuse, current), 0.0, 1.0)
+        clamp(combine_color(color_op, first, second, third, texture_color, diffuse, current), vec3(0.0), vec3(1.0)),
+        clamp(combine_alpha(alpha_op, alpha_first, alpha_second, alpha_third, texture_color, diffuse, current), 0.0, 1.0)
     );
 }
 
@@ -148,23 +154,23 @@ void main()
     else
     {
         color = apply_stage(v_color, v_color, tex0,
-            u_ps.stages[0].x, u_ps.stages[0].y, u_ps.stages[0].z,
-            u_ps.stages[0].w, u_ps.stages[1].x, u_ps.stages[1].y);
+            u_ps.stages[0].x, u_ps.stages[0].y, u_ps.stages[0].z, u_ps.color_arg0.x,
+            u_ps.stages[0].w, u_ps.stages[1].x, u_ps.stages[1].y, u_ps.alpha_arg0.x);
         if (u_ps.stages[1].z != 1u)
         {
             color = apply_stage(color, v_color, tex1,
-                u_ps.stages[1].z, u_ps.stages[1].w, u_ps.stages[2].x,
-                u_ps.stages[2].y, u_ps.stages[2].z, u_ps.stages[2].w);
+                u_ps.stages[1].z, u_ps.stages[1].w, u_ps.stages[2].x, u_ps.color_arg0.y,
+                u_ps.stages[2].y, u_ps.stages[2].z, u_ps.stages[2].w, u_ps.alpha_arg0.y);
             if (u_ps.stages[3].x != 1u)
             {
                 color = apply_stage(color, v_color, tex2,
-                    u_ps.stages[3].x, u_ps.stages[3].y, u_ps.stages[3].z,
-                    u_ps.stages[3].w, u_ps.stages[4].x, u_ps.stages[4].y);
+                    u_ps.stages[3].x, u_ps.stages[3].y, u_ps.stages[3].z, u_ps.color_arg0.z,
+                    u_ps.stages[3].w, u_ps.stages[4].x, u_ps.stages[4].y, u_ps.alpha_arg0.z);
                 if (u_ps.stages[4].z != 1u)
                 {
                     color = apply_stage(color, v_color, tex3,
-                        u_ps.stages[4].z, u_ps.stages[4].w, u_ps.stages[5].x,
-                        u_ps.stages[5].y, u_ps.stages[5].z, u_ps.stages[5].w);
+                        u_ps.stages[4].z, u_ps.stages[4].w, u_ps.stages[5].x, u_ps.color_arg0.w,
+                        u_ps.stages[5].y, u_ps.stages[5].z, u_ps.stages[5].w, u_ps.alpha_arg0.w);
                 }
             }
         }

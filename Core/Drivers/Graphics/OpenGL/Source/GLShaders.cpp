@@ -131,6 +131,7 @@ out vec4 v_uv1;
 out vec4 v_uv2;
 out vec4 v_uv3;
 out float v_fog;
+out float gl_ClipDistance[6];
 
 vec3 safeNormalize(vec3 v)
 {
@@ -1543,7 +1544,8 @@ bool translateD3D8VertexShaderToGlsl(
 	   << "out vec4 v_uv1;\n"
 	   << "out vec4 v_uv2;\n"
 	   << "out vec4 v_uv3;\n"
-	   << "out float v_fog;\n\n";
+	   << "out float v_fog;\n"
+	   << "out float gl_ClipDistance[6];\n\n";
 	ss << "void main()\n{\n";
 	for (const auto &el : outInputs)
 	{
