@@ -200,6 +200,9 @@ struct LANMessage
 		struct
 		{
 			Int seconds;
+			// GeneralsX @bugfix Captain97r 12/12/2026 Ignore a delayed countdown or start from an earlier lobby.
+			uint32_t fallbackProfile;
+			Int roomSeed;
 		} StartTimer;
 
 		// GameJoined is sent with REQUEST_GAME_LEAVE
@@ -231,6 +234,9 @@ struct LANMessage
 			UnsignedInt exeCRC;
 			UnsignedInt iniCRC;
 			char serial[g_maxSerialLength];
+			// GeneralsX @feature Captain97r 12/12/2026 Only an explicitly flexible guest can follow a later downgrade.
+			uint32_t fallbackProfile;
+			Int roomSeed;
 		} GameToJoin;
 
 		// GameJoined is sent with JOIN_ACCEPT
@@ -278,6 +284,9 @@ struct LANMessage
 		struct
 		{
 			char options[m_lanMaxOptionsLength+1];
+			// GeneralsX @feature Captain97r 12/12/2026 Identify the room on a clock change, inside the existing union.
+			uint32_t fallbackProfile;
+			Int roomSeed;
 		} GameOptions;
 		static_assert(ARRAY_SIZE(GameOptions.options) > m_lanMaxOptionsLength, "GameOptions.options buffer must be larger than m_lanMaxOptionsLength");
 
@@ -293,12 +302,9 @@ struct LANMessage
 	static constexpr Int legacySize() { return sizeof(LANMessage) - sizeof(uint32_t); }
 	Int wireSize() const { return simulationProfile ? sizeof(LANMessage) : legacySize(); }
 	void setSimulationRate(Int rate) { simulationProfile = rate == 60 ? native60Profile : 0; }
-	Int advertisedSimulationRate(Int length) const
-	{
-		if (length == legacySize())
-			return BaseFps;
-		return length == sizeof(LANMessage) && simulationProfile == native60Profile ? 60 : 0;
-	}
+	// GeneralsX @feature Captain97r 12/12/2026 A 30 Hz-only browser checks packet length before sending a join.
+	void offerFallback();
+	Int advertisedSimulationRate(Int length) const;
 };
 #pragma pack(pop)
 
@@ -427,7 +433,7 @@ protected:
 	UnsignedInt					m_lastPeerProbeTime;	///< When we last asked the discovery peers for their location, in ms
 
 protected:
-	void sendMessage(LANMessage *msg, UnsignedInt ip = 0); // Convenience function
+	void sendMessage(LANMessage *msg, UnsignedInt ip = 0, Bool fixed60 = false); // Convenience function
 	// GeneralsX @feature sam27697 20/12/2026 Unicast delivery of lobby traffic to the configured discovery peers (issue #432).
 	void loadDiscoveryPeers();																	///< Read the discovery peer list from the user options
 	void sendToDiscoveryPeers(LANMessage *msg, UnsignedInt skipIP);	///< Send msg to every discovery peer except skipIP and ourselves
@@ -439,10 +445,10 @@ protected:
 	AsciiString createSlotString();
 
 	// Functions to handle incoming messages -----------------------------------
-	void handleRequestLocations( LANMessage *msg, UnsignedInt senderIP );
+	void handleRequestLocations( LANMessage *msg, UnsignedInt senderIP, Int requesterRate );
 	void handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
 	void handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP );
-	void handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP );
+	void handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP, Int requesterRate );
 	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
 	void handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
 	void handleJoinDeny( LANMessage *msg, UnsignedInt senderIP );

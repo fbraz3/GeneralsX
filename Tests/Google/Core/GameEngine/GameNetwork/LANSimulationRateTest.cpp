@@ -3,26 +3,49 @@
 #include <gtest/gtest.h>
 #include <cstring>
 
+#include "../Common/FileSystemTestFixture.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
+#include "Common/MultiplayerSettings.h"
+#include "Common/PlayerTemplate.h"
 #include "GameClient/MapUtil.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
 
 namespace {
 // GeneralsX @feature Captain97r 12/12/2026 Exercise the LAN lobby without a socket or a running game.
-struct SavedLobbyGlobals
+class LANSimulationRate : public FileSystemTestFixture
 {
-	GlobalData *data = TheWritableGlobalData;
-	GameState *gameState = TheGameState;
-	MapCache *maps = TheMapCache;
-	LANAPI *lan = TheLAN;
-	~SavedLobbyGlobals()
+	GlobalData *previousData = TheWritableGlobalData;
+	GameState *previousState = TheGameState;
+	MapCache *previousMaps = TheMapCache;
+	MultiplayerSettings *previousSettings = TheMultiplayerSettings;
+	PlayerTemplateStore *previousTemplates = ThePlayerTemplateStore;
+	LANAPI *previousLAN = TheLAN;
+	GlobalData data;
+	GameState gameState;
+	MapCache maps;
+	MultiplayerSettings settings;
+	PlayerTemplateStore templates;
+	void SetUp() override
 	{
-		TheWritableGlobalData = data;
-		TheGameState = gameState;
-		TheMapCache = maps;
-		TheLAN = lan;
+		// The options parser validates the host's map path using the platform file system.
+		FileSystemTestFixture::SetUp();
+		TheWritableGlobalData = &data;
+		TheGameState = &gameState;
+		TheMapCache = &maps;
+		TheMultiplayerSettings = &settings;
+		ThePlayerTemplateStore = &templates;
+	}
+	void TearDown() override
+	{
+		TheWritableGlobalData = previousData;
+		TheGameState = previousState;
+		TheMapCache = previousMaps;
+		TheMultiplayerSettings = previousSettings;
+		ThePlayerTemplateStore = previousTemplates;
+		TheLAN = previousLAN;
+		FileSystemTestFixture::TearDown();
 	}
 };
 
@@ -43,7 +66,7 @@ public:
 	}
 };
 
-constexpr UnsignedInt hostIP = 0xc0000201, guestIP = 0xc0000202;
+constexpr UnsignedInt hostIP = 0xc0000201, guestIP = 0xc0000202, legacyIP = 0xc0000203;
 
 // An open slot normally fetches its label from the running game's localization service.
 struct OpenTestSlot : LANGameSlot
@@ -55,6 +78,7 @@ class LobbyPeer : public LANAPI
 {
 public:
 	Int starts = 0;
+	Int optionUpdates = 0;
 	Bool ready = false;
 	ReturnType result = RET_UNKNOWN;
 	LobbyPeer(UnsignedInt ip, Int rate)
@@ -67,17 +91,20 @@ public:
 		ResetGameStartTimer();
 		addGame(new LANGameInfo);
 		m_games->enterGame();
+		m_games->setSeed(1);
 		m_games->setName(L"C000020100000001");
 		m_games->setMap("Maps\\Test\\Test.map");
 		m_games->getLANSlot(0)->setState(SLOT_PLAYER, L"HostPlayer01", hostIP);
 		m_games->setSlot(1, OpenTestSlot());
 		m_games->setSimulationRate(rate);
+		m_games->setCRCInterval(networkCRCIntervalForRate(rate), GameInfo::crcIntervalForRate(rate));
 		if (ip == hostIP)
 			enterRoom();
 	}
 	void enterRoom()
 	{
 		m_currentGame = m_games;
+		m_pendingAction = ACT_NONE;
 		m_inLobby = false;
 		if (m_localIP == guestIP)
 			m_currentGame->getLANSlot(1)->setState(SLOT_PLAYER, m_name, guestIP);
@@ -86,7 +113,7 @@ public:
 	LANMessage sent(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->packets[type]; }
 	void OnGameJoin(ReturnType ret, LANGameInfo *) override { result = ret; }
 	void OnPlayerJoin(Int, UnicodeString) override {}
-	void OnGameOptions(UnsignedInt, Int, AsciiString) override {}
+	void OnGameOptions(UnsignedInt, Int, AsciiString) override { ++optionUpdates; }
 	void OnAccept(UnsignedInt, Bool status) override { ready = status; }
 	void OnGameStart() override { ++starts; }
 	void checkMOTD() override {}
@@ -108,15 +135,8 @@ public:
 	}
 };
 
-TEST(LANSimulationRate, JoinReadyAndStartUseTheRoomRate)
+TEST_F(LANSimulationRate, JoinReadyAndStartUseTheRoomRate)
 {
-	SavedLobbyGlobals restoreOnExit;
-	GlobalData data;
-	TheWritableGlobalData = &data;
-	GameState gameState;
-	TheGameState = &gameState;
-	MapCache maps;
-	TheMapCache = &maps;
 	for (const Int rate : {30, 60})
 	{
 		SCOPED_TRACE(rate);
@@ -165,5 +185,111 @@ TEST(LANSimulationRate, JoinReadyAndStartUseTheRoomRate)
 		guest.receive(start, hostIP);
 		EXPECT_EQ(1, guest.starts);
 	}
+}
+
+// GeneralsX @feature Captain97r 12/12/2026 A legacy join has no fallback capability stamp.
+LANMessage legacyJoin()
+{
+	LANMessage join{};
+	join.messageType = LANMessage::MSG_REQUEST_JOIN;
+	CopyWcharToWindowsWideChar(join.name, L"GuestPlayer2", g_lanPlayerNameLength);
+	join.GameToJoin.gameIP = hostIP;
+	join.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
+	join.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
+	return join;
+}
+
+TEST_F(LANSimulationRate, FixedGuestPreventsFallback)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	room->setSlot(2, OpenTestSlot());
+	guest.requestJoin();
+	LANMessage fixed = guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ);
+	fixed.GameToJoin.fallbackProfile = 0;
+	host.receive(fixed, guestIP);
+	ASSERT_EQ(guestIP, room->getIP(1));
+	EXPECT_FALSE(room->canFallBack());
+	host.receive(legacyJoin(), legacyIP);
+	EXPECT_EQ(LANAPI::RET_CRC_MISMATCH, host.sent(LANMessage::MSG_JOIN_DENY).GameNotJoined.reason);
+	EXPECT_TRUE(room->getLANSlot(2)->isOpen());
+	EXPECT_EQ(60, room->getSimulationRate());
+}
+
+TEST_F(LANSimulationRate, ExistingGuestFollowsOnlyAValidatedHostDowngrade)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	// Maverick slots can be serialized and parsed without a localization service.
+	for (Int i = 3; i < MAX_SLOTS; ++i)
+		room->getLANSlot(i)->setState(SLOT_MAVERICK_AI);
+	guest.requestJoin();
+	host.receive(guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ), guestIP);
+	ASSERT_EQ(guestIP, room->getIP(1));
+	ASSERT_TRUE(room->canFallBack());
+	guest.enterRoom();
+	guest.GetMyGame()->allowFallback(true);
+	guest.GetMyGame()->getLANSlot(1)->setAccept();
+
+	host.receive(legacyJoin(), legacyIP);
+	EXPECT_EQ(LANAPI::RET_GAME_FULL, host.sent(LANMessage::MSG_JOIN_DENY).GameNotJoined.reason);
+	ASSERT_EQ(60, room->getSimulationRate());
+	room->setSlot(2, OpenTestSlot());
+	host.receive(legacyJoin(), legacyIP);
+	ASSERT_EQ(legacyIP, room->getIP(2));
+	ASSERT_EQ(30, room->getSimulationRate());
+	EXPECT_EQ(networkCRCIntervalForRate(30), room->getCRCInterval());
+	EXPECT_EQ(LANMessage::legacySize(), host.sent(LANMessage::MSG_JOIN_ACCEPT).wireSize());
+
+	const LANMessage options = host.sent(LANMessage::MSG_GAME_OPTIONS);
+	ASSERT_EQ(LANMessage::MSG_GAME_OPTIONS, options.messageType);
+	guest.receive(options, legacyIP);
+	LANMessage invalid = options;
+	++invalid.GameOptions.roomSeed;
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	invalid.GameOptions.fallbackProfile = 0;
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	char *seed = std::strstr(invalid.GameOptions.options, "SD=1;");
+	ASSERT_NE(nullptr, seed);
+	seed[3] = '2';
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	invalid.GameOptions.options[0] = 0;
+	guest.receive(invalid, hostIP);
+	std::memset(invalid.GameOptions.options, 'x', sizeof(invalid.GameOptions.options));
+	guest.receive(invalid, hostIP);
+	EXPECT_EQ(60, guest.GetMyGame()->getSimulationRate());
+	EXPECT_TRUE(guest.GetMyGame()->getLANSlot(1)->isAccepted());
+	EXPECT_EQ(0, guest.optionUpdates);
+
+	guest.receive(options, hostIP);
+	ASSERT_EQ(30, guest.GetMyGame()->getSimulationRate());
+	EXPECT_EQ(room->getCRCInterval(), guest.GetMyGame()->getCRCInterval());
+	EXPECT_FALSE(guest.GetMyGame()->getLANSlot(1)->isAccepted());
+	invalid = options;
+	++invalid.GameOptions.roomSeed;
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	invalid.setSimulationRate(60);
+	guest.receive(invalid, hostIP);
+	EXPECT_EQ(1, guest.optionUpdates);
+	EXPECT_EQ(30, guest.GetMyGame()->getSimulationRate());
+
+	TheLAN = &host;
+	host.RequestGameStart();
+	const LANMessage start = host.sent(LANMessage::MSG_GAME_START);
+	invalid = start;
+	++invalid.StartTimer.roomSeed;
+	guest.receive(invalid, hostIP);
+	invalid = start;
+	invalid.setSimulationRate(60);
+	guest.receive(invalid, hostIP);
+	EXPECT_EQ(0, guest.starts);
+	guest.receive(start, hostIP);
+	EXPECT_EQ(1, guest.starts);
 }
 } // namespace

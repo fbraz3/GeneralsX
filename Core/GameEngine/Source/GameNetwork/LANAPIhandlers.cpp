@@ -78,13 +78,13 @@ wchar_t *GetWindowsWideCharAsWchar( WideCharWindows *src )
 	return buf;
 }
 
-void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
+void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP, Int requesterRate )
 {
 	/* 	fprintf(stderr, "[LAN86] handleRequestLocations sender=%d.%d.%d.%d inLobby=%d currentGame=%d\n",
 		PRINTF_IP_AS_4_INTS(senderIP), m_inLobby, (m_currentGame != nullptr)); */
 	if (m_inLobby)
 	{
-		LANMessage reply;
+		LANMessage reply{};
 		fillInLANMessage( &reply );
 		reply.messageType = LANMessage::MSG_LOBBY_ANNOUNCE;
 
@@ -110,7 +110,7 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 			AsciiString gameOpts = GenerateGameOptionsString();
 			if (!gameOpts.isEmpty())
 			{
-				LANMessage reply;
+				LANMessage reply{};
 				fillInLANMessage( &reply );
 				reply.messageType = LANMessage::MSG_GAME_ANNOUNCE;
 				strlcpy(reply.GameInfo.options, gameOpts.str(), ARRAY_SIZE(reply.GameInfo.options));
@@ -120,7 +120,8 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 				reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
 				// GeneralsX @feature sam27697 20/12/2026 Answer the requester directly as well as by broadcast (issue #432).
-				sendMessage(&reply, senderIP);
+				// GeneralsX @bugfix Captain97r 12/12/2026 Give a fixed 60 Hz browser its original full-length advertisement.
+				sendMessage(&reply, senderIP, requesterRate == 60);
 			}
 		}
 		else
@@ -208,7 +209,7 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Int simu
 			addGame(game);
 		}
 		// GeneralsX @feature Captain97r 12/12/2026 Discovery cannot change a joined room or its agreed clock.
-		if (game == m_currentGame)
+		if (game == m_currentGame || (m_pendingAction == ACT_JOIN && game->getName() == m_joinName))
 			return;
 		game->setSimulationRate(simulationRate);
 		Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
@@ -263,7 +264,7 @@ void LANAPI::handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP )
 	OnNameChange(player->getIP(), player->getName());
 }
 
-void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP )
+void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP, Int requesterRate )
 {
 	/* 	fprintf(stderr, "[LAN86] handleRequestGameInfo sender=%d.%d.%d.%d requesterIP=%d.%d.%d.%d requesterName=%ls\n",
 		PRINTF_IP_AS_4_INTS(senderIP), PRINTF_IP_AS_4_INTS(msg->PlayerInfo.ip), GetWindowsWideCharAsWchar(msg->PlayerInfo.playerName)); */
@@ -278,7 +279,7 @@ void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP )
 				return;
 			}
 
-			LANMessage reply;
+			LANMessage reply{};
 			fillInLANMessage( &reply );
 			reply.messageType = LANMessage::MSG_GAME_ANNOUNCE;
 
@@ -288,7 +289,8 @@ void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP )
 			reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
 			reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
-			sendMessage(&reply, senderIP);
+			// GeneralsX @feature Captain97r 12/12/2026 An older fixed 60 Hz Direct Connect caller needs the full profile.
+			sendMessage(&reply, senderIP, requesterRate == 60);
 		}
 	}
 }
@@ -374,7 +376,9 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 			DEBUG_LOG(("LANAPI::handleRequestJoin - join denied because game already started."));
 		}
 		// GeneralsX @feature Captain97r 26/11/2026 Reject mismatched simulation profiles before assigning a lobby slot.
-		else if (!simulationRate || simulationRate != m_currentGame->getSimulationRate() ||
+		else if (!simulationRate ||
+			(msg->GameToJoin.fallbackProfile == LANMessage::native60Profile && msg->GameToJoin.roomSeed != m_currentGame->getSeed()) ||
+			(simulationRate != m_currentGame->getSimulationRate() && !(simulationRate == BaseFps && m_currentGame->canFallBack())) ||
 			msg->messageType != LANMessage::joinRequest(simulationRate))
 		{
 			reply.messageType = LANMessage::MSG_JOIN_DENY;
@@ -513,6 +517,21 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 			{
 				if (m_currentGame->getLANSlot(player)->isOpen())
 				{
+					// GeneralsX @feature Captain97r 12/12/2026 Commit the downgrade only after validation and finding a free slot.
+					// OnPlayerJoin cancels the countdown and resets all previous acceptances.
+					if (m_currentGame->canFallBack())
+					{
+						if (simulationRate == BaseFps)
+						{
+							m_currentGame->setSimulationRate(BaseFps);
+							m_currentGame->setCRCInterval(networkCRCIntervalForRate(BaseFps), GameInfo::retailCRCInterval);
+							reply.setSimulationRate(BaseFps);
+						}
+						else if (msg->GameToJoin.fallbackProfile != LANMessage::native60Profile ||
+							msg->GameToJoin.roomSeed != m_currentGame->getSeed())
+							m_currentGame->allowFallback(false);
+					}
+
 					// OK, add him in.
 					reply.messageType = LANMessage::MSG_JOIN_ACCEPT;
 					// GeneralsX @bugfix BenderAI 13/02/2026 Use CopyWcharToWindowsWideChar (fighter19 pattern)
@@ -603,6 +622,7 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simula
 			}
 
 			m_currentGame = room;
+			m_currentGame->allowFallback(true);
 			m_inLobby = false;
 			AsciiString options = GameInfoToAsciiString(m_currentGame);
 			m_currentGame->enterGame();
