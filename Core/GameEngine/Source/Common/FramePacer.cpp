@@ -122,7 +122,9 @@ void FramePacer::reset()
 
 void FramePacer::setFramesPerSecondLimit( Int fps )
 {
-	DEBUG_LOG(("FramePacer::setFramesPerSecondLimit() - setting max fps to %d (TheGlobalData->m_useFpsLimit == %d)", fps, TheGlobalData->m_useFpsLimit));
+	// GeneralsX @bugfix Captain97r 12/12/2026 The standalone pacing tests run before global data is initialized.
+	DEBUG_LOG(("FramePacer::setFramesPerSecondLimit() - setting max fps to %d (TheGlobalData->m_useFpsLimit == %d)",
+		fps, TheGlobalData && TheGlobalData->m_useFpsLimit));
 	m_maxFPS = fps;
 }
 
@@ -229,8 +231,20 @@ void FramePacer::configureGameLogicRate(Int fps)
 void FramePacer::configureSkirmishLogicRate(Int gameSpeed)
 {
 	const Int maximumSpeed = (std::numeric_limits<Int>::max)() / logicFramesFromBaseFrames(1);
-	const Int tickRate = gameSpeed > 0 ? logicFramesFromBaseFrames(min(gameSpeed, maximumSpeed)) : LOGICFRAMES_PER_SECOND;
+	configureOfflineTickRate(gameSpeed > 0 ? logicFramesFromBaseFrames(min(gameSpeed, maximumSpeed)) : LOGICFRAMES_PER_SECOND);
+}
 
+// GeneralsX @bugfix Captain97r 12/12/2026 A paused game reports zero actual FPS. Without scaling, one tick runs per render.
+Int FramePacer::getOfflineTickRate() const
+{
+	if (!isLogicTimeScaleEnabled() && m_maxFPS > 0 && m_maxFPS < Int(RenderFpsPreset::UncappedFpsValue))
+		return m_maxFPS;
+	return getLogicTimeScaleFps();
+}
+
+// GeneralsX @bugfix Captain97r 12/12/2026 Apply a live tick rate without scaling it a second time during load.
+void FramePacer::configureOfflineTickRate(Int tickRate)
+{
 	// The retail loop services at most one logic tick per render.
 	if (LOGICFRAMES_PER_SECOND == BaseFps && getFramesPerSecondLimit() < tickRate)
 		setFramesPerSecondLimit(tickRate);

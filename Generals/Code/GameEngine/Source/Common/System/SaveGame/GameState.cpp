@@ -688,13 +688,21 @@ Int GameState::takeOfflineSimulationRate()
 // ------------------------------------------------------------------------------------------------
 /** Load the save game pointed to by filename */
 // ------------------------------------------------------------------------------------------------
-SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
+SaveCode GameState::loadGame( AvailableGameInfo gameInfo, Bool fromActiveGame )
 {
 
 	// GeneralsX @feature Captain97r 12/12/2026 Resolve the slot before clearing the previous world can change the clock.
 	const AsciiString filepath = getSaveGamePathForRead(gameInfo.filename);
 	if (!doesSaveGameExist(filepath))
 		return SC_FILE_NOT_FOUND;
+
+	// GeneralsX @bugfix Captain97r 12/12/2026 Read the live speed before the reset changes both the clock and the render cap.
+	const GameMode previousMode = TheGameLogic->getGameMode();
+	const Bool keepSpeed = fromActiveGame && TheFramePacer != nullptr &&
+		gameInfo.saveGameInfo.saveFileType == SAVE_FILE_TYPE_NORMAL &&
+		(previousMode == GAME_SINGLE_PLAYER || previousMode == GAME_SKIRMISH) &&
+		gameInfo.saveGameInfo.simulationRate == getSimulationRate();
+	const Int previousTickRate = keepSpeed ? TheFramePacer->getOfflineTickRate() : 0;
 
 	// clear game data just like loading from the debug map load screen for mission saves
 	if( gameInfo.saveGameInfo.saveFileType == SAVE_FILE_TYPE_MISSION )
@@ -704,12 +712,6 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 			TheGameLogic->clearGameData( FALSE );
 
 	}
-
-	//
-	// clear the save directory of any temporary "scratch pad" maps that were extracted
-	// from any previously loaded save game files
-	//
-	TheGameStateMap->clearScratchPadMaps();
 
 	// open the save file
 	XferLoad xferLoad;
@@ -797,8 +799,10 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	// menu was fine because clearGameData() re-evaluates the flag when leaving the previous game.
 	if (TheFramePacer != nullptr)
 	{
-		// GeneralsX @feature Captain97r 12/12/2026 Loading from the main menu bypasses skirmish setup. Restore its speed separately.
-		if (!error && TheGameLogic->isInSkirmishGame())
+		// GeneralsX @bugfix Captain97r 12/12/2026 Reapply hotkey adjustments only when resuming the same mode and clock.
+		if (!error && keepSpeed && previousMode == TheGameLogic->getGameMode())
+			TheFramePacer->configureOfflineTickRate(previousTickRate);
+		else if (!error && TheGameLogic->isInSkirmishGame())
 		{
 			TheWritableGlobalData->m_skirmishTickRate = SkirmishPreferences().getSkirmishTickRate();
 			TheFramePacer->configureSkirmishLogicRate(TheGlobalData->m_skirmishTickRate);

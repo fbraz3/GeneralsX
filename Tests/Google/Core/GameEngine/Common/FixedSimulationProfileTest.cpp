@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <filesystem>
+#include <random>
 #include <gtest/gtest.h>
 
+#include "Common/ScratchMapFile.h"
 #include "Common/SimulationFileProfile.h"
 #include "Common/SimulationValue.h"
 #include "GameNetwork/LANAPI.h"
@@ -69,6 +72,31 @@ TEST(FixedSimulationProfile, ParsedTimingsFollowEachReplayClock)
 
 	prepareSimulationRateForGame(DefaultSimulationRate);
 	EXPECT_EQ(DefaultSimulationRate, getSimulationRate());
+}
+
+// GeneralsX @bugfix Captain97r 12/12/2026 Reset and shutdown must leave a concurrent session's map intact.
+TEST(FixedSimulationProfile, ScratchMapCleanupFollowsTheLoadedFile)
+{
+	const auto dir = std::filesystem::temp_directory_path() /
+		("ScratchMapTest_" + std::to_string(std::random_device()()));
+	ASSERT_TRUE(std::filesystem::create_directory(dir));
+	const AsciiString directory((dir / "").string().c_str());
+	AsciiString first((dir / "same.map").string().c_str());
+	AsciiString second = first;
+	const char data[] = "map";
+	{
+		ScratchMapFile a, b;
+		ASSERT_TRUE(a.write(first, directory, data, sizeof(data)));
+		ASSERT_TRUE(b.write(second, directory, data, sizeof(data)));
+		EXPECT_STRNE(first.str(), second.str());
+		prepareSimulationRateForGame(DefaultSimulationRate == 30 ? 60 : 30);
+		a.clear();
+		prepareSimulationRateForGame(DefaultSimulationRate);
+		EXPECT_FALSE(std::filesystem::exists(first.str()));
+		EXPECT_TRUE(std::filesystem::exists(second.str()));
+	}
+	EXPECT_FALSE(std::filesystem::exists(second.str()));
+	EXPECT_TRUE(std::filesystem::remove(dir));
 }
 
 TEST(FixedSimulationProfile, NetworkNegotiationRespectsTheEffectiveRenderCap)

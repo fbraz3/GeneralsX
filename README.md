@@ -83,7 +83,9 @@ cmake --build build/linux64-deploy --target z_generals
 In Generals and Zero Hour, open **GeneralsX > Gameplay > Simulation Rate** to choose
 30 or 60 Hz for new single-player games. You can switch between games without
 restarting. The setting is independent of the render cap and skirmish game speed.
-Keep the skirmish speed at 30 for normal speed at either simulation rate.
+For normal speed, leave `TickRate` at its default of 30 in `Skirmish.ini` or
+`Options.ini`. The skirmish slider controls the rendering limit. Set it to
+60 FPS or higher to see the smoother movement at 60 Hz.
 
 The default is 30 Hz. To build with a 60 Hz default and 60 Hz multiplayer,
 add the following CMake option.

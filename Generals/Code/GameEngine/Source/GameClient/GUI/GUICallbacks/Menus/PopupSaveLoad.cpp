@@ -413,7 +413,8 @@ static void doLoadGame()
 	// loose these allocated user data pointers attached as listbox item data when the
 	// engine resets
 	//
-	result = TheGameState->loadGame( *selectedGameInfo );
+	// GeneralsX @bugfix Captain97r 12/12/2026 Only the pause menu has a live game speed to preserve.
+	result = TheGameState->loadGame( *selectedGameInfo, isPopup );
 
 	presentLoadResult( result, filename );
 	if (result != SC_OK)

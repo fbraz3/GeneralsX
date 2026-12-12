@@ -180,7 +180,8 @@ public:
 										 SaveFileType saveType,
 										 SnapshotType which = SNAPSHOT_SAVELOAD );  ///< save a game
 	SaveResult missionSave();																 ///< do a in between mission save
-	SaveCode loadGame( AvailableGameInfo gameInfo );							 ///< load a save file
+	// GeneralsX @bugfix Captain97r 12/12/2026 Only an in-game load can inherit a live speed adjustment.
+	SaveCode loadGame( AvailableGameInfo gameInfo, Bool fromActiveGame = FALSE );
 	// GeneralsX @feature Captain97r 12/12/2026 Carry the current clock across mission transitions and restarts.
 	void queueOfflineSimulationRate(Int rate) { m_pendingOfflineRate = rate; }
 	Int takeOfflineSimulationRate();
