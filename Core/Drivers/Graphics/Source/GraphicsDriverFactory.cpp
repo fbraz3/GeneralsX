@@ -59,6 +59,10 @@
 #include "WebGPUGraphicsDriver.h"
 #endif
 
+#ifdef SAGE_GFX_WEBGL2
+#include "WebGLGraphicsDriver.h"
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -256,6 +260,9 @@ const std::vector<const GraphicsDriverDescriptor *> &getRegisteredGraphicsDriver
 #endif
 #ifdef SAGE_GFX_WEBGPU
 		list.push_back(&WebGPU::getDriverDescriptor());
+#endif
+#ifdef SAGE_GFX_WEBGL2
+		list.push_back(&WebGL::getDriverDescriptor());
 #endif
 #ifdef SAGE_GFX_D3D8_NATIVE
 		list.push_back(&D3D8Native::getDriverDescriptor());

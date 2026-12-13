@@ -7,7 +7,6 @@ add_library(webgpu_context STATIC
     Source/WebGPUBackend.cpp
     Source/WebGPUD3D8.cpp
     Source/WebGPUContext.cpp
-    Source/WebGPUBrowserBridge.cpp
 )
 
 target_include_directories(webgpu_context PUBLIC

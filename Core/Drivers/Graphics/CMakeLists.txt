@@ -66,3 +66,15 @@ endif()
 if(SAGE_GFX_WEBGPU)
     add_subdirectory(WebGPU)
 endif()
+
+if(SAGE_GFX_WEBGL2)
+    add_subdirectory(WebGL)
+endif()
+
+if(EMSCRIPTEN)
+    add_library(core_emscripten_bridge STATIC
+        WebGPU/Source/WebGPUBrowserBridge.cpp
+    )
+    set_property(TARGET core_emscripten_bridge PROPERTY CXX_STANDARD 20)
+    target_link_libraries(core_emscripten_bridge PRIVATE emscripten_runtime)
+endif()

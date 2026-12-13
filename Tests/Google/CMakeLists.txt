@@ -35,6 +35,8 @@ add_executable(graphics_driver_test
     Core/Drivers/MetalDriverTest.cpp
     Core/Drivers/OpenGLDriverTest.cpp
     Core/Drivers/VulkanDriverTest.cpp
+    Core/Drivers/WebGLDriverTest.cpp
+    $<$<NOT:$<BOOL:${SAGE_GFX_WEBGL2}>>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/WebGL/Source/WebGLShaders.cpp>
 )
 set_property(TARGET graphics_driver_test PROPERTY CXX_STANDARD 20)
 target_include_directories(graphics_driver_test PRIVATE
@@ -43,6 +45,7 @@ target_include_directories(graphics_driver_test PRIVATE
     $<$<BOOL:${SAGE_GFX_METAL}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Metal/Include>
     $<$<BOOL:${SAGE_GFX_OPENGL}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include>
     $<$<BOOL:${SAGE_GFX_VULKAN}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Vulkan/Include>
+    ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/WebGL/Include
 )
 target_link_libraries(graphics_driver_test PRIVATE
     core_config

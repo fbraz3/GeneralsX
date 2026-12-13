@@ -32,6 +32,11 @@
 #include <SDL3/SDL.h>
 #endif
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
+#include <cstdio>
 #include <cstdlib>
 
 namespace GeneralsX
@@ -51,6 +56,28 @@ uint32_t getWindowFlags()
 #else
 	return 0u;
 #endif
+}
+
+bool probeImpl(char *reasonBuffer, size_t reasonSize)
+{
+#ifdef __EMSCRIPTEN__
+	const int hasGpu = EM_ASM_INT({
+		return (typeof navigator !== "undefined" && "gpu" in navigator && !!navigator.gpu) ? 1 : 0;
+	});
+	if (!hasGpu)
+	{
+		if (reasonBuffer && reasonSize > 0u)
+		{
+			std::snprintf(reasonBuffer, reasonSize, "navigator.gpu is not available in this browser");
+		}
+		return false;
+	}
+#endif
+	if (reasonBuffer && reasonSize > 0u)
+	{
+		reasonBuffer[0] = '\0';
+	}
+	return true;
 }
 
 bool preInit()
@@ -96,7 +123,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 			false  // needsVulkanLoader
 		},
 		&getWindowFlags,
-		nullptr,
+		&probeImpl,
 		&preInit,
 		&createDirect3D8Impl,
 		nullptr,

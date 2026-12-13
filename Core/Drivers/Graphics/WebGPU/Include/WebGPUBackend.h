@@ -126,6 +126,7 @@ private:
 		RHI::GfxBufferDesc desc;
 		WGPUBuffer buffer = nullptr;
 		size_t sizeBytes = 0u;
+		std::vector<uint8_t> cpuShadow;
 	};
 
 	struct TextureResource

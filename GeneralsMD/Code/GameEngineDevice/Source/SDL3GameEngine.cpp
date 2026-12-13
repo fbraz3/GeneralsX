@@ -463,7 +463,7 @@ void SDL3GameEngine::execute(void)
 	}
 	TheFramePacer->reset();
 	emscripten_set_main_loop_arg(browserFrame, this, 0, true);
-	emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 16);
+	emscripten_set_main_loop_timing(EM_TIMING_RAF, 1);
 #else
 	GameEngine::execute();
 	fprintf(stderr, "INFO: SDL3GameEngine::execute() - exited main loop\n");

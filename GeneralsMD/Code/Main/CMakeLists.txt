@@ -45,8 +45,11 @@ if(SAGE_USE_SDL3)
 endif()
 
 # GeneralsX @feature Codex 04/08/2026 Link browser runtime contracts into GeneralsXZH.
-if(SAGE_GFX_WEBGPU)
-    target_link_libraries(z_generals PRIVATE webgpu_context)
+if(EMSCRIPTEN)
+    target_link_libraries(z_generals PRIVATE core_emscripten_bridge)
+    if(SAGE_GFX_WEBGPU)
+        target_link_libraries(z_generals PRIVATE webgpu_context)
+    endif()
     target_link_options(z_generals PRIVATE
         "LINKER:--error-limit=0"
         "-sSUPPORT_LONGJMP=emscripten"

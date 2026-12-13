@@ -51,7 +51,7 @@ constexpr size_t kUniformOffsetAlignment = 256;
 
 struct WebGPULightBlock
 {
-	uint32_t meta[4]      = {};
+	uint32_t lightInfo[4] = {};
 	float position[4]     = {};
 	float direction[4]    = {};
 	float diffuse[4]      = {};
@@ -86,6 +86,15 @@ struct alignas(16) WebGPUVertexUniformBlock
 };
 
 static_assert(sizeof(WebGPUVertexUniformBlock) == 1856u, "WebGPUVertexUniformBlock must match WGSL std140 layout");
+
+struct alignas(16) WebGPUCombinerUniformBlock
+{
+	RHI::GfxCombinerUniforms base = {};
+	uint32_t colorArg0[4]         = { 1u, 1u, 1u, 1u };
+	uint32_t alphaArg0[4]         = { 1u, 1u, 1u, 1u };
+};
+
+static_assert(sizeof(WebGPUCombinerUniformBlock) == 192u, "WebGPUCombinerUniformBlock must match WGSL std140 layout");
 
 WebGPUVertexUniformBlock packWebGPUVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
 {
@@ -130,8 +139,8 @@ WebGPUVertexUniformBlock packWebGPUVertexUniformBlock(const RHI::GfxVertexUnifor
 	{
 		const RHI::GfxLightData &lightSrc = src.lights[i];
 		WebGPULightBlock &lightDst = dst.lights[i];
-		lightDst.meta[0] = lightSrc.type;
-		lightDst.meta[1] = lightSrc.enabled;
+		lightDst.lightInfo[0] = lightSrc.type;
+		lightDst.lightInfo[1] = lightSrc.enabled;
 		std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
 		std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
 		std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
@@ -459,16 +468,19 @@ struct TextureCombiner {
     pixel_shader_texture_count: u32,
     specular_enable: u32,
     shader_padding1: u32,
+    color_arg0: vec4<u32>,
+    alpha_arg0: vec4<u32>,
 };
 
 @group(0) @binding(8) var<uniform> combiner: TextureCombiner;
 
-fn texture_argument(selector: u32, texture_color: vec4<f32>, diffuse: vec4<f32>, current: vec4<f32>) -> vec4<f32> {
+fn texture_argument(selector: u32, texture_color: vec4<f32>, diffuse: vec4<f32>, specular: vec4<f32>, current: vec4<f32>) -> vec4<f32> {
     var value: vec4<f32>;
     switch selector & 15u {
         case 1u: { value = current; }
         case 2u: { value = texture_color; }
         case 3u: { value = combiner.texture_factor; }
+        case 4u: { value = specular; }
         default: { value = diffuse; }
     }
     if ((selector & 32u) != 0u) {
@@ -480,7 +492,7 @@ fn texture_argument(selector: u32, texture_color: vec4<f32>, diffuse: vec4<f32>,
     return value;
 }
 
-fn combine_color(op: u32, first: vec4<f32>, second: vec4<f32>, texture_color: vec4<f32>, diffuse: vec4<f32>, current: vec4<f32>) -> vec3<f32> {
+fn combine_color(op: u32, first: vec4<f32>, second: vec4<f32>, arg0: vec4<f32>, texture_color: vec4<f32>, diffuse: vec4<f32>, current: vec4<f32>) -> vec3<f32> {
     switch op {
         case 2u: { return first.rgb; }
         case 3u: { return second.rgb; }
@@ -504,13 +516,13 @@ fn combine_color(op: u32, first: vec4<f32>, second: vec4<f32>, texture_color: ve
             let d = 4.0 * dot(first.rgb - vec3<f32>(0.5), second.rgb - vec3<f32>(0.5));
             return vec3<f32>(d);
         }
-        case 25u: { return first.rgb * second.rgb + current.rgb; }
-        case 26u: { return mix(second.rgb, first.rgb, current.rgb); }
+        case 25u: { return arg0.rgb + first.rgb * second.rgb; }
+        case 26u: { return mix(second.rgb, first.rgb, arg0.rgb); }
         default: { return first.rgb * second.rgb; }
     }
 }
 
-fn combine_alpha(op: u32, first: vec4<f32>, second: vec4<f32>, texture_color: vec4<f32>, diffuse: vec4<f32>, current: vec4<f32>) -> f32 {
+fn combine_alpha(op: u32, first: vec4<f32>, second: vec4<f32>, arg0: vec4<f32>, texture_color: vec4<f32>, diffuse: vec4<f32>, current: vec4<f32>) -> f32 {
     switch op {
         case 1u: { return current.a; }
         case 2u: { return first.a; }
@@ -525,22 +537,32 @@ fn combine_alpha(op: u32, first: vec4<f32>, second: vec4<f32>, texture_color: ve
         case 12u: { return mix(second.a, first.a, diffuse.a); }
         case 13u: { return mix(second.a, first.a, texture_color.a); }
         case 14u: { return mix(second.a, first.a, combiner.texture_factor.a); }
+        case 15u: { return first.a + second.a * (1.0 - first.a); }
         case 16u: { return mix(second.a, first.a, current.a); }
+        case 18u: { return first.a + second.a * first.a; }
+        case 19u: { return first.a * second.a + second.a; }
+        case 20u: { return (1.0 - first.a) * second.a + first.a; }
+        case 21u: { return (1.0 - second.a) * first.a + second.a; }
+        case 24u: { return 4.0 * dot(first.rgb - vec3<f32>(0.5), second.rgb - vec3<f32>(0.5)); }
+        case 25u: { return arg0.a + first.a * second.a; }
+        case 26u: { return mix(second.a, first.a, arg0.a); }
         default: { return first.a * second.a; }
     }
 }
 
-fn apply_stage(current: vec4<f32>, diffuse: vec4<f32>, texture_color: vec4<f32>, color_op: u32, color_arg1: u32, color_arg2: u32, alpha_op: u32, alpha_arg1: u32, alpha_arg2: u32) -> vec4<f32> {
+fn apply_stage(current: vec4<f32>, diffuse: vec4<f32>, specular: vec4<f32>, texture_color: vec4<f32>, color_op: u32, color_arg1: u32, color_arg2: u32, color_arg0: u32, alpha_op: u32, alpha_arg1: u32, alpha_arg2: u32, alpha_arg0: u32) -> vec4<f32> {
     if (color_op == 1u) {
         return current;
     }
-    let first = texture_argument(color_arg1, texture_color, diffuse, current);
-    let second = texture_argument(color_arg2, texture_color, diffuse, current);
-    let alpha_first = texture_argument(alpha_arg1, texture_color, diffuse, current);
-    let alpha_second = texture_argument(alpha_arg2, texture_color, diffuse, current);
+    let first = texture_argument(color_arg1, texture_color, diffuse, specular, current);
+    let second = texture_argument(color_arg2, texture_color, diffuse, specular, current);
+    let zero_color = texture_argument(color_arg0, texture_color, diffuse, specular, current);
+    let alpha_first = texture_argument(alpha_arg1, texture_color, diffuse, specular, current);
+    let alpha_second = texture_argument(alpha_arg2, texture_color, diffuse, specular, current);
+    let alpha_zero = texture_argument(alpha_arg0, texture_color, diffuse, specular, current);
     return vec4<f32>(
-        clamp(combine_color(color_op, first, second, texture_color, diffuse, current), vec3<f32>(0.0), vec3<f32>(1.0)),
-        clamp(combine_alpha(alpha_op, alpha_first, alpha_second, texture_color, diffuse, current), 0.0, 1.0)
+        clamp(combine_color(color_op, first, second, zero_color, texture_color, diffuse, current), vec3<f32>(0.0), vec3<f32>(1.0)),
+        clamp(combine_alpha(alpha_op, alpha_first, alpha_second, alpha_zero, texture_color, diffuse, current), 0.0, 1.0)
     );
 }
 
@@ -604,13 +626,13 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         color *= input.color;
         color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else {
-        color = apply_stage(input.color, input.color, texture0, combiner.color_op0, combiner.color_arg10, combiner.color_arg20, combiner.alpha_op0, combiner.alpha_arg10, combiner.alpha_arg20);
+        color = apply_stage(input.color, input.color, input.specular, texture0, combiner.color_op0, combiner.color_arg10, combiner.color_arg20, combiner.color_arg0.x, combiner.alpha_op0, combiner.alpha_arg10, combiner.alpha_arg20, combiner.alpha_arg0.x);
         if (combiner.color_op1 != 1u) {
-            color = apply_stage(color, input.color, texture1, combiner.color_op1, combiner.color_arg11, combiner.color_arg21, combiner.alpha_op1, combiner.alpha_arg11, combiner.alpha_arg21);
+            color = apply_stage(color, input.color, input.specular, texture1, combiner.color_op1, combiner.color_arg11, combiner.color_arg21, combiner.color_arg0.y, combiner.alpha_op1, combiner.alpha_arg11, combiner.alpha_arg21, combiner.alpha_arg0.y);
             if (combiner.color_op2 != 1u) {
-                color = apply_stage(color, input.color, texture2, combiner.color_op2, combiner.color_arg12, combiner.color_arg22, combiner.alpha_op2, combiner.alpha_arg12, combiner.alpha_arg22);
+                color = apply_stage(color, input.color, input.specular, texture2, combiner.color_op2, combiner.color_arg12, combiner.color_arg22, combiner.color_arg0.z, combiner.alpha_op2, combiner.alpha_arg12, combiner.alpha_arg22, combiner.alpha_arg0.z);
                 if (combiner.color_op3 != 1u) {
-                    color = apply_stage(color, input.color, texture3, combiner.color_op3, combiner.color_arg13, combiner.color_arg23, combiner.alpha_op3, combiner.alpha_arg13, combiner.alpha_arg23);
+                    color = apply_stage(color, input.color, input.specular, texture3, combiner.color_op3, combiner.color_arg13, combiner.color_arg23, combiner.color_arg0.w, combiner.alpha_op3, combiner.alpha_arg13, combiner.alpha_arg23, combiner.alpha_arg0.w);
                 }
             }
         }
@@ -672,7 +694,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 	layoutEntries[8].visibility = WGPUShaderStage_Fragment;
 	layoutEntries[8].buffer.type = WGPUBufferBindingType_Uniform;
 	layoutEntries[8].buffer.hasDynamicOffset = WGPU_TRUE;
-	layoutEntries[8].buffer.minBindingSize = sizeof(RHI::GfxCombinerUniforms);
+	layoutEntries[8].buffer.minBindingSize = sizeof(WebGPUCombinerUniformBlock);
 
 	WGPUBindGroupLayoutDescriptor bindGroupLayoutDescriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
 	bindGroupLayoutDescriptor.entryCount = layoutEntries.size();
@@ -696,7 +718,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
 	static constexpr const char *ffpVertexShaderSource = R"(
 struct FfpLight {
-    meta: vec4<u32>,
+    lightInfo: vec4<u32>,
     position: vec4<f32>,
     direction: vec4<f32>,
     diffuse: vec4<f32>,
@@ -894,10 +916,10 @@ fn vertex_ffp_main(input: FfpVertexInput) -> VertexOutput {
 
         for (var i = 0; i < 8; i = i + 1) {
             let light = u_vs.lights[i];
-            if (light.meta.y == 0u) {
+            if (light.lightInfo.y == 0u) {
                 continue;
             }
-            let lType = light.meta.x;
+            let lType = light.lightInfo.x;
             let lightPos = (u_vs.view * vec4<f32>(light.position.xyz, 1.0)).xyz;
             let lightDir = safe_normalize((u_vs.view * vec4<f32>(light.direction.xyz, 0.0)).xyz);
 
@@ -1476,6 +1498,13 @@ bool WebGPUBackend::uploadTextureMip(
 			rowPitch);
 	}
 
+	const bool isCompressed =
+		found->second.desc.format == RHI::GfxPixelFormat::BC1RGBAUnorm ||
+		found->second.desc.format == RHI::GfxPixelFormat::BC2RGBAUnorm ||
+		found->second.desc.format == RHI::GfxPixelFormat::BC3RGBAUnorm;
+	const uint32_t copyWidth = isCompressed ? ((width + 3U) & ~3U) : width;
+	const uint32_t copyHeight = isCompressed ? ((height + 3U) & ~3U) : height;
+
 	WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
 	destination.texture = found->second.texture;
 	destination.mipLevel = mipLevel;
@@ -1483,7 +1512,7 @@ bool WebGPUBackend::uploadTextureMip(
 	WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
 	layout.bytesPerRow = paddedRowBytes;
 	layout.rowsPerImage = rowCount;
-	WGPUExtent3D extent = { width, height, 1 };
+	WGPUExtent3D extent = { copyWidth, copyHeight, 1 };
 	wgpuQueueWriteTexture(m_context.queue(), &destination, padded.data(), padded.size(), &layout, &extent);
 	return true;
 }
@@ -1893,12 +1922,16 @@ WebGPUBackend::DrawBindingsResult WebGPUBackend::getOrCreateBindGroup(const RHI:
 	}
 
 	const size_t uniformOffset = (frame.uniforms.size() + kUniformOffsetAlignment - 1) & ~(kUniformOffsetAlignment - 1);
-	if (uniformOffset + sizeof(RHI::GfxCombinerUniforms) > kUniformUploadCapacity)
+	if (uniformOffset + sizeof(WebGPUCombinerUniformBlock) > kUniformUploadCapacity)
 	{
 		return {};
 	}
-	frame.uniforms.resize(uniformOffset + sizeof(RHI::GfxCombinerUniforms));
-	std::memcpy(frame.uniforms.data() + uniformOffset, &bindings.uniforms, sizeof(RHI::GfxCombinerUniforms));
+	WebGPUCombinerUniformBlock combinerBlock;
+	combinerBlock.base = bindings.uniforms;
+	std::memcpy(combinerBlock.colorArg0, bindings.colorArg0.data(), sizeof(combinerBlock.colorArg0));
+	std::memcpy(combinerBlock.alphaArg0, bindings.alphaArg0.data(), sizeof(combinerBlock.alphaArg0));
+	frame.uniforms.resize(uniformOffset + sizeof(WebGPUCombinerUniformBlock));
+	std::memcpy(frame.uniforms.data() + uniformOffset, &combinerBlock, sizeof(WebGPUCombinerUniformBlock));
 
 	const auto existing = frame.bindGroups.find(bindingKey);
 	if (existing != frame.bindGroups.end())
@@ -1927,7 +1960,7 @@ WebGPUBackend::DrawBindingsResult WebGPUBackend::getOrCreateBindGroup(const RHI:
 	entries[8].binding = 8;
 	entries[8].buffer = frame.uniformBuffer;
 	entries[8].offset = 0;
-	entries[8].size = sizeof(RHI::GfxCombinerUniforms);
+	entries[8].size = sizeof(WebGPUCombinerUniformBlock);
 
 	WGPUBindGroupDescriptor descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
 	descriptor.layout = m_bindGroupLayout;
@@ -2019,6 +2052,10 @@ RHI::BufferHandle WebGPUBackend::createBuffer(const RHI::GfxBufferDesc &desc)
 	resource.desc = desc;
 	resource.buffer = gpuBuffer;
 	resource.sizeBytes = alignedSize;
+	if (desc.type == RHI::GfxBufferType::Index)
+	{
+		resource.cpuShadow.assign(alignedSize, 0u);
+	}
 	m_buffers.emplace(handle, std::move(resource));
 	return handle;
 }
@@ -2061,9 +2098,15 @@ bool WebGPUBackend::updateBuffer(
 		return false;
 	}
 
-	// On Discard re-upload while the active command buffer may still reference the previous WGPUBuffer,
-	// swap in a fresh buffer and defer releasing the old handle until the frame completes.
-	if (mode == RHI::GfxBufferUpdateMode::Discard && offsetBytes == 0u && found->second.buffer)
+	// On Discard re-upload (or full Dynamic overwrite from 0) while the active command buffer may still
+	// reference the previous WGPUBuffer, swap in a fresh buffer and defer releasing the old handle until the frame completes.
+	const bool replaceDynamicBuffer =
+		(offsetBytes == 0u && found->second.buffer != nullptr) &&
+		(mode == RHI::GfxBufferUpdateMode::Discard ||
+		 (found->second.desc.usage == RHI::GfxBufferUsage::Dynamic &&
+		  mode == RHI::GfxBufferUpdateMode::Default &&
+		  sizeBytes == found->second.desc.sizeBytes));
+	if (replaceDynamicBuffer)
 	{
 		WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
 		descriptor.usage = WGPUBufferUsage_CopyDst |
@@ -2084,9 +2127,24 @@ bool WebGPUBackend::updateBuffer(
 		}
 	}
 
-	if ((offsetBytes & 3u) != 0u)
+	if (!found->second.cpuShadow.empty() || (offsetBytes & 3u) != 0u)
 	{
-		return false;
+		if (found->second.cpuShadow.empty())
+		{
+			found->second.cpuShadow.assign(found->second.sizeBytes, 0u);
+		}
+		std::memcpy(found->second.cpuShadow.data() + offsetBytes, data, sizeBytes);
+		const uint32_t alignedOffset = offsetBytes & ~3u;
+		const size_t alignedEnd = (std::min)(
+			found->second.sizeBytes,
+			(static_cast<size_t>(offsetBytes) + sizeBytes + 3u) & ~size_t(3u));
+		wgpuQueueWriteBuffer(
+			m_context.queue(),
+			found->second.buffer,
+			alignedOffset,
+			found->second.cpuShadow.data() + alignedOffset,
+			alignedEnd - alignedOffset);
+		return true;
 	}
 	writeBufferAligned4(m_context.queue(), found->second.buffer, offsetBytes, data, sizeBytes);
 	return true;
@@ -2379,9 +2437,9 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 			m_pass,
 			ibGpu,
 			(draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16,
-			indexOffset,
-			ibIt->second.sizeBytes - indexOffset);
-		wgpuRenderPassEncoderDrawIndexed(m_pass, draw.indexCount, 1, 0, draw.baseVertex, 0);
+			0,
+			ibIt->second.sizeBytes);
+		wgpuRenderPassEncoderDrawIndexed(m_pass, draw.indexCount, 1, draw.indexStart, draw.baseVertex, 0);
 	}
 	else
 	{

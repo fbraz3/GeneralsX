@@ -201,9 +201,18 @@ if(SAGE_GFX_VULKAN)
     target_compile_definitions(core_config INTERFACE SAGE_GFX_VULKAN)
 endif()
 
+if(EMSCRIPTEN)
+    target_link_libraries(core_config INTERFACE emscripten_runtime)
+endif()
+
 if(SAGE_GFX_WEBGPU)
     target_compile_definitions(core_config INTERFACE SAGE_GFX_WEBGPU SAGE_USE_WEBGPU)
     target_link_libraries(core_config INTERFACE webgpu_runtime)
+endif()
+
+if(SAGE_GFX_WEBGL2)
+    target_compile_definitions(core_config INTERFACE SAGE_GFX_WEBGL2)
+    target_link_libraries(core_config INTERFACE webgl2_runtime)
 endif()
 
 if(SAGE_USE_GLM)

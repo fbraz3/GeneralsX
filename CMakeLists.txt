@@ -59,9 +59,17 @@ include(FetchContent)
 # GeneralsX @build Mr. Meeseeks 08/12/2026 Normalize graphics driver options early.
 include(cmake/graphics-options.cmake)
 
-# GeneralsX @feature Configure WebAssembly and WebGPU before backend selection.
+# GeneralsX @feature Configure WebAssembly, WebGPU, and WebGL2 before backend selection.
+if(EMSCRIPTEN)
+    include(cmake/emscripten.cmake)
+endif()
+
 if(SAGE_GFX_WEBGPU)
     include(cmake/webgpu.cmake)
+endif()
+
+if(SAGE_GFX_WEBGL2)
+    include(cmake/webgl.cmake)
 endif()
 
 # MinGW-w64 specific configuration
