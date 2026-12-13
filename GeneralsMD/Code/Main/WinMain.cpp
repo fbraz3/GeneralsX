@@ -67,6 +67,8 @@
 #include "Win32Device/Common/Win32GameEngine.h"
 #endif
 #include "Win32Device/Common/GXD3DWin32.h"
+#include "Common/OptionPreferences.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "Common/version.h"
 #include "BuildVersion.h"
 #include "GeneratedVersion.h"
@@ -884,8 +886,17 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #endif
 
 		// register windows class and create application window
+		if (!TheGlobalData->m_headless)
+		{
+			if (!TheGlobalData->getPath_UserData().isEmpty())
+			{
+				OptionPreferences prefs;
+				GeneralsX::Graphics::setConfiguredGraphicsDriver(prefs.getGraphicsDriver().str());
+			}
+			GeneralsX::Graphics::preInitGraphicsDriver();
+		}
 #ifdef SAGE_USE_SDL3
-		if(!TheGlobalData->m_headless && gxwin32::initializeSDL3Window(hInstance, "Command and Conquer Generals Zero Hour", IDI_ApplicationIcon, TheSDL3Window, ApplicationHWnd) == false)
+		if(!TheGlobalData->m_headless && gxwin32::initializeSDL3Window(hInstance, "Command and Conquer Generals Zero Hour", IDI_ApplicationIcon, TheSDL3Window, ApplicationHWnd, GeneralsX::Graphics::getActiveGraphicsWindowFlags()) == false)
 		{
 			return exitcode;
 		}
@@ -962,7 +973,6 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 			gx::SDL3SplashScreen::show("Command and Conquer Generals Zero Hour");
 #endif
 #endif
-			gxwin32::installD3D8To9Backend();
 		}
 
 		// run the game main loop

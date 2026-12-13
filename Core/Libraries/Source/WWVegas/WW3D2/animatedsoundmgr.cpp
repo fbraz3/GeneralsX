@@ -40,7 +40,7 @@
 #include "WWLib/inisup.h"
 #include "WWLib/ffactory.h"
 #include "WWLib/WWFILE.h"
-#if !defined(SAGE_USE_WEBGPU)
+#if !defined(__EMSCRIPTEN__)
 #include "WWAudio/WWAudio.h"
 #include "WWAudio/AudibleSound.h"
 #endif

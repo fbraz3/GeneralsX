@@ -380,6 +380,19 @@
                 "RTS_BUILD_OPTION_SAGE_PATCH": "OFF"
             },
             "description": "Build Zero Hour for Chrome with WebAssembly and WebGPU."
+        },
+        {
+            "name": "webgl2",
+            "displayName": "Browser WebAssembly + WebGL2",
+            "inherits": "webgpu",
+            "hidden": false,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "SAGE_USE_WEBGPU": "OFF",
+                "SAGE_GFX_WEBGPU": "OFF",
+                "SAGE_GFX_WEBGL2": "ON"
+            },
+            "description": "Build Zero Hour for browsers with WebAssembly and WebGL2 (OpenGL ES 3.0)."
         }
     ],
     "buildPresets": [

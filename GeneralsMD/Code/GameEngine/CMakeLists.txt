@@ -1177,14 +1177,6 @@ if(UNIX)
     target_include_directories(z_gameengine PUBLIC ../CompatLib/Include)
 endif()
 
-# Ensure DXVK headers are available when building on Linux
-if(NOT SAGE_USE_DX8 AND dxvk_SOURCE_DIR)
-    target_include_directories(z_gameengine PUBLIC
-        ${dxvk_SOURCE_DIR}/usr/include
-        ${dxvk_SOURCE_DIR}/usr/include/dxvk
-    )
-endif()
-
 target_include_directories(z_gameengine PRIVATE
     Include/Precompiled
 )

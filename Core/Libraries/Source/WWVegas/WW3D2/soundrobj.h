@@ -35,7 +35,7 @@
 #pragma once
 
 // TheSuperHackers @build xezon 05/04/2025 Compile in WWAUDIO for Renegade's w3dview tool.
-#if defined(SAGE_USE_WEBGPU)
+#if defined(__EMSCRIPTEN__)
 #define noWWAUDIO 0
 #else
 #define noWWAUDIO 1

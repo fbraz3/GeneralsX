@@ -255,12 +255,6 @@ target_include_directories(corei_ww3d2 INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-if(SAGE_USE_WEBGPU)
-    target_include_directories(corei_ww3d2 INTERFACE
-        "${CMAKE_SOURCE_DIR}/Core/GameEngineDevice/Include"
-    )
-endif()
-
 if (MSVC AND NOT IS_VS6_BUILD)
     target_link_libraries(corei_ww3d2 INTERFACE
         comsuppw
@@ -284,6 +278,7 @@ target_link_libraries(corei_ww3d2 INTERFACE
     core_wwlib
     core_wwmath
     corei_platform
+    corei_graphics_driver_public
     $<$<PLATFORM_ID:Linux,Darwin,Emscripten>:Freetype::Freetype>
     $<$<PLATFORM_ID:Linux>:Fontconfig::Fontconfig>
     $<$<PLATFORM_ID:Darwin>:Fontconfig::Fontconfig>

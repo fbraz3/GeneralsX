@@ -62,13 +62,10 @@
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
 #include <SDL3/SDL.h>
-#ifndef _WIN32
-#include <SDL3/SDL_vulkan.h>
-#endif
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
-#include "WebGPUDevice/WebGPUD3D8.h"
 #endif
+#include "GraphicsDriver/GraphicsDriver.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -466,7 +463,7 @@ void SDL3GameEngine::execute(void)
 	}
 	TheFramePacer->reset();
 	emscripten_set_main_loop_arg(browserFrame, this, 0, true);
-	emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 16);
+	emscripten_set_main_loop_timing(EM_TIMING_RAF, 1);
 #else
 	GameEngine::execute();
 	fprintf(stderr, "INFO: SDL3GameEngine::execute() - exited main loop\n");
@@ -497,7 +494,7 @@ void SDL3GameEngine::browserFrame(void* enginePointer)
 		return;
 	}
 
-	const Bool canDraw = WebGPUDeviceCanSubmitFrame();
+	const Bool canDraw = GeneralsX::Graphics::canSubmitFrame() ? TRUE : FALSE;
 	TheGameClient->setDrawingEnabled(canDraw);
 	engine->executeFrame();
 	TheGameClient->setDrawingEnabled(TRUE);

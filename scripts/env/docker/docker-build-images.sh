@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build Docker images for GeneralsX development
-# Usage: ./scripts/env/docker/docker-build-images.sh [linux|mingw|all]
+# Usage: ./scripts/env/docker/docker-build-images.sh [linux|mingw|wasm|all]
 
 set -e
 
@@ -12,6 +12,7 @@ DOCKERFILES_DIR="$PROJECT_ROOT/resources/dockerbuild"
 # Image names
 LINUX_IMAGE="generalsx/linux-builder:latest"
 MINGW_IMAGE="generalsx/mingw-builder:latest"
+WASM_IMAGE="generalsx/wasm-builder:latest"
 
 echo "🐳 GeneralsX Docker Image Builder"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -46,6 +47,21 @@ build_mingw_image() {
     echo "✅ MinGW builder image ready: $MINGW_IMAGE"
 }
 
+build_wasm_image() {
+    echo ""
+    echo "📦 Building WebAssembly (Emscripten) builder image..."
+    echo "   Image: $WASM_IMAGE"
+    echo "   Dockerfile: $DOCKERFILES_DIR/Dockerfile.wasm"
+
+    docker build \
+        --platform linux/amd64 \
+        -t "$WASM_IMAGE" \
+        -f "$DOCKERFILES_DIR/Dockerfile.wasm" \
+        "$DOCKERFILES_DIR"
+
+    echo "✅ WebAssembly builder image ready: $WASM_IMAGE"
+}
+
 show_summary() {
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -55,6 +71,7 @@ show_summary() {
     echo "💡 Usage:"
     echo "   Linux builds:  Use image '$LINUX_IMAGE'"
     echo "   MinGW builds:  Use image '$MINGW_IMAGE'"
+    echo "   WASM builds:   Use image '$WASM_IMAGE'"
     echo ""
     echo "🔧 Rebuild images:"
     echo "   ./scripts/env/docker/docker-build-images.sh all"
@@ -67,13 +84,17 @@ case "$BUILD_TARGET" in
     mingw)
         build_mingw_image
         ;;
+    wasm)
+        build_wasm_image
+        ;;
     all)
         build_linux_image
         build_mingw_image
+        build_wasm_image
         ;;
     *)
         echo "❌ Invalid target: $BUILD_TARGET"
-        echo "Usage: $0 [linux|mingw|all]"
+        echo "Usage: $0 [linux|mingw|wasm|all]"
         exit 1
         ;;
 esac

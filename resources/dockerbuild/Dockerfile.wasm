@@ -1,0 +1,48 @@
+# GeneralsX WebAssembly (WebGPU + WebGL2) Builder
+# Base image for building GeneralsXZH WebAssembly binaries with Emscripten
+# Platform: linux/amd64 (x86_64)
+
+FROM ubuntu:24.04
+
+LABEL maintainer="GeneralsX Project"
+LABEL description="Emscripten WebAssembly build environment for GeneralsX (WebGPU + WebGL2)"
+LABEL version="1.0-emsdk-6.0.2"
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV EMSDK_VERSION=6.0.2
+ENV EMSDK=/opt/emsdk
+ENV EMSCRIPTEN_ROOT=/opt/emsdk/upstream/emscripten
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+        build-essential \
+        cmake \
+        ninja-build \
+        git \
+        curl \
+        ca-certificates \
+        zip \
+        unzip \
+        tar \
+        xz-utils \
+        pkg-config \
+        python3 \
+        autoconf \
+        automake \
+        autoconf-archive \
+        libtool \
+        ccache && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$EMSDK" && \
+    cd "$EMSDK" && \
+    ./emsdk install "$EMSDK_VERSION" && \
+    ./emsdk activate "$EMSDK_VERSION" && \
+    chmod -R a+rX "$EMSDK" && \
+    mkdir -p "$EMSDK/upstream/emscripten/cache" && \
+    chmod -R 0777 "$EMSDK/upstream/emscripten/cache"
+
+ENV PATH="/opt/emsdk:/opt/emsdk/upstream/emscripten:/opt/emsdk/node/22.16.0_64bit/bin:$PATH"
+ENV EM_CACHE=/tmp/emscripten-cache
+
+WORKDIR /work
