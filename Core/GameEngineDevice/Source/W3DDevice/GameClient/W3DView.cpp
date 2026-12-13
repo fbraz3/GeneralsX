@@ -101,8 +101,6 @@
 
 #include "W3DDevice/GameClient/CameraShakeSystem.h"
 
-// 30 fps
-Real TheW3DFrameLengthInMsec = MSEC_PER_LOGICFRAME_REAL; // default is 33msec/frame == 30fps. but we may change it depending on sys config.
 static const Real DRAWABLE_OVERSCAN = 75.0f;  ///< 3D world coords of how much to overscan in the 3D screen region
 
 constexpr const Real NearZ = MAP_XY_FACTOR; ///< Set the near to MAP_XY_FACTOR. Improves z buffer resolution.
@@ -1408,10 +1406,11 @@ Bool W3DView::updateCameraMovements()
 	{
 		// GeneralsX @bugfix Codex 26/11/2026 Apply every elapsed camera step, including the last eased pose before a hold.
 		Int steps = 1;
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-		steps = takeScriptedCameraFrames(TheFramePacer->getActualLogicTimeScaleOverFpsRatio(FramePacer::IgnoreFrozenTime),
-			m_scriptedCameraFrameRemainder);
-#endif
+		if (getSimulationRate() == 60)
+		{
+			steps = takeScriptedCameraFrames(TheFramePacer->getActualLogicTimeScaleOverFpsRatio(FramePacer::IgnoreFrozenTime),
+				m_scriptedCameraFrameRemainder);
+		}
 		for (Int i = 0; i < steps; ++i)
 		{
 			if (hasScriptedState(Scripted_Zoom))
@@ -1456,10 +1455,11 @@ void W3DView::updateView()
 // linear interpolation during the render update.
 void W3DView::stepView()
 {
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	if (!isCameraShakeFrame(TheGameClient->getFrame()))
-		return;
-#endif
+	if (getSimulationRate() == 60)
+	{
+		if (!isCameraShakeFrame(TheGameClient->getFrame()))
+			return;
+	}
 	//
 	// Process camera shake
 	//
@@ -1501,8 +1501,6 @@ void W3DView::update()
 	prevTime64 = curTime64;
 
 #endif
-
-//	Int elapsedTimeMs = TheW3DFrameLengthInMsec; // Assume a constant time flow.  It just works out better.  jba.
 
 	if (TheTerrainRenderObject && TheTerrainRenderObject->doesNeedFullUpdate())
 	{
@@ -2948,7 +2946,8 @@ void W3DView::rotateCamera(Real rotations, Int milliseconds, Real easeIn, Real e
 	m_rcInfo.trackObject = FALSE;
 
 	if (milliseconds<1) milliseconds = 1;
-	m_rcInfo.numFrames = milliseconds/TheW3DFrameLengthInMsec;
+	// GeneralsX @bugfix Captain97r 09/12/2026 Use the active world's frame length for scripted camera timing.
+	m_rcInfo.numFrames = milliseconds / MSEC_PER_LOGICFRAME_REAL;
 	if (m_rcInfo.numFrames < 1) {
 		m_rcInfo.numFrames = 1;
 	}
@@ -2971,13 +2970,13 @@ void W3DView::rotateCameraTowardObject(ObjectID id, Int milliseconds, Int holdMi
 {
 	m_rcInfo.trackObject = TRUE;
 	if (holdMilliseconds<1) holdMilliseconds = 0;
-	m_rcInfo.numHoldFrames = holdMilliseconds/TheW3DFrameLengthInMsec;
+	m_rcInfo.numHoldFrames = holdMilliseconds / MSEC_PER_LOGICFRAME_REAL;
 	if (m_rcInfo.numHoldFrames < 1) {
 		m_rcInfo.numHoldFrames = 0;
 	}
 
 	if (milliseconds<1) milliseconds = 1;
-	m_rcInfo.numFrames = milliseconds/TheW3DFrameLengthInMsec;
+	m_rcInfo.numFrames = milliseconds / MSEC_PER_LOGICFRAME_REAL;
 	if (m_rcInfo.numFrames < 1) {
 		m_rcInfo.numFrames = 1;
 	}
@@ -3001,7 +3000,7 @@ void W3DView::rotateCameraTowardPosition(const Coord3D *pLoc, Int milliseconds, 
 	m_rcInfo.trackObject = FALSE;
 
 	if (milliseconds<1) milliseconds = 1;
-	m_rcInfo.numFrames = milliseconds/TheW3DFrameLengthInMsec;
+	m_rcInfo.numFrames = milliseconds / MSEC_PER_LOGICFRAME_REAL;
 	if (m_rcInfo.numFrames < 1) {
 		m_rcInfo.numFrames = 1;
 	}
@@ -3048,7 +3047,7 @@ void W3DView::rotateCameraTowardPosition(const Coord3D *pLoc, Int milliseconds, 
 void W3DView::zoomCamera( Real finalZoom, Int milliseconds, Real easeIn, Real easeOut )
 {
 	if (milliseconds<1) milliseconds = 1;
-	m_zcInfo.numFrames = milliseconds/TheW3DFrameLengthInMsec;
+	m_zcInfo.numFrames = milliseconds / MSEC_PER_LOGICFRAME_REAL;
 	if (m_zcInfo.numFrames < 1) {
 		m_zcInfo.numFrames = 1;
 	}
@@ -3064,7 +3063,7 @@ void W3DView::zoomCamera( Real finalZoom, Int milliseconds, Real easeIn, Real ea
 void W3DView::pitchCamera( Real finalPitch, Int milliseconds, Real easeIn, Real easeOut )
 {
 	if (milliseconds<1) milliseconds = 1;
-	m_pcInfo.numFrames = milliseconds/TheW3DFrameLengthInMsec;
+	m_pcInfo.numFrames = milliseconds / MSEC_PER_LOGICFRAME_REAL;
 	if (m_pcInfo.numFrames < 1) {
 		m_pcInfo.numFrames = 1;
 	}
@@ -3082,7 +3081,7 @@ void W3DView::cameraModFinalZoom( Real finalZoom, Real easeIn, Real easeOut )
 {
 	if (hasScriptedState(Scripted_Rotate))
 	{
-		Real time = (m_rcInfo.numFrames + m_rcInfo.numHoldFrames - m_rcInfo.curFrame)*TheW3DFrameLengthInMsec;
+		Real time = (m_rcInfo.numFrames + m_rcInfo.numHoldFrames - m_rcInfo.curFrame) * MSEC_PER_LOGICFRAME_REAL;
 		zoomCamera( finalZoom*getMaxZoom(m_pos.x, m_pos.y), time, time*easeIn, time*easeOut );
 	}
 	if (hasScriptedState(Scripted_MoveOnWaypointPath))
@@ -3304,7 +3303,7 @@ void W3DView::cameraModFinalPitch(Real finalPitch, Real easeIn, Real easeOut)
 {
 	if (hasScriptedState(Scripted_Rotate))
 	{
-		Real time = (m_rcInfo.numFrames + m_rcInfo.numHoldFrames - m_rcInfo.curFrame)*TheW3DFrameLengthInMsec;
+		Real time = (m_rcInfo.numFrames + m_rcInfo.numHoldFrames - m_rcInfo.curFrame) * MSEC_PER_LOGICFRAME_REAL;
 		pitchCamera( finalPitch, time, time*easeIn, time*easeOut );
 	}
 	if (hasScriptedState(Scripted_MoveOnWaypointPath))
@@ -3371,7 +3370,7 @@ void W3DView::moveCameraAlongWaypointPath(Waypoint *pWay, Int milliseconds, Int 
 	m_mcwpInfo.numWaypoints = 1;
 	if (milliseconds<1) milliseconds = 1;
 	m_mcwpInfo.totalTimeMilliseconds = milliseconds;
-	m_mcwpInfo.shutter = shutter/TheW3DFrameLengthInMsec;
+	m_mcwpInfo.shutter = shutter / MSEC_PER_LOGICFRAME_REAL;
 	if (m_mcwpInfo.shutter<1) m_mcwpInfo.shutter = 1;
 	m_mcwpInfo.ease.setEaseTimes(easeIn/milliseconds, easeOut/milliseconds);
 
@@ -3650,10 +3649,11 @@ Bool W3DView::hasScriptedState(ScriptedState state) const
 // ------------------------------------------------------------------------------------------------
 void W3DView::addScriptedState(ScriptedState state)
 {
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	if (!hasScriptedState(Scripted_Zoom | Scripted_Pitch | Scripted_Rotate))
-		m_scriptedCameraFrameRemainder = 0.0;
-#endif
+	if (getSimulationRate() == 60)
+	{
+		if (!hasScriptedState(Scripted_Zoom | Scripted_Pitch | Scripted_Rotate))
+			m_scriptedCameraFrameRemainder = 0.0;
+	}
 	m_scriptedState |= state;
 	setUserControlled(false);
 }

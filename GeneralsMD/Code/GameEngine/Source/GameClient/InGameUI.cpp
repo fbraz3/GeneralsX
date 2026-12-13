@@ -1196,7 +1196,7 @@ InGameUI::InGameUI()
 
 	m_superweaponPosition.x = 0.7f;
 	m_superweaponPosition.y = 0.7f;
-	m_superweaponFlashDuration = 1.0f;
+	m_superweaponFlashDuration.setFixedValue(1.0f);
 	m_superweaponNormalFont = "Arial";
 	m_superweaponNormalPointSize = 10;
 	m_superweaponNormalBold = FALSE;
@@ -1211,7 +1211,7 @@ InGameUI::InGameUI()
 
 	m_namedTimerPosition.x = 0.05f;
 	m_namedTimerPosition.y = 0.7f;
-	m_namedTimerFlashDuration = 1.0f;
+	m_namedTimerFlashDuration.setFixedValue(1.0f);
 	m_namedTimerNormalFont = "Arial";
 	m_namedTimerNormalPointSize = 10;
 	m_namedTimerNormalBold = FALSE;
@@ -1227,9 +1227,9 @@ InGameUI::InGameUI()
 	m_namedTimerUsedFlashColor = TRUE; // so next one is false
 	m_showNamedTimers = TRUE;
 
-	m_floatingTextTimeOut = DEFAULT_FLOATING_TEXT_TIMEOUT;
-	m_floatingTextMoveUpSpeed = 1.0f;
-	m_floatingTextMoveVanishRate = 0.1f;
+	m_floatingTextTimeOut = getDefaultFloatingTextTimeout();
+	m_floatingTextMoveUpSpeed.setFixedValue(1.0f);
+	m_floatingTextMoveVanishRate.setFixedValue(0.1f);
 
 	m_drawableCaptionFont = "Arial";
 	m_drawableCaptionPointSize = 10;
@@ -5358,7 +5358,7 @@ void InGameUI::addFloatingText(const UnicodeString& text,const Coord3D *pos, Col
 
 
 		if(m_floatingTextTimeOut <= 0)
-			newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  DEFAULT_FLOATING_TEXT_TIMEOUT;
+			newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  getDefaultFloatingTextTimeout();
 		else
 			newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  m_floatingTextTimeOut;
 
@@ -5405,7 +5405,7 @@ try_again:
 	newFTD->m_dString->setFont(TheWindowManager->winFindFont( "Arial", POINTSIZE, FALSE ));
 
 	if(m_floatingTextTimeOut <= 0)
-		newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  DEFAULT_FLOATING_TEXT_TIMEOUT;
+		newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  getDefaultFloatingTextTimeout();
 	else
 		newFTD->m_frameTimeOut = TheGameLogic->getFrame() +  m_floatingTextTimeOut;
 
@@ -5698,7 +5698,7 @@ void InGameUI::clearWorldAnimations()
 
 }
 
-static const UnsignedInt FRAMES_BEFORE_EXPIRE_TO_FADE = static_cast<float>(LOGICFRAMES_PER_SECOND) * 1;
+static inline UnsignedInt getFramesBeforeExpireToFade() { return static_cast<float>(LOGICFRAMES_PER_SECOND) * 1; }
 // ------------------------------------------------------------------------------------------------
 /** Update all world animations and draw the visible ones */
 // ------------------------------------------------------------------------------------------------
@@ -5758,11 +5758,11 @@ void InGameUI::updateAndDrawWorldAnimations()
 
 			// see if we should be setting the translucency value
 			UnsignedInt framesTillExpire = wad->m_expireFrame - TheGameLogic->getFrame();
-			if( framesTillExpire < FRAMES_BEFORE_EXPIRE_TO_FADE )
+			if( framesTillExpire < getFramesBeforeExpireToFade() )
 			{
 
 				// compute alpha level so that we're totally gone by the expire frame
-				Real alpha = INT_TO_REAL( framesTillExpire ) / INT_TO_REAL( FRAMES_BEFORE_EXPIRE_TO_FADE );
+				Real alpha = INT_TO_REAL( framesTillExpire ) / INT_TO_REAL( getFramesBeforeExpireToFade() );
 				wad->m_anim->setAlpha( alpha );
 
 			}

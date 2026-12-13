@@ -134,8 +134,6 @@ protected:
 	/// factory for creating the snow manager
 	virtual SnowManager *createSnowManager() override { return NEW W3DSnowManager; }
 
-	virtual void setFrameRate(Real msecsPerFrame) override { TheW3DFrameLengthInMsec = msecsPerFrame; }
-
 };
 
 // TheSuperHackers @build 10/02/2026 BenderAI - Phase 1.5 SDL3 input factory wiring
