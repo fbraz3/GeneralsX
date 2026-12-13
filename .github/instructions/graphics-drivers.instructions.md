@@ -58,13 +58,19 @@ Core/Drivers/Graphics/
 │   ├── Include/                     # VulkanGraphicsDriver.h, VulkanBackend.h, VulkanFunctions.h, VulkanShaders.h
 │   ├── Shaders/                     # canonical.vert, ffp.vert, combiner.frag (compiled to SPIR-V)
 │   └── Source/                      # VulkanGraphicsDriver.cpp, VulkanBackend.cpp, VulkanFunctions.cpp, VulkanShaders.cpp
+├── WebGL/
+│   ├── CMakeLists.txt               # Links core_gfx_d3d8_frontend + core_emscripten_bridge
+│   ├── Include/
+│   │   ├── WebGLBackend.h           # IGfxBackend implementation backed by WebGL2 / GLES 3.0
+│   │   └── WebGLGraphicsDriver.h    # Priority 60 (Emscripten fallback behind WebGPU)
+│   └── Source/                      # WebGLGraphicsDriver.cpp, WebGLBackend.cpp, WebGLShaders.cpp, WebGLResources.cpp
 └── WebGPU/
-    ├── CMakeLists.txt               # Defines webgpu_context + webgpu_context_probe and links core_gfx_d3d8_frontend
+    ├── CMakeLists.txt               # Defines webgpu_context + webgpu_context_probe and links core_gfx_d3d8_frontend + core_emscripten_bridge
     ├── Include/
     │   ├── WebGPUBackend.h          # IGfxBackend implementation backed by Chrome WebGPU
     │   ├── WebGPUGraphicsDriver.h
     │   └── WebGPUDevice/            # WebGPUContext.h, WebGPUD3D8.h
-    └── Source/                      # WebGPUGraphicsDriver.cpp, WebGPUBackend.cpp, WebGPUD3D8.cpp, WebGPUContext.cpp, WebGPUBrowserBridge.cpp, WebGPUContextProbe.cpp
+    └── Source/                      # WebGPUGraphicsDriver.cpp, WebGPUBackend.cpp, WebGPUD3D8.cpp, WebGPUContext.cpp, WebGPUContextProbe.cpp
 ```
 
 ## Public Contract (`GeneralsX::Graphics`)
@@ -73,8 +79,8 @@ Core/Drivers/Graphics/
   - Declares `id`, optional `alias`, `displayName`, `requirement`, `supportedPlatforms` (`GraphicsPlatform` bitmask verified with `static_assert`), `defaultPriority` (`Null = 0`), `selectableInUI` (`false` for `Null`), `GraphicsDriverCaps` (`supportsNativeMSAA`, `preferImmediatePresent`, `needsHighPixelDensity`, `allowsWindowResize`, `supportsWindowPositioning`, `supportsSplashScreen`, `needsVulkanLoader`), `getSDLWindowFlags()`, optional `probe(reasonBuffer, size)`, optional idempotent `preInit()`, `createDirect3D8(uint32_t sdkVersion)`, optional `shutdown()`, optional `canSubmitFrame()`, and optional `getLastError()`.
   - `probeGraphicsDriver()` and `getLastGraphicsDriverError()` expose structured diagnostics when a backend cannot start; `GpuSelection.h` provides API-independent GPU ranking (`Discrete > Integrated > Virtual > Other > Cpu`).
 - **Dual rendering paths in `D3D8Frontend` (`IGfxBackend.h`)**:
-  - **Canonical path (`drawVertices`)**: Used by `WebGPUBackend` and `DrawPrimitiveUP`/`DrawIndexedPrimitiveUP`/programmable `vs_1_1` draws.
-  - **GPU Fixed-Function fast path (`supportsGpuFixedFunction = true`, `createBuffer`/`updateBuffer`/`drawGpuBuffers`)**: Used by native desktop drivers (Direct3D 11, OpenGL 3.3, Metal, Vulkan) to keep static/dynamic VB/IBs on the GPU and evaluate FFP transforms/lights in GPU shaders using `GfxVertexLayout` + `GfxVertexUniforms`.
+  - **Canonical path (`drawVertices`)**: Used by `Null` and as a fallback for `DrawPrimitiveUP`/`DrawIndexedPrimitiveUP`/edge cases.
+  - **GPU Fixed-Function fast path (`supportsGpuFixedFunction = true`, `createBuffer`/`updateBuffer`/`drawGpuBuffers`)**: Used by all hardware backends (`D3D11`, `OpenGL 3.3`, `Metal`, `Vulkan`, `WebGPU`, `WebGL2`) to keep static/dynamic VB/IBs on the GPU and evaluate FFP transforms/lights, clip planes, fog, alpha test, and programmable `vs_1_1`/`ps_1_1` in GPU shaders using `GfxVertexLayout` + `GfxVertexUniforms`.
 - **Lifecycle order**:
   1. `CommandLine::parseCommandLineForStartup()` records `-graphicsDriver <id>` via `setCommandLineGraphicsDriver()`.
   2. When `TheGlobalData->getPath_UserData()` is populated, callers push `OptionPreferences::getGraphicsDriver()` via `setConfiguredGraphicsDriver()`.
@@ -89,13 +95,13 @@ Core/Drivers/Graphics/
 2. CLI flag `-graphicsDriver <id>` (`setCommandLineGraphicsDriver()`).
 3. `GENERALSX_GRAPHICS_DRIVER` environment variable.
 4. `OptionPreferences::getGraphicsDriver()` (`GraphicsDriver` key in `Options.ini`, pushed via `setConfiguredGraphicsDriver()`).
-5. Highest-priority usable compiled driver (`D3D11`/`Metal`/`Vulkan`/`WebGPU` `100` -> `D3D8To9`/`DXVK` `80` -> `D3D8Native` `50` -> `OpenGL` `40` -> `Null` `0`).
+5. Highest-priority usable compiled driver (`D3D11`/`Metal`/`Vulkan`/`WebGPU` `100` -> `D3D8To9`/`DXVK` `80` -> `WebGL2` `60` -> `D3D8Native` `50` -> `OpenGL` `40` -> `Null` `0`).
 
 Default compiled matrix per OS (`cmake/graphics-options.cmake`, opt-in `-DSAGE_GFX_*=ON` overrides remain available):
 - **Windows x64**: `D3D11` (`100`) > `D3D8To9` (`80`)
 - **Linux**: `Vulkan` (`100`) > `DXVK` (`80`) > `OpenGL` (`40`)
 - **macOS**: `Metal` (`100`) > `DXVK` (`80`)
-- **Web/Emscripten**: `WebGPU` (`100`)
+- **Web/Emscripten**: `WebGPU` (`100`) > `WebGL2` (`60`) (compiled together or independently via `webgpu` / `webgl2` presets)
 
 Setting the winning source to `"auto"` (or requesting an unavailable driver) selects the highest-priority usable driver. In `"auto"` mode, if `preInit()` or `createDirect3D8()` fails, `GraphicsDriverFactory.cpp` automatically cascades through remaining non-headless drivers in priority order.
 
@@ -118,7 +124,10 @@ Setting the winning source to `"auto"` (or requesting an unavailable driver) sel
   - Declare the 4 fragment samplers in `VkDescriptorSetLayout` / `VkWriteDescriptorSet` as separate bindings `2..5` (`descriptorCount = 1` each) matching `combiner.frag` for MoltenVK/SPIRV-Cross compatibility.
 - **S3TC/BC Capability Refresh & `Discard` Buffer Pooling**:
   - `D3D8Direct3D::CreateDevice` refreshes `m_adapterInfo = m_backend->queryAdapterInfo()` after device creation so hardware BC1–BC3 support is advertised instead of triggering CPU DXT decoding.
+  - Fullscreen HiDPI fallback (`dx8wrapper.cpp`): When a backend's initial `CreateDevice` returns `D3DERR_NOTAVAILABLE` on a fullscreen mode (e.g., macOS Metal with `D3DFMT_UNKNOWN` backbuffer on Retina displays), `Create_Device` must remain free of backend-specific `#ifdef`s and retry with concrete `D3DFMT_A8R8G8B8` / `D3DFMT_X8R8G8B8` + `D3DFMT_D24S8` formats.
   - Multi-frame backends (Metal, Vulkan) must allocate dynamic `GfxBufferUsage::Discard` uploads from frame-fenced buffer pools rather than overwriting GPU memory still in flight.
+  - **Emscripten / Browser `#canvas` lock-in**: Browser `<canvas>` elements lock to the first rendering context (`webgpu` vs `webgl2`). `WebGPUGraphicsDriver::isAvailableAtRuntime()` must probe `navigator.gpu` non-destructively **without** calling `canvas.getContext("webgpu")` so fallback to `WebGL2` stays intact. Both `WebGPU` and `WebGL` link the shared `core_emscripten_bridge` target (`Core/Drivers/Graphics/CMakeLists.txt`).
+  - **WebGL2 (`#version 300 es`)**: All FFP transforms, lighting, fog, alpha test, `clipPlanes` (`discard`), and `vs_1_1`/`ps_1_1` shaders run on GPU; `baseVertex` is emulated via byte-offset (`baseVertex * stride`) in `glVertexAttribPointer` / `glVertexAttribIPointer` (no `glDrawElementsBaseVertex` in WebGL2).
 - **Optional Pixel Shaders (`W3DPostProcess` / `W3DShaderManager`)**: Any pass depending on optional `CreatePixelShader` handles must guard offscreen RT redirection and intermediate targets (e.g., `m_compositeSurface`) on compiled shader handles (`!= 0`), never solely on `Options.ini` flags.
 - **Unit Test Verification**: Build and run the `graphics_driver_test` target (`Tests/Google/Core/Drivers/`) whenever modifying `Core/Drivers/Graphics/`.
 

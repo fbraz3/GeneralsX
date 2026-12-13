@@ -11,6 +11,7 @@ applyTo: 'cmake/**,CMakeLists.txt,CMakePresets.json'
 - **`linux64-testing`** — Linux debug variant
 - **`macos-vulkan`** — macOS ARM64, RelWithDebInfo — **PRIMARY MACOS**
 - **`webgpu`** — Emscripten 32-bit WebAssembly + WebGPU (`z_generals` / `GeneralsXZH`, exception to DXVK — uses `WebGPUDevice` + `web/` frontend)
+- **`webgl2`** — Emscripten 32-bit WebAssembly + WebGL2 / OpenGL ES 3.0 (`z_generals` / `GeneralsXZH`, fallback browser backend when WebGPU is unavailable)
 - **`mingw-w64-i686`** — exploratory MinGW-w64 cross-compile for Windows
 
 ### Legacy / Superseded
@@ -36,9 +37,16 @@ cmake --build build/linux64-deploy --target z_generals
 cmake --preset macos-vulkan
 cmake --build build/macos-vulkan --target z_generals
 
-# WebAssembly + WebGPU (Emscripten)
+# WebAssembly + WebGPU / WebGL2 (Emscripten)
 cmake --preset webgpu
 cmake --build build/webgpu --target z_generals
+
+cmake --preset webgl2
+cmake --build build/webgl2 --target z_generals
+
+# Dockerized WASM build (recommended on macOS/Linux hosts without local emsdk/vcpkg setup)
+./scripts/build/wasm/docker-build-wasm.sh webgl2
+./scripts/build/wasm/docker-build-wasm.sh webgpu
 
 # Windows cross-build (exploratory)
 cmake --preset mingw-w64-i686
@@ -56,6 +64,8 @@ cmake --build build/mingw-w64-i686 --target z_generals
   - `SAGE_GFX_VULKAN` — Native Vulkan 1.1+ `IGfxBackend` with dynamic `SDL_Vulkan_GetVkGetInstanceProcAddr` loader (`Core/Drivers/Graphics/Vulkan/`, default `ON` on Linux SDL3 builds when Vulkan headers are found; opt-in on Windows/macOS).
   - `SAGE_GFX_OPENGL` — OpenGL 3.3 Core `IGfxBackend` (`Core/Drivers/Graphics/OpenGL/`, default `ON` on Linux SDL3 builds; opt-in on Windows/macOS).
   - `SAGE_GFX_WEBGPU` — Emscripten WebGPU backend (synchronized with `SAGE_USE_WEBGPU`).
+  - `SAGE_GFX_WEBGL2` — Emscripten WebGL2 / OpenGL ES 3.0 backend (`Core/Drivers/Graphics/WebGL/`, synchronized with `SAGE_USE_WEBGL2`).
+- `cmake/emscripten.cmake`, `cmake/webgpu.cmake`, `cmake/webgl.cmake`: Shared Emscripten linker flags (`-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2`, `-sUSE_WEBGPU`, etc.) and vcpkg host-tool wiring for WASM presets.
 - `cmake/d3d8-headers.cmake`: Provides the header-only `d3d8_headers` `INTERFACE` target (`d3d8.h`, `d3d8types.h`, `d3d8caps.h`, and Unix `windows_base.h`) without requiring Meson, Vulkan SDK, or DXVK compilation.
 - `cmake/dxvk.cmake`: Conditionally builds/fetches the DXVK runtime libraries only when `SAGE_GFX_DXVK=ON`. (`cmake/dx8.cmake` remains as a thin compatibility wrapper.)
 

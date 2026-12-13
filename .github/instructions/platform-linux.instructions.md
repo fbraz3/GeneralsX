@@ -33,7 +33,7 @@ mkdir -p logs && gdb -batch -ex "run -win" -ex "bt full" -ex "thread apply all b
 ## Linux-Specific Notes
 
 - **Case-sensitive filesystem**: Include paths must match exact case. Use `scripts/tooling/cpp/maintenance/fixIncludesCase.sh`.
-- **Modular graphics drivers**: Supports `DXVK` (default), `Vulkan (Native)` (`-graphicsDriver vulkan`), and `OpenGL 3.3` (`-graphicsDriver opengl`) via `Core/Drivers/Graphics/`.
+- **Modular graphics drivers**: Supports `Vulkan (Native)` (default when `libvulkan-dev` is present, `-graphicsDriver vulkan`), `DXVK` (`-graphicsDriver dxvk`), and `OpenGL 3.3` (`-graphicsDriver opengl`) via `Core/Drivers/Graphics/`.
 - **DXVK / Vulkan require Vulkan runtime & build headers**: `libvulkan-dev` at build time (auto-enables `SAGE_GFX_VULKAN=ON` via `find_package(Vulkan)` in both native and Docker builds); `vulkan-tools`, `mesa-vulkan-drivers`, or proprietary GPU drivers at runtime.
 - **SDL3**: fetched via CMake FetchContent — no system package needed.
 - **DXVK source policy**: fixes go in `generalsx-dxvk`, never in `build/_deps/...`.

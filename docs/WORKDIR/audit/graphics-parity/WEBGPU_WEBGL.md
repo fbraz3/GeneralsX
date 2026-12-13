@@ -144,7 +144,7 @@ Key lessons learned from the D3D11 1:1 implementation to apply to `WebGPU` and `
 ### P1 — Browser Performance & Universal WebGL2 Coverage
 - [x] Implement **GPU FFP fast path on WebGPU** (`supportsGpuFixedFunction = true`, `supportsBgraTextures = true`, WGSL `vertex_ffp_main`, vertex/index buffer pool w/ deferred retirement, FFP pipeline cache, and versioned VS uniform skip).
 - [ ] Shrink remaining 114 MiB canonical WASM rings (canonical fallback now handles custom `vs_1_x` only), convert `PipelineKey` to full struct hash + `stripIndexFormat`, and add `draw` state caching.
-- [ ] Decouple `cmake/emscripten.cmake` + `core_emscripten_bridge`, fix `WW3D2` `SAGE_USE_WEBGPU` guards, and implement **`Core/Drivers/Graphics/WebGL/` (`WebGL2`, priority 60)** with non-destructive `WebGPU::probe()` -> `WebGL::probe()` auto-cascade.
+- [x] Decouple `cmake/emscripten.cmake` + `core_emscripten_bridge`, fix `WW3D2` `SAGE_USE_WEBGPU` guards, and implement **`Core/Drivers/Graphics/WebGL/` (`WebGL2`, priority 60)** with non-destructive `WebGPU::probe()` -> `WebGL::probe()` auto-cascade.
 
 ### P2/P3 — Cross-Backend 1:1 Parity & Base Game Emscripten Build
 - [x] Inherit FFP GPU upgrades (`Tex*Is2D` 2D UVs, specular highlights, `TCI_*` & `D3DTTFF_PROJECTED`, `GfxBlendOp`, plus shared `D3D8Frontend` `*UP` & `TriangleFan` GPU routing).

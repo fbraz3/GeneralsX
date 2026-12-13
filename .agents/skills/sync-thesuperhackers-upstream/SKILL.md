@@ -14,7 +14,7 @@ Perform a full upstream sync from the `thesuperhackers` remote into `GeneralsX` 
 `TheSuperHackers` and `GeneralsX` have complementary goals with distinct platform targets that must drive every merge decision:
 
 - **`TheSuperHackers`**: Focuses on bug fixes, stability, optimizations, unifying `Generals/` and `GeneralsMD/` into `Core/`, cross-platform deterministic math (the golden pattern), and preserving compatibility with original Windows binaries and legacy GameSpy.
-- **`GeneralsX`**: Focuses on native cross-platform execution (macOS ARM64, Linux x86_64, Windows) using **SDL3 + Modular Graphics (`Core/Drivers/Graphics/`: DXVK, Metal, Vulkan, OpenGL, d3d8to9, WebGPU) + MiniAudio + FFmpeg**, replacing the discontinued GameSpy service with **Next-Gen Multiplayer Protocol (NGMP / GeneralsOnline)** via WebSocket, REST, and GameNetworkingSockets (ICE/STUN/TURN).
+- **`GeneralsX`**: Focuses on native cross-platform execution (macOS ARM64, Linux x86_64, Windows, and WebAssembly) using **SDL3 + Modular Graphics (`Core/Drivers/Graphics/`: DXVK, D3D11, D3D8To9, D3D8Native, Metal, Vulkan, OpenGL, WebGPU, WebGL2, Null) + MiniAudio + FFmpeg**, replacing the discontinued GameSpy service with **Next-Gen Multiplayer Protocol (NGMP / GeneralsOnline)** via WebSocket, REST, and GameNetworkingSockets (ICE/STUN/TURN).
 
 ---
 
@@ -74,11 +74,16 @@ Never use blanket conflict strategies (`--ours` / `--theirs`) across large areas
   - Reconcile any `GeneralsX`-specific fixes (e.g. ARM64/Apple Silicon quirks) cleanly with upstream's updates.
 
 ### Platform Stack & Isolation
-- Preserve **SDL3** (windowing/input), **Modular Graphics (`Core/Drivers/Graphics/`: DXVK, Metal, Vulkan, OpenGL, D3D8To9, D3D8Native, WebGPU, Null)**, **MiniAudio** (primary audio; OpenAL is deprecated), and **FFmpeg** (video).
+- Preserve **SDL3** (windowing/input), **Modular Graphics (`Core/Drivers/Graphics/`: DXVK, D3D11, D3D8To9, D3D8Native, Metal, Vulkan, OpenGL, WebGPU, WebGL2, Null)**, **MiniAudio** (primary audio; OpenAL is deprecated), and **FFmpeg** (video).
 - **Modular Graphics & `WW3D2/Renderer.h` Convergence**:
   - Upstream is actively abstracting DirectX 8 out of `WW3D2` into `Core/Libraries/Source/WWVegas/WW3D2/Renderer.h`, `Backend/RenderBackend.h`, and `Backend/DX8Backend.cpp` (and progressively textures, buffers, and shaders).
-  - When upstream touches `Renderer.h`, `DX8Backend.cpp`, `dx8wrapper.cpp`, `W3DDisplay.cpp`, `SDL3Main.cpp`, or `WinMain.cpp`, **preserve** the `GeneralsX::Graphics` lifecycle hooks (`setCommandLineGraphicsDriver()`, `setConfiguredGraphicsDriver()`, `preInitGraphicsDriver()`, `getActiveGraphicsWindowFlags()`, `getActiveGraphicsDriverCaps()`, `setSDLWindow()`, `createDirect3D8()`, `shutdownActiveGraphicsDriver()`), and keep `#ifdef SAGE_GFX_*` and backend headers out of `WW3D2/` and `GameEngine/` (see `.github/instructions/graphics-drivers.instructions.md`).
-  - Preserve `cmake/graphics-options.cmake`, `cmake/d3d8-headers.cmake`, and `Core/Drivers/Graphics/` free of `Generals`/`GeneralsMD` headers.
+  - When upstream touches `Renderer.h`, `DX8Backend.cpp`, `dx8wrapper.cpp`, `W3DPostProcess.{h,cpp}`, `W3DDisplay.cpp`, `SDL3Main.cpp`, or `WinMain.cpp`, **preserve**:
+    1. All `GeneralsX::Graphics` lifecycle hooks (`setCommandLineGraphicsDriver()`, `setConfiguredGraphicsDriver()`, `preInitGraphicsDriver()`, `getActiveGraphicsWindowFlags()`, `getActiveGraphicsDriverCaps()`, `setSDLWindow()`, `createDirect3D8()`, `shutdownActiveGraphicsDriver()`).
+    2. `dx8wrapper.cpp` `Pillarbox_*` viewport/mouse scaling, `DX8Caps` hardware feature queries, and fullscreen HiDPI `D3DFMT_UNKNOWN` concrete-format fallback (no `#ifdef SAGE_GFX_*` or backend headers in `WW3D2/` or `GameEngine/` — see `.github/instructions/graphics-drivers.instructions.md`).
+    3. `W3DPostProcess` shader-handle guards (`!= 0`) around offscreen render targets so missing/uncompiled `.pso` shaders never blank the screen.
+    4. `Core/Drivers/Graphics/Common/` (`D3D8Frontend`, `D3D8ShaderIR`, `D3D8FormatUtils`, `D3D8VertexLayout`) and `IGfxBackend` contracts (`supportsGpuFixedFunction`, GPU buffer pools, `DrawPrimitiveUP` fallback).
+  - Preserve `cmake/graphics-options.cmake` (per-OS defaults: Windows `D3D11 > D3D8To9`, Linux `Vulkan > DXVK > OpenGL`, macOS `Metal > DXVK`, Web `WebGPU > WebGL2`), `cmake/d3d8-headers.cmake`, `cmake/emscripten.cmake`, `cmake/webgl.cmake`, `cmake/webgpu.cmake`, `core_emscripten_bridge`, and keep `Core/Drivers/Graphics/` free of `Generals`/`GeneralsMD` headers.
+  - Preserve `#if defined(__EMSCRIPTEN__)` guards in `WW3D2` (`soundrobj.h`, `animatedsoundmgr.cpp`) and non-destructive `WebGPUGraphicsDriver::isAvailableAtRuntime()` (`navigator.gpu` check without locking `<canvas>`).
 - Enforce strict platform isolation: no Win32, Cocoa, or X11 calls in game logic (`GameEngine/`).
 - Treat INI parser changes as high risk on macOS (check Apple deployment target compatibility for numeric parsing).
 - **POSIX Path & Map Cache Preservation**: Do not let upstream Windows-only `\\` path assumptions overwrite `GeneralsX` POSIX path handling (e.g., in `MapUtil.cpp`). When upstream introduces a portable helper (like `MapCache::getCachePath()`), adopt it while preserving `GeneralsX` POSIX `findMap()` key normalization, separator-aware `map.str` paths, custom map folder scanning, and custom-map listbox growth.
@@ -112,6 +117,6 @@ After completing the sync, provide:
    - Campaign flow
    - NGMP online multiplayer (login, lobby roster, staging sync, P2P ICE match start)
    - Audio playback (MiniAudio) & Video playback (FFmpeg)
-   - Renderer stability (DXVK / Metal / Vulkan / OpenGL) & Input handling (SDL3)
+   - Renderer stability (`D3D11` / `D3D8To9` / `Metal` / `Vulkan` / `DXVK` / `OpenGL` / `WebGPU` / `WebGL2`) & Input handling (SDL3)
    - GoogleTest suite (`graphics_driver_test`, etc.) passing
    - Mod loading & any areas touched by conflicts

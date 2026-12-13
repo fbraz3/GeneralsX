@@ -5,7 +5,7 @@ applyTo: 'scripts/build/macos/**'
 ## macOS Architecture
 
 - SDL3 for windowing/input.
-- Modular graphics (`Core/Drivers/Graphics/`): `DXVK + MoltenVK` (default), `Metal (Native)` (`-graphicsDriver metal`), `Vulkan (Native)` (`-graphicsDriver vulkan`), and `OpenGL 3.3` (`-graphicsDriver opengl`).
+- Modular graphics (`Core/Drivers/Graphics/`): `Metal (Native)` (default, `-graphicsDriver metal`) and `DXVK + MoltenVK` (`-graphicsDriver dxvk`). (`Vulkan` and `OpenGL 3.3` are opt-in via `-DSAGE_GFX_VULKAN=ON` / `-DSAGE_GFX_OPENGL=ON` since macOS translates both to Metal.)
 - MiniAudio for audio.
 - Target: **ARM64 (Apple Silicon)**, macOS 15.0+.
 - Universal binary (arm64 + x86_64) planned.
@@ -34,5 +34,5 @@ brew install cmake ninja meson
 
 - **Rosetta2 + Meson**: always use `cmake/meson-arm64-native.ini` to force `-arch arm64`.
 - **SDL3**: fetched via CMake FetchContent — no system package needed.
-- **No Cocoa/Metal calls in game code**: all platform/graphics access stays isolated behind SDL3 and `Core/Drivers/Graphics/` (`DXVK`, `Metal`, `Vulkan`, `OpenGL`).
+- **No Cocoa/Metal calls in game code**: all platform/graphics access stays isolated behind SDL3 and `Core/Drivers/Graphics/` (`Metal`, `DXVK`).
 - **DXVK fixes**: commit/push to `generalsx-dxvk` repository first; never edit `build/_deps/...`.
