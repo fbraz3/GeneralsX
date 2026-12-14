@@ -10,6 +10,7 @@
 
 #include <QApplication>
 #include <QFont>
+#include <QFontDatabase>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
@@ -255,8 +256,12 @@ void applyTheme(QApplication &app, ThemeKind theme, Game game)
 	p.setColor(QPalette::Disabled, QPalette::WindowText, t.tx3);
 	app.setPalette(p);
 
+#ifdef _WIN32
 	QFont font(QStringLiteral("Segoe UI Variable Text"));
 	font.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI"), QStringLiteral("Tahoma")});
+#else
+	QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+#endif
 	font.setPixelSize(13);
 	app.setFont(font);
 	app.setStyleSheet(styleSheet(t));
