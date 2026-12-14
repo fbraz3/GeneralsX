@@ -191,6 +191,11 @@ if(RTS_BUILD_GENERALS)
     add_dependencies(g_generals generalsx_big)
 endif()
 
+option(RTS_BUILD_MAPEDITOR "Build the Qt 6 WorldBuilder / MapEditor" OFF)
+if(RTS_BUILD_MAPEDITOR)
+    add_subdirectory(Core/Tools/MapEditor)
+endif()
+
 if(RTS_BUILD_OPTION_TESTS)
     add_subdirectory(Tests)
 endif()
