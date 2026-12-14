@@ -85,8 +85,18 @@ QWidget *MainWindow::buildTopBar()
 		p.setBrush(t.acc);
 		p.drawRoundedRect(QRectF(1, 1, 20, 20), 5, 5);
 		p.setBrush(Qt::white);
-		const QPointF mountain[] = {{5, 16}, {9.5, 9}, {12.5, 13.5}, {14.5, 10.5}, {19, 16}};
-		p.drawPolygon(mountain, 5);
+		const QPointF house[] = {
+			{11.0, 4.8},
+			{17.5, 10.6},
+			{15.5, 10.6},
+			{15.5, 17.0},
+			{6.5, 17.0},
+			{6.5, 10.6},
+			{4.5, 10.6},
+		};
+		p.drawPolygon(house, 7);
+		p.setBrush(t.acc);
+		p.drawRoundedRect(QRectF(9.6, 12.6, 2.8, 4.4), 0.7, 0.7);
 		p.end();
 		home->setIcon(QIcon(logo));
 		home->setIconSize(QSize(22, 22));
