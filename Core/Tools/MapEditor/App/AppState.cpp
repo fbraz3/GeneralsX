@@ -62,8 +62,7 @@ AppState::AppState(const QString &iniPath) : m_iniPath(iniPath)
 {
 	const auto s = openSettings(m_iniPath);
 	theme = s->value(QStringLiteral("appearance/theme"), QStringLiteral("dark")).toString() == QStringLiteral("light") ? ThemeKind::Light : ThemeKind::Dark;
-	const QString lang = s->value(QStringLiteral("appearance/language")).toString();
-	language = lang == QStringLiteral("de") ? Language::German : lang == QStringLiteral("en") ? Language::English : systemLanguage();
+	language = Language::English;
 	game = gameFromKey(s->value(QStringLiteral("game/selected"), QStringLiteral("zh")).toString());
 	m_dataGenerals = s->value(QStringLiteral("data/generals")).toString();
 	m_dataZeroHour = s->value(QStringLiteral("data/zh")).toString();
@@ -231,14 +230,14 @@ QString AppState::userMapFolder(Game forGame) const
 
 QString AppState::dataFolder(Game forGame) const
 {
-	const QString &set = forGame == Game::Generals ? m_dataGenerals : m_dataZeroHour;
-	if (!set.isEmpty())
-		return set;
-
 	const char *envName = forGame == Game::Generals ? "CNC_GENERALS_PATH" : "CNC_GENERALS_ZH_PATH";
 	const QString envPath = qEnvironmentVariable(envName);
 	if (looksLikeGameData(envPath))
 		return QDir::toNativeSeparators(QDir::cleanPath(envPath));
+
+	const QString &set = forGame == Game::Generals ? m_dataGenerals : m_dataZeroHour;
+	if (!set.isEmpty() && looksLikeGameData(set))
+		return set;
 
 	const QString fallback = QString::fromUtf8(forGame == Game::Generals ? MAPEDITOR_DEFAULT_DATA_GENERALS : MAPEDITOR_DEFAULT_DATA_ZERO_HOUR);
 	if (looksLikeGameData(fallback))
@@ -248,7 +247,8 @@ QString AppState::dataFolder(Game forGame) const
 	QStringList candidates;
 	if (forGame == Game::Generals)
 	{
-		candidates << QDir(home).filePath(QStringLiteral("GeneralsX/Generals"));
+		candidates << QDir(home).filePath(QStringLiteral("GeneralsX/Generals"))
+			<< QDir(home).filePath(QStringLiteral("GeneralsX/data/Generals"));
 #if defined(__APPLE__)
 		candidates << QDir(home).filePath(QStringLiteral("Library/Application Support/GeneralsX/Generals"))
 			<< QStringLiteral("/Applications/GeneralsX.app/Contents/Resources");
@@ -262,7 +262,8 @@ QString AppState::dataFolder(Game forGame) const
 	else
 	{
 		candidates << QDir(home).filePath(QStringLiteral("GeneralsX/GeneralsZH"))
-			<< QDir(home).filePath(QStringLiteral("GeneralsX/GeneralsMD"));
+			<< QDir(home).filePath(QStringLiteral("GeneralsX/GeneralsMD"))
+			<< QDir(home).filePath(QStringLiteral("GeneralsX/data/GeneralsZH"));
 #if defined(__APPLE__)
 		candidates << QDir(home).filePath(QStringLiteral("Library/Application Support/GeneralsX/GeneralsZH"))
 			<< QStringLiteral("/Applications/GeneralsXZH.app/Contents/Resources");

@@ -104,9 +104,6 @@ QWidget *MainWindow::buildSettingsPage()
 	};
 
 	QVBoxLayout *look = card(T("Appearance"));
-	settingRow(look, T("Language"), T("Interface of the editor. Unit names come from the game data."),
-		segmented({QStringLiteral("Deutsch"), QStringLiteral("English")}, m_state.language == Language::German ? 0 : 1,
-			later([this](int i) { m_state.language = i == 0 ? Language::German : Language::English; })));
 	settingRow(look, T("Theme"), T("Dark is easy on the eyes in long sessions, light suits bright rooms."),
 		segmented({T("Dark"), T("Light")}, m_state.theme == ThemeKind::Dark ? 0 : 1,
 			later([this](int i) { m_state.theme = i == 0 ? ThemeKind::Dark : ThemeKind::Light; })));

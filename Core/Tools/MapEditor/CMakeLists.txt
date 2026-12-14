@@ -98,11 +98,19 @@ target_compile_options(MapEditorCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4> $<$<
 
 add_executable(MapTool Cli/MapTool.cpp)
 target_link_libraries(MapTool PRIVATE MapEditorModel)
-set_target_properties(MapTool PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+set_target_properties(MapTool PROPERTIES
+	CXX_STANDARD 20
+	CXX_STANDARD_REQUIRED ON
+	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Core"
+)
 
 add_executable(MapEditorTests Tests/MapEditorTests.cpp)
 target_link_libraries(MapEditorTests PRIVATE MapEditorCore)
-set_target_properties(MapEditorTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+set_target_properties(MapEditorTests PROPERTIES
+	CXX_STANDARD 20
+	CXX_STANDARD_REQUIRED ON
+	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Core"
+)
 
 option(RTS_BUILD_MAPEDITOR_APP "Build the Qt 6 MapEditor GUI application" ON)
 if(RTS_BUILD_MAPEDITOR_APP)
@@ -260,6 +268,7 @@ if(RTS_BUILD_MAPEDITOR_APP)
 		AUTOMOC ON
 		CXX_STANDARD 20
 		CXX_STANDARD_REQUIRED ON
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Core"
 	)
 	target_link_libraries(MapEditor PRIVATE MapEditorCore EditorCommon Qt6::Widgets Qt6::Svg $<$<PLATFORM_ID:Windows>:dwmapi>)
 	target_compile_options(MapEditor PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
