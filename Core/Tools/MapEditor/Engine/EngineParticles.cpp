@@ -77,7 +77,7 @@ protected:
 	virtual Keyboard *createKeyboard(void) override { return nullptr; }
 	virtual Mouse *createMouse(void) override { return nullptr; }
 	virtual SnowManager *createSnowManager(void) override { return nullptr; }
-	virtual void setFrameRate(Real) override {}
+	virtual void setFrameRate(Real) {}
 };
 
 // Ground height from the view's terrain, 0 without a map.
@@ -115,7 +115,7 @@ constexpr Int PREVIEW_MAX_PARTICLES = 5000;
 // fast-forward.
 constexpr int MAX_STEPS_PER_RENDER = 4;
 // Logic frames between a system dying out and the preview starting it again.
-constexpr int RESTART_PAUSE_FRAMES = LOGICFRAMES_PER_SECOND / 2;
+const int RESTART_PAUSE_FRAMES = LOGICFRAMES_PER_SECOND / 2;
 
 // Particle limit of the preview; 0 = the game's setting.
 Int s_limit = 0;
