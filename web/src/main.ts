@@ -106,6 +106,10 @@ let soundMuted = localStorage.getItem("generalsX.soundMuted") === "1";
 
 const runtimeArguments: string[] = bootMode === "fast" ? ["-quickstart", "-noshellmap"] : [];
 if (!soundEnabled) runtimeArguments.push("-noaudio");
+const requestedDriver = query.get("driver");
+if (requestedDriver) {
+  runtimeArguments.push("-graphicsDriver", requestedDriver);
+}
 // ?args=-botmatch+... passes engine flags straight through — used by automated parity runs.
 const extraArguments = query.get("args");
 if (extraArguments) {
@@ -479,7 +483,18 @@ let module: EmscriptenModule | undefined;
 
 // The capability chips only appear when something is actually wrong.
 el("cap-wasm").hidden = typeof WebAssembly === "object";
-el("cap-webgpu").hidden = "gpu" in navigator;
+const hasWebGL2 = (() => {
+  try {
+    const probeCanvas = document.createElement("canvas");
+    const gl = probeCanvas.getContext("webgl2");
+    if (!gl) return false;
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+})();
+el("cap-webgpu").hidden = ("gpu" in navigator) || hasWebGL2;
 
 const config: Record<string, unknown> = {
   canvas,

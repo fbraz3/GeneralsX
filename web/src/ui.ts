@@ -63,7 +63,7 @@ export function render(root: HTMLElement): void {
         </div>
         <div class="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <span id="cap-wasm" hidden class="border-l-[3px] border-hud-warm bg-hud-raised px-2 py-1 text-xs text-hud-warm">WASM missing</span>
-          <span id="cap-webgpu" hidden class="border-l-[3px] border-hud-warm bg-hud-raised px-2 py-1 text-xs text-hud-warm">WebGPU missing</span>
+          <span id="cap-webgpu" hidden class="border-l-[3px] border-hud-warm bg-hud-raised px-2 py-1 text-xs text-hud-warm">WebGPU/WebGL2 missing</span>
           <label class="flex items-center gap-1.5 text-xs uppercase tracking-wider text-hud-muted"><span class="hidden lg:inline">Boot</span>
             <select id="boot" class="hud-select">
               <option value="fast">Fast start</option>

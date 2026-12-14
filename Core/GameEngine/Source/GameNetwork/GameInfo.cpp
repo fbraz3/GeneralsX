@@ -1171,7 +1171,7 @@ static Int grabHexInt(const char *s)
 	Int b = strtol(tmp, nullptr, 16);
 	return b;
 }
-Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
+Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options, Int simulationRate)
 {
 	// Parse game options
 	char *buf = strdup(options.str());
@@ -1727,7 +1727,8 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 		game->setMapSize(mapSize);
 		game->setMapContentsMask(mapContentsMask);
 		game->setSeed(seed);
-		game->setCRCInterval(crc);
+		// GeneralsX @feature Captain97r 05/12/2026 Bound replay checkpoints using the recorded clock even during a menu preview.
+		game->setCRCInterval(crc, GameInfo::retailCRCInterval * (simulationRate / BaseFps));
 		game->setUseStats(useStats);
 		game->setSuperweaponRestriction(restriction);
 		game->setStartingCash(startingCash);

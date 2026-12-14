@@ -898,11 +898,12 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header, const AsciiString& fi
 		return FALSE;
 	}
 
-	// Read the replay signature for this simulation rate.
+	// GeneralsX @feature Captain97r 05/12/2026 Identify the replay clock while reading metadata without switching the active world.
 	char signature[SimulationFileProfile::signatureLength];
 	const Int length = m_file->read(signature, sizeof(signature));
-	if (!SimulationFileProfile::acceptsReplay(signature, length)) {
-		DEBUG_LOG(("RecorderClass::readReplayHeader - replay signature does not match this simulation rate."));
+	header.simulationRate = SimulationFileProfile::replayRate(signature, length);
+	if (header.simulationRate == 0) {
+		DEBUG_LOG(("RecorderClass::readReplayHeader - unsupported replay signature."));
 		m_file->close();
 		m_file = nullptr;
 		return FALSE;
@@ -951,7 +952,7 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header, const AsciiString& fi
 	m_gameInfo.reset();
 	m_gameInfo.enterGame();
 	DEBUG_LOG(("RecorderClass::readReplayHeader - GameInfo = %s", header.gameOptions.str()));
-	if (!ParseAsciiStringToGameInfo(&m_gameInfo, header.gameOptions))
+	if (!ParseAsciiStringToGameInfo(&m_gameInfo, header.gameOptions, header.simulationRate))
 	{
 		DEBUG_LOG(("RecorderClass::readReplayHeader - replay file did not have a valid GameInfo string."));
 		m_file->close();
@@ -1193,7 +1194,7 @@ void RecorderClass::loadQueuedReplay()
 
 	// A replay whose map is missing starts a game that cannot load, so reject it here instead
 	ReplayGameInfo gameInfo;
-	if (!ParseAsciiStringToGameInfo(&gameInfo, header.gameOptions))
+	if (!ParseAsciiStringToGameInfo(&gameInfo, header.gameOptions, header.simulationRate))
 	{
 		DEBUG_LOG(("Replay '%s' contains invalid game options", filename.str()));
 		showQueuedReplayLoadFailure();
@@ -1312,6 +1313,7 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 	// Otherwise a crc message remains and messes up the crc calculation on the restarted replay.
 	TheCommandList->reset();
 
+	m_playbackSimulationRate = header.simulationRate;
 	m_nextFrame = 0;
 	readNextFrame();
 	// readNextFrame() closes m_file via stopPlayback() if the first frame cannot be read.
@@ -1440,7 +1442,7 @@ void RecorderClass::readNextFrame()
 	{
 		// TheSuperHackers @bugfix Check whether the next frame value is within a reasonable range
 		// to avoid prolonging playback due to potentially corrupted data.
-		const bool isInValidRange = m_nextFrame >= curFrame && m_nextFrame < curFrame + 3600 * LOGICFRAMES_PER_SECOND;
+		const bool isInValidRange = m_nextFrame >= curFrame && m_nextFrame - curFrame < 3600u * m_playbackSimulationRate;
 		if (!isInValidRange)
 		{
 			if (m_doingAnalysis)
@@ -1744,14 +1746,11 @@ RecorderClass::CullBadCommandsResult RecorderClass::cullBadCommands() {
 /**
  * returns the directory that holds the replay files.
  */
-AsciiString RecorderClass::getReplayDir()
+AsciiString RecorderClass::getReplayDir(Int rate)
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so replay files are stored in the actual Replays directory.
-	tmp.concat("Replays");
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	tmp.concat("60Hz");
-#endif
+	tmp.concat(rate == 60 ? "Replays60Hz" : "Replays");
 #ifdef _WIN32
 	tmp.concat('\\');
 #else
@@ -1776,9 +1775,15 @@ AsciiString RecorderClass::getReplayPathForRead(const AsciiString& filenameOrPat
 		return filenameOrPath;
 	}
 
-	AsciiString tmp = getReplayDir();
-	tmp.concat(filenameOrPath);
-	return tmp;
+	// GeneralsX @feature Captain97r 05/12/2026 Prefer this build's recording when both directories have the same filename.
+	AsciiString path = getReplayDir();
+	path.concat(filenameOrPath);
+	if (TheFileSystem->doesFileExist(path.str()))
+		return path;
+
+	AsciiString other = getReplayDir(DefaultSimulationRate == BaseFps ? 60 : BaseFps);
+	other.concat(filenameOrPath);
+	return TheFileSystem->doesFileExist(other.str()) ? other : path;
 }
 
 /**

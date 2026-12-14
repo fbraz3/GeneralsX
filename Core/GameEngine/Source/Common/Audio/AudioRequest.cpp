@@ -40,19 +40,22 @@ Bool AudioRequest::isReadyToProcess(UnsignedInt now)
 	if (!m_pendingEvent)
 		return true;
 
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	const Real delay = m_pendingEvent->getDelay();
-	if (delay <= 0.0f || static_cast<Real>(now - m_queuedAtMs) >= delay)
+	if (getSimulationRate() == 60)
 	{
-		// Miles reads any remaining delay when it configures its sample filter.
-		m_pendingEvent->decrementDelay(delay);
-		return true;
+		const Real delay = m_pendingEvent->getDelay();
+		if (delay <= 0.0f || static_cast<Real>(now - m_queuedAtMs) >= delay)
+		{
+			// Miles reads any remaining delay when it configures its sample filter.
+			m_pendingEvent->decrementDelay(delay);
+			return true;
+		}
 	}
-#else
-	if (m_pendingEvent->getDelay() < MSEC_PER_LOGICFRAME_REAL)
-		return true;
-	m_pendingEvent->decrementDelay(MSEC_PER_LOGICFRAME_REAL);
-#endif
+	else
+	{
+		if (m_pendingEvent->getDelay() < MSEC_PER_LOGICFRAME_REAL)
+			return true;
+		m_pendingEvent->decrementDelay(MSEC_PER_LOGICFRAME_REAL);
+	}
 	m_requiresCheckForSample = true;
 	return false;
 }

@@ -211,46 +211,50 @@ bool changeLogicTimeScale(FpsValueChange change)
 	if (TheNetwork != nullptr)
 		return false;
 
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	// GeneralsX @feature Codex 26/11/2026 Apply offline speed hotkeys independently of the render cap.
-	TheFramePacer->changeOfflineLogicTimeScale(change);
-	const UnsignedInt logicTimeScaleFps = TheFramePacer->getLogicTimeScaleFps();
-#else
-	const UnsignedInt maxRenderFps = TheFramePacer->getFramesPerSecondLimit();
-	UnsignedInt maxRenderRemainder = LogicTimeScaleFpsPreset::StepFpsValue;
-	maxRenderRemainder -= maxRenderFps % LogicTimeScaleFpsPreset::StepFpsValue;
-	maxRenderRemainder %= LogicTimeScaleFpsPreset::StepFpsValue;
-
-	UnsignedInt logicTimeScaleFps = TheFramePacer->getLogicTimeScaleFps();
-	// Set the value to the max render fps value plus a bit when time scale is
-	// disabled. This ensures that the time scale does not re-enable with a
-	// 'surprise' value.
-	if (!TheFramePacer->isLogicTimeScaleEnabled())
+	UnsignedInt logicTimeScaleFps;
+	if (getSimulationRate() == 60)
 	{
-		logicTimeScaleFps = maxRenderFps + maxRenderRemainder;
+		// GeneralsX @feature Codex 26/11/2026 Apply offline speed hotkeys independently of the render cap.
+		TheFramePacer->changeOfflineLogicTimeScale(change);
+		logicTimeScaleFps = TheFramePacer->getLogicTimeScaleFps();
 	}
-	// Ceil the value at the max render fps value plus a bit so that the next fps
-	// value decrease would undercut the max render fps at the correct step value.
-	// Example: render fps 72 -> logic value ceiled to 75 -> decreased to 70.
-	logicTimeScaleFps = min(logicTimeScaleFps, maxRenderFps + maxRenderRemainder);
-	logicTimeScaleFps = LogicTimeScaleFpsPreset::changeFpsValue(logicTimeScaleFps, change);
-
-	// Set value before potentially disabling it.
-	if (TheFramePacer->isLogicTimeScaleEnabled())
+	else
 	{
-		TheFramePacer->setLogicTimeScaleFps(logicTimeScaleFps);
+		const UnsignedInt maxRenderFps = TheFramePacer->getFramesPerSecondLimit();
+		UnsignedInt maxRenderRemainder = LogicTimeScaleFpsPreset::StepFpsValue;
+		maxRenderRemainder -= maxRenderFps % LogicTimeScaleFpsPreset::StepFpsValue;
+		maxRenderRemainder %= LogicTimeScaleFpsPreset::StepFpsValue;
+
+		logicTimeScaleFps = TheFramePacer->getLogicTimeScaleFps();
+		// Set the value to the max render fps value plus a bit when time scale is
+		// disabled. This ensures that the time scale does not re-enable with a
+		// 'surprise' value.
+		if (!TheFramePacer->isLogicTimeScaleEnabled())
+		{
+			logicTimeScaleFps = maxRenderFps + maxRenderRemainder;
+		}
+		// Ceil the value at the max render fps value plus a bit so that the next fps
+		// value decrease would undercut the max render fps at the correct step value.
+		// Example: render fps 72 -> logic value ceiled to 75 -> decreased to 70.
+		logicTimeScaleFps = min(logicTimeScaleFps, maxRenderFps + maxRenderRemainder);
+		logicTimeScaleFps = LogicTimeScaleFpsPreset::changeFpsValue(logicTimeScaleFps, change);
+
+		// Set value before potentially disabling it.
+		if (TheFramePacer->isLogicTimeScaleEnabled())
+		{
+			TheFramePacer->setLogicTimeScaleFps(logicTimeScaleFps);
+		}
+
+		TheFramePacer->enableLogicTimeScale(logicTimeScaleFps < maxRenderFps);
+
+		// Set value after potentially enabling it.
+		if (TheFramePacer->isLogicTimeScaleEnabled())
+		{
+			TheFramePacer->setLogicTimeScaleFps(logicTimeScaleFps);
+		}
+
+		logicTimeScaleFps = TheFramePacer->getLogicTimeScaleFps();
 	}
-
-	TheFramePacer->enableLogicTimeScale(logicTimeScaleFps < maxRenderFps);
-
-	// Set value after potentially enabling it.
-	if (TheFramePacer->isLogicTimeScaleEnabled())
-	{
-		TheFramePacer->setLogicTimeScaleFps(logicTimeScaleFps);
-	}
-
-	logicTimeScaleFps = TheFramePacer->getLogicTimeScaleFps();
-#endif
 	const UnsignedInt actualLogicTimeScaleFps = TheFramePacer->getActualLogicTimeScaleFps();
 	const Real actualLogicTimeScaleRatio = TheFramePacer->getActualLogicTimeScaleRatio();
 

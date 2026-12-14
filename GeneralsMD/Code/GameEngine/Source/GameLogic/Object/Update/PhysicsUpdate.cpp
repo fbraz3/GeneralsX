@@ -66,11 +66,11 @@ const Real MIN_AERO_FRICTION = 0.00f;
 const Real MIN_NON_AERO_FRICTION = 0.01f;
 const Real MAX_FRICTION = 0.99f;
 
-const Real STUN_RELIEF_EPSILON = logicRateFromBaseRate(0.5f);
+static inline Real getStunReliefEpsilon() { return logicRateFromBaseRate(0.5f); }
 
 #include "Common/CRCDebug.h"
 
-const Int MOTIVE_FRAMES = static_cast<float>(LOGICFRAMES_PER_SECOND) / 3;
+static inline Int getMotiveFrames() { return static_cast<float>(LOGICFRAMES_PER_SECOND) / 3; }
 
 #define SLEEPY_PHYSICS
 
@@ -147,15 +147,7 @@ static void parseHeightToSpeed( INI* ini, void * /*instance*/, void *store, cons
 	// don't bother trying to remember how far we've fallen; instead,
 	// back-calc it from our speed & gravity... v = WWMath::Sqrt(2*g*h)
 	Real height = INI::scanReal(ini->getNextToken());
-	*(Real *)store = heightToSpeed(height);
-}
-
-//-------------------------------------------------------------------------------------------------
-static void parseFrictionPerSec( INI* ini, void * /*instance*/, void *store, const void* /*userData*/ )
-{
-	Real fricPerSec = INI::scanReal(ini->getNextToken());
-	Real fricPerFrame = fricPerSec * SECONDS_PER_LOGICFRAME_REAL;
-	*(Real *)store = fricPerFrame;
+	*static_cast<SimulationRateValue<Real> *>(store) = heightToSpeed(height);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -172,10 +164,10 @@ static void parseFrictionPerSec( INI* ini, void * /*instance*/, void *store, con
 		{ "ShockMaxPitch",			INI::parsePositiveNonZeroReal,		nullptr, offsetof( PhysicsBehaviorModuleData, m_shockMaxPitch ) },
 		{ "ShockMaxRoll",				INI::parsePositiveNonZeroReal,		nullptr, offsetof( PhysicsBehaviorModuleData, m_shockMaxRoll ) },
 
-		{ "ForwardFriction",			parseFrictionPerSec,		nullptr, offsetof( PhysicsBehaviorModuleData, m_forwardFriction ) },
-		{ "LateralFriction",			parseFrictionPerSec,		nullptr, offsetof( PhysicsBehaviorModuleData, m_lateralFriction ) },
-		{ "ZFriction",						parseFrictionPerSec,		nullptr, offsetof( PhysicsBehaviorModuleData, m_ZFriction ) },
-		{ "AerodynamicFriction",	parseFrictionPerSec,		nullptr, offsetof( PhysicsBehaviorModuleData, m_aerodynamicFriction ) },
+		{ "ForwardFriction",			INI::parseVelocityReal,		nullptr, offsetof( PhysicsBehaviorModuleData, m_forwardFriction ) },
+		{ "LateralFriction",			INI::parseVelocityReal,		nullptr, offsetof( PhysicsBehaviorModuleData, m_lateralFriction ) },
+		{ "ZFriction",						INI::parseVelocityReal,		nullptr, offsetof( PhysicsBehaviorModuleData, m_ZFriction ) },
+		{ "AerodynamicFriction",	INI::parseVelocityReal,		nullptr, offsetof( PhysicsBehaviorModuleData, m_aerodynamicFriction ) },
 
 		{ "CenterOfMassOffset",	INI::parseReal,		nullptr, offsetof( PhysicsBehaviorModuleData, m_centerOfMassOffset ) },
 		{ "AllowBouncing",			INI::parseBool,		nullptr, offsetof( PhysicsBehaviorModuleData, m_allowBouncing ) },
@@ -410,7 +402,7 @@ void PhysicsBehavior::applyMotiveForce( const Coord3D *force )
 {
 	m_motiveForceExpires = 0; // make it accept this force unquestioningly :)
 	applyForce(force);
-	m_motiveForceExpires = TheGameLogic->getFrame() + MOTIVE_FRAMES;
+	m_motiveForceExpires = TheGameLogic->getFrame() + getMotiveFrames();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -447,7 +439,7 @@ void PhysicsBehavior::applyFrictionalForces()
 
 	if (getFlag(APPLY_FRICTION2D_WHEN_AIRBORNE) || !getObject()->isSignificantlyAboveTerrain() || deckTaxiing )
 	{
-		static const Real groundAngularDamping = 1.0f - physicsFrictionForStep(
+		const Real groundAngularDamping = 1.0f - physicsFrictionForStep(
 			logicRateFromBaseRate(DEFAULT_LATERAL_FRICTION), MIN_NON_AERO_FRICTION, MAX_FRICTION);
 		applyYPRDamping(groundAngularDamping);
 
@@ -684,9 +676,9 @@ UpdateSleepTime PhysicsBehavior::update()
 		// Check when to clear the stunned status
 		if (getIsStunned())
 		{
-			if ( (WWMath::Fabs(m_vel.x) < STUN_RELIEF_EPSILON &&
-				    WWMath::Fabs(m_vel.y) < STUN_RELIEF_EPSILON &&
-				    WWMath::Fabs(m_vel.z) < STUN_RELIEF_EPSILON) ||
+			if ( (WWMath::Fabs(m_vel.x) < getStunReliefEpsilon() &&
+				    WWMath::Fabs(m_vel.y) < getStunReliefEpsilon() &&
+				    WWMath::Fabs(m_vel.z) < getStunReliefEpsilon()) ||
            obj->isSignificantlyAboveTerrain() == FALSE )
 			{
 				setStunned(false);

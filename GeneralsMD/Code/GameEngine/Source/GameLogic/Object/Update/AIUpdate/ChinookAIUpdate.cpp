@@ -885,17 +885,17 @@ ChinookAIUpdateModuleData::ChinookAIUpdateModuleData()
 	m_ropeColor.red = 0.9f;
 	m_ropeColor.green = 0.8f;
 	m_ropeColor.blue = 0.7f;
-	m_perRopeDelayMin = 0x7fffffff;
-	m_perRopeDelayMax = 0x7fffffff;
+	m_perRopeDelayMin.setFixedValue(0x7fffffff);
+	m_perRopeDelayMax.setFixedValue(0x7fffffff);
 	m_ropeName = "GenericRope";
 	m_waitForRopesToDrop = true;
 	m_minDropHeight = 30.0f;
 	m_ropeFinalHeight = 0.0f;
-	m_ropeDropSpeed = 1e10f;		// um, fast.
+	m_ropeDropSpeed.setFixedValue(1e10f);		// um, fast.
 	m_rappelSpeed = WWMath::Fabs(TheGlobalData->m_gravity) * LOGICFRAMES_PER_SECOND * 0.5f;
 	m_ropeWobbleLen = 10.0f;
 	m_ropeWobbleAmp = 1.0f;
-	m_ropeWobbleRate = 0.1f;
+	m_ropeWobbleRate.setFixedValue(0.1f);
   m_rotorWashParticleSystem.clear();
 	m_upgradedSupplyBoost = 0;
 }
