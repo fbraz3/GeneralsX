@@ -29,6 +29,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 
@@ -235,6 +236,8 @@ int selfTest(QApplication &app, const QString &folder, const QString &mapFile, c
 int main(int argc, char **argv)
 {
 	QApplication app(argc, argv);
+	// GeneralsX @bugfix fbraz 14/12/2026 QApplication calls setlocale(LC_ALL, "") on Unix, which breaks '.' decimal parsing in INI files under non-English locales.
+	std::setlocale(LC_NUMERIC, "C");
 	setTranslationFile(QStringLiteral(":/mapeditor/de.lang"));
 	QApplication::setApplicationName(QStringLiteral("GeneralsX WorldBuilder"));
 	QApplication::setOrganizationName(QStringLiteral("GeneralsX"));

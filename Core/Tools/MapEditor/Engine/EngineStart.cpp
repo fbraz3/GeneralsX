@@ -74,6 +74,7 @@ using Win32LocalFileSystem = StdLocalFileSystem;
 #endif
 
 #include <chrono>
+#include <clocale>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -419,6 +420,8 @@ MEAPI int32_t meApiVersion(void)
 MEAPI int32_t meEngineStart(const MeEngineSettings *settings, char *error, int32_t errorSize)
 {
 	using MapEditorEngine::setError;
+	// GeneralsX @bugfix fbraz 14/12/2026 Ensure C decimal-point parsing for INI files even when the host UI framework sets a localized LC_NUMERIC.
+	std::setlocale(LC_NUMERIC, "C");
 	if (s_started)
 		return 1;
 	if (s_failedOnce)
