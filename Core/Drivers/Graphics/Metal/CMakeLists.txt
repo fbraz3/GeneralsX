@@ -26,4 +26,5 @@ target_link_libraries(core_graphics_driver PRIVATE
     "-framework Metal"
     "-framework QuartzCore"
     "-framework Foundation"
+    "-framework AppKit"
 )

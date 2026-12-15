@@ -509,6 +509,9 @@ MEAPI int32_t meViewAttach(void *hwnd, int32_t width, int32_t height, char *erro
 		MapEditorEngine::shutdownView();
 		return 0;
 	}
+#if defined(__APPLE__)
+	SDL_SetPointerProperty(SDL_GetWindowProperties(s_sdlWindow), "GeneralsX.EmbeddedCocoaView", hwnd);
+#endif
 	TheSDL3Window = s_sdlWindow;
 	ApplicationHWnd = reinterpret_cast<HWND>(s_sdlWindow);
 #else
