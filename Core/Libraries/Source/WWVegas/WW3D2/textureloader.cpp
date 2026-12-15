@@ -986,7 +986,13 @@ void TextureLoader::Begin_Load_And_Queue(TextureLoadTaskClass *task)
 		// without actually listing the reasons. I suspect
 		// it has something to do with visually important textures,
 		// like those in the foreground, starting their load last.
-		_BackgroundQueue.Push_Front(task);
+		// GeneralsX @bugfix fbraz 14/12/2026 Load synchronously when the background loader thread is not running (e.g. POSIX/_UNIX) instead of leaving tasks stranded in _BackgroundQueue.
+		if (_TextureLoadThread.Is_Running()) {
+			_BackgroundQueue.Push_Front(task);
+		} else {
+			task->Load();
+			_ForegroundQueue.Push_Back(task);
+		}
 	} else {
 		// unable to load.
 		if (task->Peek_Texture() != nullptr)

@@ -537,6 +537,8 @@ MEAPI int32_t meViewAttach(void *hwnd, int32_t width, int32_t height, char *erro
 	}
 	WW3D::Enable_Static_Sort_Lists(true);
 	WW3D::Set_Screen_UV_Bias(TRUE);
+	// GeneralsX @bugfix fbraz 14/12/2026 Match W3DDisplay and WorldBuilder: disable thumbnail mode so textures load synchronously instead of stalling on the inactive POSIX background loader thread.
+	WW3D::Set_Thumbnail_Enabled(false);
 	W3DShaderManager::init();
 
 	v.scene = NEW_REF(RTS3DScene, ());
