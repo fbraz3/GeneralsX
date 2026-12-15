@@ -33,6 +33,7 @@
 #include "Common/ArchiveFileSystem.h"
 #include "Common/BIGFileSystem.h"
 #include "Common/FileSystem.h"
+#include "Common/FramePacer.h"
 #include "Common/GameMemory.h"
 #include "Common/GlobalData.h"
 #include "Common/INI.h"
@@ -237,6 +238,9 @@ void startSubsystems(bool windowsOnly)
 {
 	{
 		StepTimer t("file system");
+		// GeneralsX @bugfix fbraz 14/12/2026 Initialize TheFramePacer for WaterRenderObjClass::update() and other rendering systems.
+		if (TheFramePacer == nullptr)
+			TheFramePacer = new FramePacer();
 		TheNameKeyGenerator = new NameKeyGenerator;
 		TheNameKeyGenerator->init();
 		TheFileSystem = new FileSystem;
@@ -521,6 +525,8 @@ MEAPI void meEngineStop(void)
 	TheW3DFileSystem = nullptr;
 	delete TheNameKeyGenerator;
 	TheNameKeyGenerator = nullptr;
+	delete TheFramePacer;
+	TheFramePacer = nullptr;
 	s_started = false;
 	if (s_log)
 	{
