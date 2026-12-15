@@ -1283,6 +1283,18 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
         } else {
             fprintf(stderr, "[NGMP] Failed to start matchmaking (curl=%d, http=%ld)\n", res, httpCode);
             fflush(stderr);
+
+            // GeneralsX @bugfix felipebraz 15/12/2026 Notify QuickMatch UI when startMatchmakingAsync fails
+            NGMPEvent ev;
+            ev.type = NGMPEvent::EVENT_MATCHMAKING_MESSAGE;
+            if (httpCode > 0) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "Failed to start matchmaking (HTTP %ld).", httpCode);
+                ev.payload = buf;
+            } else {
+                ev.payload = "Failed to start matchmaking.";
+            }
+            postEvent(ev);
         }
     }).detach();
 }
