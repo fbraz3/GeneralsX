@@ -177,7 +177,7 @@ bool MainWindow::confirmUnsavedChanges()
 		return true;
 	QMessageBox box(this);
 	box.setIcon(QMessageBox::Question);
-	box.setWindowTitle(QStringLiteral("MapEditor"));
+	box.setWindowTitle(QStringLiteral("GeneralsX WorldBuilder"));
 	box.setText(T("The map has unsaved changes."));
 	box.setInformativeText(T("Save them before continuing?"));
 	QPushButton *saveButton = box.addButton(T("Save"), QMessageBox::AcceptRole);

@@ -236,7 +236,7 @@ int main(int argc, char **argv)
 {
 	QApplication app(argc, argv);
 	setTranslationFile(QStringLiteral(":/mapeditor/de.lang"));
-	QApplication::setApplicationName(QStringLiteral("GeneralsX MapEditor"));
+	QApplication::setApplicationName(QStringLiteral("GeneralsX WorldBuilder"));
 	QApplication::setOrganizationName(QStringLiteral("GeneralsX"));
 
 	const QStringList args = QApplication::arguments();

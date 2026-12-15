@@ -149,7 +149,7 @@ void MainWindow::showPage(Page page)
 
 void MainWindow::updateTitle()
 {
-	QString title = QStringLiteral("GeneralsX's Multiplatform Map Editor");
+	QString title = QStringLiteral("GeneralsX WorldBuilder");
 	if (m_state.map && m_page == Page::Map)
 	{
 		const QString name = m_state.map->path.isEmpty() ? T("Untitled") : QFileInfo(m_state.map->path).completeBaseName();
