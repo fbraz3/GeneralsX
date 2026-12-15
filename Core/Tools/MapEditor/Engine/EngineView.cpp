@@ -490,13 +490,11 @@ MEAPI int32_t meViewAttach(void *hwnd, int32_t width, int32_t height, char *erro
 	v.tacticalView.setHeight(v.height);
 	v.tacticalView.setOrigin(0, 0);
 
-#ifdef SAGE_USE_SDL3
+#if defined(SAGE_USE_SDL3) && !defined(__APPLE__)
 	if (!SDL_WasInit(SDL_INIT_VIDEO))
 		SDL_InitSubSystem(SDL_INIT_VIDEO);
 	SDL_PropertiesID props = SDL_CreateProperties();
-#if defined(__APPLE__)
-	SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_COCOA_VIEW_POINTER, hwnd);
-#elif defined(_WIN32)
+#if defined(_WIN32)
 	SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, hwnd);
 #else
 	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER, reinterpret_cast<Sint64>(hwnd));
@@ -509,12 +507,10 @@ MEAPI int32_t meViewAttach(void *hwnd, int32_t width, int32_t height, char *erro
 		MapEditorEngine::shutdownView();
 		return 0;
 	}
-#if defined(__APPLE__)
-	SDL_SetPointerProperty(SDL_GetWindowProperties(s_sdlWindow), "GeneralsX.EmbeddedCocoaView", hwnd);
-#endif
 	TheSDL3Window = s_sdlWindow;
 	ApplicationHWnd = reinterpret_cast<HWND>(s_sdlWindow);
 #else
+	// GeneralsX @bugfix fbraz 14/12/2026 On macOS, SDL_CreateWindowWithProperties with COCOA_VIEW replaces NSWindow.contentView; pass the Qt NSView* directly.
 	ApplicationHWnd = static_cast<HWND>(hwnd);
 #endif
 

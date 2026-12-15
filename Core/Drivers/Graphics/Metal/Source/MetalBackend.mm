@@ -657,16 +657,25 @@ struct MetalBackend::Impl
 	void refreshDrawableSize()
 	{
 #ifdef SAGE_USE_SDL3
-		if (window)
+		if (embeddedMetalView || window)
 		{
 			int pixW = 0;
 			int pixH = 0;
 			float scale = 0.0f;
 			if (embeddedMetalView)
 			{
+				if (embeddedMetalView.superview)
+				{
+					embeddedMetalView.frame = embeddedMetalView.superview.bounds;
+				}
 				const NSRect backingBounds = [embeddedMetalView convertRectToBacking:embeddedMetalView.bounds];
 				pixW = static_cast<int>(backingBounds.size.width + 0.5);
 				pixH = static_cast<int>(backingBounds.size.height + 0.5);
+				if (pixW <= 0 || pixH <= 0)
+				{
+					pixW = static_cast<int>(swapchain.width);
+					pixH = static_cast<int>(swapchain.height);
+				}
 				scale = embeddedMetalView.window ? static_cast<float>(embeddedMetalView.window.backingScaleFactor) : 1.0f;
 			}
 			else
@@ -1481,12 +1490,19 @@ bool MetalBackend::canSubmitFrameActive()
 bool MetalBackend::canSubmitFrame() const
 {
 #ifdef SAGE_USE_SDL3
-	if (!m_impl->deviceReady || !m_impl->window)
+	if (!m_impl->deviceReady || (!m_impl->window && !m_impl->embeddedMetalView))
 	{
 		return false;
 	}
-	const SDL_WindowFlags flags = SDL_GetWindowFlags(m_impl->window);
-	if ((flags & SDL_WINDOW_MINIMIZED) != 0)
+	if (m_impl->window)
+	{
+		const SDL_WindowFlags flags = SDL_GetWindowFlags(m_impl->window);
+		if ((flags & SDL_WINDOW_MINIMIZED) != 0)
+		{
+			return false;
+		}
+	}
+	else if (m_impl->embeddedMetalView.window && m_impl->embeddedMetalView.window.isMiniaturized)
 	{
 		return false;
 	}
@@ -1497,8 +1513,13 @@ bool MetalBackend::canSubmitFrame() const
 		const NSRect backingBounds = [m_impl->embeddedMetalView convertRectToBacking:m_impl->embeddedMetalView.bounds];
 		pixW = static_cast<int>(backingBounds.size.width + 0.5);
 		pixH = static_cast<int>(backingBounds.size.height + 0.5);
+		if (pixW <= 0 || pixH <= 0)
+		{
+			pixW = static_cast<int>(m_impl->swapchain.width);
+			pixH = static_cast<int>(m_impl->swapchain.height);
+		}
 	}
-	else
+	else if (m_impl->window)
 	{
 		SDL_GetWindowSizeInPixels(m_impl->window, &pixW, &pixH);
 	}
@@ -1665,35 +1686,54 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		}
 
 #ifdef SAGE_USE_SDL3
-		m_impl->window = static_cast<SDL_Window *>(GeneralsX::Graphics::getSDLWindow());
-		if (!m_impl->window && desc.nativeWindow)
+		// GeneralsX @bugfix fbraz 14/12/2026 Support rendering directly into an embedded NSView* (e.g. Qt Viewport3D) without wrapping it in an SDL_Window.
+		SDL_Window *sdlWin = static_cast<SDL_Window *>(GeneralsX::Graphics::getSDLWindow());
+		if (!sdlWin && desc.nativeWindow)
 		{
-			m_impl->window = static_cast<SDL_Window *>(desc.nativeWindow);
-		}
-		if (!m_impl->window)
-		{
-			m_impl->setError("No active SDL_Window available for Metal layer creation");
-			fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
-			return false;
+			bool isSdlWindow = false;
+			if (SDL_WasInit(SDL_INIT_VIDEO))
+			{
+				int winCount = 0;
+				SDL_Window **wins = SDL_GetWindows(&winCount);
+				if (wins)
+				{
+					for (int i = 0; i < winCount; ++i)
+					{
+						if (wins[i] == desc.nativeWindow)
+						{
+							isSdlWindow = true;
+							break;
+						}
+					}
+					SDL_free(wins);
+				}
+			}
+			if (isSdlWindow)
+			{
+				sdlWin = static_cast<SDL_Window *>(desc.nativeWindow);
+			}
+			else
+			{
+				id nativeObj = (__bridge id)desc.nativeWindow;
+				if ([nativeObj isKindOfClass:[NSView class]])
+				{
+					NSView *cocoaView = static_cast<NSView *>(nativeObj);
+					CAMetalLayer *layer = [CAMetalLayer layer];
+					NSView *subview = [[NSView alloc] initWithFrame:cocoaView.bounds];
+					subview.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+					subview.wantsLayer = YES;
+					subview.layer = layer;
+					[cocoaView addSubview:subview];
+					m_impl->embeddedMetalView = subview;
+					m_impl->metalLayer = layer;
+					m_impl->window = nullptr;
+				}
+			}
 		}
 
-		// GeneralsX @bugfix fbraz 14/12/2026 Attach CAMetalLayer to embedded child NSView (e.g. Qt Viewport3D) instead of SDL_Metal_CreateView which always targets nswindow.contentView.
-		SDL_PropertiesID winProps = SDL_GetWindowProperties(m_impl->window);
-		NSView *cocoaView = (__bridge NSView *)SDL_GetPointerProperty(winProps, "GeneralsX.EmbeddedCocoaView", nullptr);
-		NSWindow *cocoaWindow = (__bridge NSWindow *)SDL_GetPointerProperty(winProps, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
-		if (cocoaView && (!cocoaWindow || cocoaView != cocoaWindow.contentView))
+		if (sdlWin)
 		{
-			CAMetalLayer *layer = [CAMetalLayer layer];
-			NSView *subview = [[NSView alloc] initWithFrame:cocoaView.bounds];
-			subview.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-			subview.wantsLayer = YES;
-			subview.layer = layer;
-			[cocoaView addSubview:subview];
-			m_impl->embeddedMetalView = subview;
-			m_impl->metalLayer = layer;
-		}
-		else
-		{
+			m_impl->window = sdlWin;
 			m_impl->metalView = SDL_Metal_CreateView(m_impl->window);
 			if (!m_impl->metalView)
 			{
@@ -1710,6 +1750,13 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 				destroyDevice();
 				return false;
 			}
+		}
+
+		if (!m_impl->metalLayer)
+		{
+			m_impl->setError("No active SDL_Window or embedded NSView available for Metal layer creation");
+			fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
+			return false;
 		}
 
 		m_impl->metalLayer.device = m_impl->device;
