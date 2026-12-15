@@ -312,8 +312,9 @@ if(RTS_BUILD_MAPEDITOR_ENGINE AND TARGET z_gameenginedevice)
 		Engine/EngineView.cpp
 		Engine/EngineWindows.cpp
 		Engine/MemoryStream.h
+		${CMAKE_SOURCE_DIR}/Core/GameEngine/Source/Common/System/GameMemory.cpp
 	)
-	target_compile_definitions(MapEditorEngine PRIVATE MAPEDITOR_ENGINE_BUILD)
+	target_compile_definitions(MapEditorEngine PRIVATE MAPEDITOR_ENGINE_BUILD GAMEMEMORY_SYSTEM_NEW_OPERATORS)
 	target_include_directories(MapEditorEngine PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR}
 		${CMAKE_SOURCE_DIR}/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2
@@ -323,6 +324,7 @@ if(RTS_BUILD_MAPEDITOR_ENGINE AND TARGET z_gameenginedevice)
 		${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WW3D2
 		${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWMath
 		${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWLib
+		${CMAKE_SOURCE_DIR}/Core/GameEngine/Include/Precompiled
 		${Stb_INCLUDE_DIR}
 	)
 	set_target_properties(MapEditorEngine PROPERTIES
