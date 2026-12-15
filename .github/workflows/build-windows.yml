@@ -65,7 +65,6 @@ jobs:
           host: 'windows'
           target: 'desktop'
           arch: 'win64_msvc2022_64'
-          modules: 'qtsvg'
           cache: 'true'
 
       - name: Resolve MSVC ABI cache key
@@ -135,8 +134,9 @@ jobs:
           $extraArgs = @()
           if ("${{ matrix.game.id }}" -eq "generalsxzh") {
             $extraArgs += "-DRTS_BUILD_MAPEDITOR=ON"
-            if ($env:Qt6_DIR) {
-              $extraArgs += "-DCMAKE_PREFIX_PATH=$env:Qt6_DIR"
+            $qtPrefix = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
+            if ($qtPrefix) {
+              $extraArgs += "-DCMAKE_PREFIX_PATH=$qtPrefix"
             }
           }
           cmake --preset win64 `
@@ -310,9 +310,17 @@ jobs:
             }
           }
 
-          $windeployqt = Join-Path $env:Qt6_DIR "bin/windeployqt.exe"
-          if (-not (Test-Path $windeployqt)) {
-            throw "windeployqt.exe not found at $windeployqt"
+          $windeployqt = (Get-Command windeployqt.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $windeployqt -and $env:QT_ROOT_DIR) {
+            $candidate = Join-Path $env:QT_ROOT_DIR "bin/windeployqt.exe"
+            if (Test-Path $candidate) { $windeployqt = $candidate }
+          }
+          if (-not $windeployqt -and $env:Qt6_DIR) {
+            $candidate = Join-Path $env:Qt6_DIR "bin/windeployqt.exe"
+            if (Test-Path $candidate) { $windeployqt = $candidate }
+          }
+          if (-not $windeployqt -or -not (Test-Path $windeployqt)) {
+            throw "windeployqt.exe not found (QT_ROOT_DIR=$env:QT_ROOT_DIR, Qt6_DIR=$env:Qt6_DIR)"
           }
           & $windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw artifacts-mapeditorx/MapEditorX.exe
           if ($LASTEXITCODE -ne 0) {
