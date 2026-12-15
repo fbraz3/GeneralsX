@@ -380,7 +380,11 @@ void releaseMap()
 	}
 	if (v.terrain)
 	{
-		v.scene->Remove_Render_Object(v.terrain);
+		if (v.scene)
+		{
+			v.scene->Unregister(v.terrain, SceneClass::ON_FRAME_UPDATE);
+			v.scene->Remove_Render_Object(v.terrain);
+		}
 		REF_PTR_RELEASE(v.terrain);
 	}
 	REF_PTR_RELEASE(v.map);
