@@ -12,6 +12,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QLibrary>
 
 #include <algorithm>
@@ -55,7 +56,16 @@ bool EngineClient::load(QString *error)
 #else
 	const QString libName = QStringLiteral("libMapEditorEngine.so");
 #endif
-	const QString path = QDir(QCoreApplication::applicationDirPath()).filePath(libName);
+	QString path = QDir(QCoreApplication::applicationDirPath()).filePath(libName);
+#if defined(__APPLE__)
+	// GeneralsX @feature Meeseeks 15/12/2026 Fall back to Contents/Frameworks inside macOS .app bundles if not in Contents/MacOS.
+	if (!QFileInfo::exists(path))
+	{
+		const QString frameworkPath = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../Frameworks/") + libName);
+		if (QFileInfo::exists(frameworkPath))
+			path = frameworkPath;
+	}
+#endif
 	static QLibrary library(path);
 	if (!library.load())
 	{

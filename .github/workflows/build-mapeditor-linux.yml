@@ -1,0 +1,283 @@
+name: Build MapEditorX (Linux)
+
+permissions:
+  contents: read
+  pull-requests: read
+
+on:
+  workflow_call:
+    inputs:
+      preset:
+        required: false
+        type: string
+        default: "linux64-deploy"
+        description: "CMake preset for Linux"
+      checkout_ref:
+        required: false
+        type: string
+        default: ""
+        description: "Git ref to checkout (branch, tag, or SHA). Leaves empty for default."
+  workflow_dispatch:
+    inputs:
+      preset:
+        type: choice
+        description: "CMake preset for Linux"
+        options:
+          - linux64-deploy
+          - linux64-testing
+        default: linux64-deploy
+
+jobs:
+  build-mapeditor-linux:
+    name: mapeditorx@${{ inputs.preset }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: 'ffc071e0c08432c60c9b64f00334c0227667931b'
+          runVcpkgInstall: false
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-bincache
+          key: vcpkg-bincache-linux-x64-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
+          restore-keys: |
+            vcpkg-bincache-linux-x64-
+
+      - name: Configure vcpkg binary cache
+        run: |
+          cacheDir="${{ github.workspace }}/vcpkg-bincache"
+          mkdir -p "$cacheDir"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" >> "$GITHUB_ENV"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$cacheDir,readwrite" >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-mapeditor-${{ inputs.preset }}-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-mapeditor-${{ inputs.preset }}-
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            meson \
+            glslang-tools \
+            ccache \
+            git \
+            curl \
+            ca-certificates \
+            zip \
+            unzip \
+            tar \
+            pkg-config \
+            python3 \
+            python3-pip \
+            python3-dev \
+            autoconf \
+            automake \
+            autoconf-archive \
+            libtool \
+            libltdl-dev \
+            libasound2-dev \
+            libpulse-dev \
+            libaudio-dev \
+            libavcodec-dev \
+            libavformat-dev \
+            libavutil-dev \
+            libswresample-dev \
+            libswscale-dev \
+            libpng-dev \
+            zlib1g-dev \
+            libfribidi-dev \
+            libjack-dev \
+            libsndio-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libxfixes-dev \
+            libxi-dev \
+            libxss-dev \
+            libxtst-dev \
+            libxkbcommon-dev \
+            libdrm-dev \
+            libgbm-dev \
+            libgl1-mesa-dev \
+            libgles2-mesa-dev \
+            libegl1-mesa-dev \
+            libdbus-1-dev \
+            libibus-1.0-dev \
+            libudev-dev \
+            libthai-dev \
+            libpipewire-0.3-dev \
+            libwayland-dev \
+            libdecor-0-dev \
+            liburing-dev \
+            libvulkan-dev \
+            qt6-base-dev \
+            libqt6svg6-dev
+
+      - name: Configure CMake (Linux MapEditorX)
+        env:
+          PRESET: ${{ inputs.preset }}
+        run: |
+          if [ -z "${VCPKG_ROOT:-}" ] && [ -n "${VCPKG_INSTALLATION_ROOT:-}" ]; then
+            export VCPKG_ROOT="${VCPKG_INSTALLATION_ROOT}"
+          fi
+          mkdir -p logs
+          cmake --preset "${PRESET}" \
+            -DRTS_BUILD_GENERALS=OFF \
+            -DRTS_BUILD_ZEROHOUR=ON \
+            -DRTS_BUILD_MAPEDITOR=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            2>&1 | tee logs/configure_mapeditor_linux.log
+
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-bincache
+          key: ${{ steps.vcpkg_cache.outputs.cache-primary-key || format('vcpkg-bincache-linux-x64-{0}', hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**')) }}
+
+      - name: Build & Test MapEditorX
+        env:
+          PRESET: ${{ inputs.preset }}
+        run: |
+          mkdir -p logs
+          NPROC=$(nproc)
+          cmake --build "build/${PRESET}" --target MapEditorTests MapEditorEngine MapEditor -j "${NPROC}" 2>&1 | tee logs/build_mapeditor_linux.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+          if [ "${BUILD_STATUS}" -ne 0 ]; then
+            echo "❌ MapEditorX build failed"
+            tail -100 logs/build_mapeditor_linux.log
+            exit 1
+          fi
+
+          ./"build/${PRESET}/Core/MapEditorTests"
+          for art in "build/${PRESET}/Core/MapEditorX" "build/${PRESET}/Core/libMapEditorEngine.so"; do
+            if [ ! -f "$art" ]; then
+              echo "❌ Missing MapEditorX artifact: $art"
+              exit 1
+            fi
+            file "$art"
+          done
+
+      - name: Package MapEditorX tarball
+        if: success()
+        env:
+          PRESET: ${{ inputs.preset }}
+        run: |
+          STAGE_DIR="/tmp/MapEditorX-linux"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          FFMPEG_LIB_DIR="/usr/lib/x86_64-linux-gnu"
+          FFMPEG_DEP_LIB_DIR="/lib/x86_64-linux-gnu"
+
+          copy_ldd_deps() {
+            local root="$1"
+            [[ -e "${root}" ]] || return 0
+
+            while IFS= read -r dep; do
+              case "${dep}" in
+                linux-vdso.so.1 | \
+                /lib64/ld-linux* | /lib/*/ld-linux* | /usr/lib/*/ld-linux* | /usr/lib64/ld-linux* | \
+                /lib/*/libc.so.* | /lib64/libc.so.* | /usr/lib/*/libc.so.* | /usr/lib64/libc.so.* | \
+                /lib/*/libm.so.* | /lib64/libm.so.* | /usr/lib/*/libm.so.* | /usr/lib64/libm.so.* | \
+                /lib/*/libpthread.so.* | /lib64/libpthread.so.* | /usr/lib/*/libpthread.so.* | /usr/lib64/libpthread.so.* | \
+                /lib/*/librt.so.* | /lib64/librt.so.* | /usr/lib/*/librt.so.* | /usr/lib64/librt.so.* | \
+                /lib/*/libdl.so.* | /lib64/libdl.so.* | /usr/lib/*/libdl.so.* | /usr/lib64/libdl.so.*)
+                  continue
+                  ;;
+              esac
+
+              cp -a "${dep}" "${STAGE_DIR}/" 2>/dev/null || true
+              if [[ -L "${dep}" ]]; then
+                local resolved
+                resolved="$(readlink -f "${dep}")"
+                cp -a "${resolved}" "${STAGE_DIR}/" 2>/dev/null || true
+              fi
+            done < <(ldd "${root}" | awk '{for (i = 1; i <= NF; ++i) { if ($i ~ /^\//) { print $i; break } }}' | sort -u)
+          }
+
+          cp -v "build/${PRESET}/Core/MapEditorX" "${STAGE_DIR}/MapEditorX"
+          chmod +x "${STAGE_DIR}/MapEditorX"
+          cp -v "build/${PRESET}/Core/libMapEditorEngine.so" "${STAGE_DIR}/libMapEditorEngine.so"
+
+          find "build/${PRESET}/_deps/dxvk-src/lib" -name "*.so*" -exec cp -a {} "${STAGE_DIR}/" \; 2>/dev/null || true
+          find "build/${PRESET}/_deps/sdl3-build" -name "*.so*" -exec cp -a {} "${STAGE_DIR}/" \; 2>/dev/null || true
+          find "build/${PRESET}/_deps/sdl3_image-build" -name "*.so*" -exec cp -a {} "${STAGE_DIR}/" \; 2>/dev/null || true
+          find "build/${PRESET}" -name "libgamespy.so*" -exec cp -a {} "${STAGE_DIR}/" \; 2>/dev/null || true
+
+          shopt -s nullglob
+          ffmpeg_roots=(
+            "${FFMPEG_LIB_DIR}"/libavcodec.so*
+            "${FFMPEG_LIB_DIR}"/libavformat.so*
+            "${FFMPEG_LIB_DIR}"/libavutil.so*
+            "${FFMPEG_LIB_DIR}"/libswresample.so*
+            "${FFMPEG_LIB_DIR}"/libswscale.so*
+            "${FFMPEG_DEP_LIB_DIR}"/libavcodec.so*
+            "${FFMPEG_DEP_LIB_DIR}"/libavformat.so*
+            "${FFMPEG_DEP_LIB_DIR}"/libavutil.so*
+            "${FFMPEG_DEP_LIB_DIR}"/libswresample.so*
+            "${FFMPEG_DEP_LIB_DIR}"/libswscale.so*
+          )
+          shopt -u nullglob
+          for ffmpeg_root in "${ffmpeg_roots[@]}"; do
+            cp -a "${ffmpeg_root}" "${STAGE_DIR}/" 2>/dev/null || true
+            copy_ldd_deps "${ffmpeg_root}"
+          done
+
+          cat > "${STAGE_DIR}/run.sh" << 'EOF'
+          #!/usr/bin/env bash
+          SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export LD_LIBRARY_PATH="${SCRIPT_DIR}:${LD_LIBRARY_PATH:-}"
+          # Force X11/XCB when running under Wayland so SDL3 X11 child window embedding works.
+          if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${QT_QPA_PLATFORM:-}" ]; then
+            export QT_QPA_PLATFORM=xcb
+            export SDL_VIDEODRIVER=x11
+          fi
+          exec "${SCRIPT_DIR}/MapEditorX" "$@"
+          EOF
+          chmod +x "${STAGE_DIR}/run.sh"
+
+          tar -C "/tmp" -czf "linux-x86_64-MapEditorX.tar.gz" "MapEditorX-linux"
+          ls -lh "linux-x86_64-MapEditorX.tar.gz"
+
+      - name: Upload Build Logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs-linux-mapeditorx
+          path: logs/
+          retention-days: 7
+
+      - name: Upload MapEditorX Tarball
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64-MapEditorX.tar.gz
+          path: linux-x86_64-MapEditorX.tar.gz
+          archive: false
+          retention-days: 7
+          if-no-files-found: error

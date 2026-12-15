@@ -15,7 +15,8 @@
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "mesh.h"
 #include "meshmdl.h"
-#include "RAMFILE.H"
+// GeneralsX @bugfix Meeseeks 15/12/2026 Match exact filename casing (RAMFILE.h) for case-sensitive filesystems.
+#include "RAMFILE.h"
 
 #include <algorithm>
 #include <cmath>

@@ -167,19 +167,12 @@ std::string narrow(const wchar_t *text)
 class EditorLocalFileSystem : public Win32LocalFileSystem
 {
 public:
-#ifdef _WIN32
-	virtual File *openFile(const Char *filename, Int access = 0) override
-	{
-		std::string buffer;
-		return Win32LocalFileSystem::openFile(redirect(filename, buffer), access);
-	}
-#else
+	// GeneralsX @bugfix Meeseeks 15/12/2026 Win32LocalFileSystem and StdLocalFileSystem share the 3-arg openFile signature.
 	virtual File *openFile(const Char *filename, Int access = File::NONE, size_t bufferSize = File::BUFFERSIZE) override
 	{
 		std::string buffer;
 		return Win32LocalFileSystem::openFile(redirect(filename, buffer), access, bufferSize);
 	}
-#endif
 	virtual Bool doesFileExist(const Char *filename) const override
 	{
 		std::string buffer;
