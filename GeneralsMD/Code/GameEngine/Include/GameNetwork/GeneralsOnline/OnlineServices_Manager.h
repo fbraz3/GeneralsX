@@ -67,6 +67,8 @@ struct NGMPEvent {
 
     Type type = EVENT_NONE;
     std::string payload;
+    // GeneralsX @bugfix felipebraz 15/12/2026 Track matchmaking attempt generation to drop stale failure events
+    uint64_t generation = 0;
 };
 
 struct NGMPLobby {
@@ -355,6 +357,7 @@ private:
     std::thread m_replayWorkerThread;
     std::atomic<bool> m_replayWorkerStopping{false};
     std::atomic<bool> m_shuttingDown{false};
+    std::atomic<uint64_t> m_matchmakingGeneration{0};
 
     mutable std::mutex m_eventMutex;
     std::queue<NGMPEvent> m_eventQueue;
