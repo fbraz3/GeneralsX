@@ -12,6 +12,7 @@
 
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -72,6 +73,12 @@ void Viewport3D::syncToSlot()
 	show();
 	raise();
 	update();
+	// GeneralsX @bugfix fbraz 14/12/2026 Ensure CAMetalLayer renders immediately after map switch/re-attach even when viewport geometry is unchanged.
+	EngineClient::instance().render();
+	QTimer::singleShot(0, this, [this] {
+		if (m_device && isVisible())
+			EngineClient::instance().render();
+	});
 }
 
 bool Viewport3D::eventFilter(QObject *watched, QEvent *event)
@@ -120,6 +127,8 @@ void Viewport3D::resetCamera()
 {
 	EngineClient::instance().resetCamera();
 	update();
+	if (m_device && isVisible())
+		EngineClient::instance().render();
 }
 
 void Viewport3D::showWholeMap()
@@ -141,6 +150,8 @@ void Viewport3D::showWholeMap()
 	c.distance = 1.2f * std::max((m_info.worldWidth + border) * 0.5f / halfH, (m_info.worldHeight + border) * 0.5f / halfV);
 	EngineClient::instance().setCamera(c);
 	update();
+	if (m_device && isVisible())
+		EngineClient::instance().render();
 }
 
 bool Viewport3D::captureFrame(const QString &bmpPath)

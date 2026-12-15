@@ -25,6 +25,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QActionGroup>
+#include <QButtonGroup>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPainter>
@@ -122,9 +123,19 @@ QWidget *MainWindow::buildTopBar()
 	row->addWidget(search);
 	row->addStretch(1);
 
-	// View and Objects work; terrain and scripts follow.
+	// GeneralsX @bugfix fbraz 14/12/2026 Enable Scripts button when map has player sides and open ScriptsWindow without changing WorkMode.
 	const int workIndex = m_workMode == WorkMode::Objects ? 2 : (m_workMode == WorkMode::Terrain ? 1 : 0);
-	auto *work = segmented({T("View"), T("Terrain"), T("Objects"), T("Scripts")}, workIndex, [this](int i) {
+	const bool hasScripts = m_state.map != nullptr && m_state.map->map().sides.has_value();
+	auto *work = segmented({T("View"), T("Terrain"), T("Objects"), T("Scripts")}, workIndex, [this, bar, workIndex](int i) {
+		if (i == 3)
+		{
+			if (auto *w = bar->findChild<QWidget *>(QStringLiteral("WorkModes")))
+				if (auto *bg = w->findChild<QButtonGroup *>())
+					if (auto *btn = bg->button(workIndex))
+						btn->setChecked(true);
+			showScripts();
+			return;
+		}
 		const WorkMode mode = i == 2 ? WorkMode::Objects : (i == 1 ? WorkMode::Terrain : WorkMode::View);
 		if (mode == m_workMode)
 			return;
@@ -132,7 +143,8 @@ QWidget *MainWindow::buildTopBar()
 		if (mode != WorkMode::Objects)
 			setPlacingTemplate(QString(), 0.0f);
 		QTimer::singleShot(0, this, [this] { rebuild(); });
-	}, bar, {true, m_state.map != nullptr && m_state.map->map().heightMap.has_value(), m_state.map != nullptr, false});
+	}, bar, {true, m_state.map != nullptr && m_state.map->map().heightMap.has_value(), m_state.map != nullptr, hasScripts});
+	work->setObjectName(QStringLiteral("WorkModes"));
 	work->setFixedHeight(30);
 	row->addWidget(work, 0, Qt::AlignVCenter);
 

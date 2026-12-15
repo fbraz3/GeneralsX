@@ -136,6 +136,8 @@ void MainWindow::showPage(Page page)
 	if (page == Page::Map && !m_state.map)
 		page = Page::Start;
 	m_page = page;
+	if (page != Page::Map && m_viewport)
+		m_viewport->trackSlot(nullptr);
 	if (page == Page::Start)
 	{
 		// Recent maps and previews may have changed.
