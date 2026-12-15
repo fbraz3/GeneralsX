@@ -57,16 +57,6 @@ jobs:
         with:
           arch: x64
 
-      - name: Install Qt 6 (MapEditorX)
-        if: matrix.game.id == 'generalsxzh'
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.8.3'
-          host: 'windows'
-          target: 'desktop'
-          arch: 'win64_msvc2022_64'
-          cache: 'true'
-
       - name: Resolve MSVC ABI cache key
         id: toolchain_id
         shell: pwsh
@@ -131,14 +121,6 @@ jobs:
           NGMP_MOTD_URL: ${{ secrets.NGMP_MOTD_URL }}
         run: |
           if (-not $env:VCPKG_ROOT) { $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT }
-          $extraArgs = @()
-          if ("${{ matrix.game.id }}" -eq "generalsxzh") {
-            $extraArgs += "-DRTS_BUILD_MAPEDITOR=ON"
-            $qtPrefix = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
-            if ($qtPrefix) {
-              $extraArgs += "-DCMAKE_PREFIX_PATH=$qtPrefix"
-            }
-          }
           cmake --preset win64 `
             -DVCPKG_OVERLAY_PORTS="${{ github.workspace }}/cmake/ports" `
             -DVCPKG_OVERLAY_TRIPLETS="${{ github.workspace }}/cmake/triplets" `
@@ -149,11 +131,7 @@ jobs:
             -DRTS_BUILD_ZEROHOUR_TOOLS=OFF `
             -DRTS_BUILD_GENERALS_TOOLS=OFF `
             -DRTS_BUILD_OPTION_SAGE_PATCH=OFF `
-            -DSAGE_USE_DX8=ON `
-            @extraArgs
-          if ($LASTEXITCODE -ne 0) {
-            throw "CMake configure failed ($LASTEXITCODE)"
-          }
+            -DSAGE_USE_DX8=ON
 
       - name: Save vcpkg binary cache
         if: ${{ steps.vcpkg_cache.outputs.cache-hit != 'true' && matrix.game.id == 'generalsxzh' }}
@@ -168,25 +146,6 @@ jobs:
           cmake --build build/win64 --config RelWithDebInfo --target ${{ matrix.game.target }}
           if ($LASTEXITCODE -ne 0) {
             throw "CMake build failed ($LASTEXITCODE)"
-          }
-          sccache --show-stats
-
-      - name: Build & Test MapEditorX
-        if: success() && matrix.game.id == 'generalsxzh'
-        shell: pwsh
-        run: |
-          cmake --build build/win64 --config RelWithDebInfo --target MapEditorTests MapEditorEngine MapEditor
-          if ($LASTEXITCODE -ne 0) {
-            throw "MapEditorX CMake build failed ($LASTEXITCODE)"
-          }
-          $testsExe = Get-ChildItem -Path "build/win64/Core" -Filter "MapEditorTests.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $testsExe) {
-            throw "MapEditorTests.exe not found under build/win64/Core"
-          }
-          Write-Host "Running $($testsExe.FullName)..."
-          & $testsExe.FullName
-          if ($LASTEXITCODE -ne 0) {
-            throw "MapEditorTests.exe failed ($LASTEXITCODE)"
           }
           sccache --show-stats
 
@@ -274,67 +233,3 @@ jobs:
           path: ${{ matrix.game.ci_artifact_name }}
           archive: false
           retention-days: 1
-
-      - name: Collect MapEditorX runtime
-        if: success() && matrix.game.id == 'generalsxzh'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force artifacts-mapeditorx | Out-Null
-          $editorExe = Get-ChildItem -Path "build/win64/Core" -Filter "MapEditorX.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          $engineDll = Get-ChildItem -Path "build/win64/Core" -Filter "MapEditorEngine.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $editorExe) { throw "MapEditorX.exe not found under build/win64/Core" }
-          if (-not $engineDll) { throw "MapEditorEngine.dll not found under build/win64/Core" }
-
-          Copy-Item $editorExe.FullName artifacts-mapeditorx/MapEditorX.exe
-          Copy-Item $engineDll.FullName artifacts-mapeditorx/MapEditorEngine.dll
-
-          Get-ChildItem -Path @("vcpkg_installed/x64-windows/bin/*.dll", "build/win64/vcpkg_installed/x64-windows/bin/*.dll") -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName artifacts-mapeditorx/
-          }
-
-          foreach ($sdlDll in @("SDL3.dll", "SDL3_image.dll")) {
-            $found = Get-ChildItem -Path "build/win64" -Filter $sdlDll -Recurse -ErrorAction SilentlyContinue |
-              Sort-Object { if ($_.FullName -match "RelWithDebInfo") { 0 } else { 1 } } |
-              Select-Object -First 1
-            if ($found) {
-              Copy-Item $found.FullName artifacts-mapeditorx/
-            }
-          }
-
-          $vcReleaseDir = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC" -Directory -Recurse |
-            Where-Object { $_.FullName -match "\\x64\\" -and $_.FullName -match "Microsoft\.VC143\.CRT$" -and $_.FullName -notmatch "onecore" } |
-            Select-Object -First 1
-          if ($vcReleaseDir) {
-            Get-ChildItem -Path (Join-Path $vcReleaseDir.FullName "*.dll") | ForEach-Object {
-              Copy-Item $_.FullName artifacts-mapeditorx/
-            }
-          }
-
-          $windeployqt = (Get-Command windeployqt.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
-          if (-not $windeployqt -and $env:QT_ROOT_DIR) {
-            $candidate = Join-Path $env:QT_ROOT_DIR "bin/windeployqt.exe"
-            if (Test-Path $candidate) { $windeployqt = $candidate }
-          }
-          if (-not $windeployqt -and $env:Qt6_DIR) {
-            $candidate = Join-Path $env:Qt6_DIR "bin/windeployqt.exe"
-            if (Test-Path $candidate) { $windeployqt = $candidate }
-          }
-          if (-not $windeployqt -or -not (Test-Path $windeployqt)) {
-            throw "windeployqt.exe not found (QT_ROOT_DIR=$env:QT_ROOT_DIR, Qt6_DIR=$env:Qt6_DIR)"
-          }
-          & $windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw artifacts-mapeditorx/MapEditorX.exe
-          if ($LASTEXITCODE -ne 0) {
-            throw "windeployqt.exe failed ($LASTEXITCODE)"
-          }
-
-          Compress-Archive -Path artifacts-mapeditorx/* -DestinationPath "windows-x64-MapEditorX.zip"
-
-      - name: Upload MapEditorX runtime
-        if: success() && matrix.game.id == 'generalsxzh'
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-x64-MapEditorX.zip
-          path: windows-x64-MapEditorX.zip
-          archive: false
-          retention-days: 7
-          if-no-files-found: error
