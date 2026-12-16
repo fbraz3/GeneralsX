@@ -358,6 +358,7 @@ private:
     std::atomic<bool> m_replayWorkerStopping{false};
     std::atomic<bool> m_shuttingDown{false};
     std::atomic<uint64_t> m_matchmakingGeneration{0};
+    bool isStaleMatchmakingEvent(const NGMPEvent& ev) const;
 
     mutable std::mutex m_eventMutex;
     std::queue<NGMPEvent> m_eventQueue;

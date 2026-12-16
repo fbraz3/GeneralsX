@@ -37,6 +37,13 @@ NGMP_OnlineServicesManager::~NGMP_OnlineServicesManager() {
     stopReplayWorker();
 }
 
+// GeneralsX @bugfix felipebraz 15/12/2026 Identify matchmaking failure events from superseded attempts
+bool NGMP_OnlineServicesManager::isStaleMatchmakingEvent(const NGMPEvent& ev) const {
+    return ev.type == NGMPEvent::EVENT_MATCHMAKING_MESSAGE &&
+           ev.generation != 0 &&
+           ev.generation != m_matchmakingGeneration.load();
+}
+
 void NGMP_OnlineServicesManager::postEvent(const NGMPEvent& event) {
     std::lock_guard<std::mutex> lock(m_eventMutex);
     m_eventQueue.push(event);
@@ -345,9 +352,8 @@ void NGMP_OnlineServicesManager::update() {
             default:
                 break;
         }
-        if (ev.type == NGMPEvent::EVENT_MATCHMAKING_MESSAGE &&
-            ev.generation != 0 &&
-            ev.generation != m_matchmakingGeneration.load()) {
+        // GeneralsX @bugfix felipebraz 15/12/2026 Drop stale matchmaking failure events before queueing to UI
+        if (isStaleMatchmakingEvent(ev)) {
             continue;
         }
         if (ev.type != NGMPEvent::EVENT_WEBSOCKET_MESSAGE && ev.type != NGMPEvent::EVENT_MOTD_FETCHED) {
@@ -404,7 +410,10 @@ std::vector<NGMPEvent> NGMP_OnlineServicesManager::pollEvents() {
     std::vector<NGMPEvent> events;
     std::lock_guard<std::mutex> lock(m_eventMutex);
     while (!m_uiEventQueue.empty()) {
-        events.push_back(m_uiEventQueue.front());
+        // GeneralsX @bugfix felipebraz 15/12/2026 Recheck generation when draining UI queue in case attempt was superseded after update()
+        if (!isStaleMatchmakingEvent(m_uiEventQueue.front())) {
+            events.push_back(m_uiEventQueue.front());
+        }
         m_uiEventQueue.pop();
     }
     return events;
@@ -1311,6 +1320,7 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
 }
 
 void NGMP_OnlineServicesManager::cancelMatchmakingAsync() {
+    // GeneralsX @bugfix felipebraz 15/12/2026 Invalidate in-flight startMatchmakingAsync attempts on cancel
     ++m_matchmakingGeneration;
     std::thread([this]() {
         CURL* curl = curl_easy_init();
