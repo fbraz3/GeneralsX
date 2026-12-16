@@ -45,6 +45,10 @@ Scripts for Linux native and Docker-based builds:
 - `setup_sccache.ps1` - Configure sccache (Windows)
 - `test_sccache.ps1` - Test sccache functionality
 
+### `setup/` - Game Data Setup
+
+- `setup-assets.sh` - Find the Steam copy of the game on Linux, copy the game data to `~/GeneralsX/GeneralsZH` and `~/GeneralsX/Generals`, and validate the result. `--from <dir>` takes a folder instead of searching Steam, `--validate` only checks an existing setup, `--dry-run` shows the plan without writing.
+
 ### `tooling/` - Code Analysis & Utilities
 
 #### `tooling/clang-tidy/` - Custom clang-tidy Plugin
@@ -60,6 +64,8 @@ Utilities for large-scale code refactoring and fixes:
 - `unify_move_files.py` - Move files between Generals/GeneralsMD/Core with CMakeLists.txt updates
 
 ### `qa/` - Quality Assurance & Testing
+
+- `test_setup_assets.sh` - Test suite for `setup/setup-assets.sh` (builds fake Steam libraries in a temporary folder, needs no game data)
 
 #### `qa/smoke/` - Smoke Tests
 - `docker-smoke-test-zh.sh` - Quick startup validation (expects crash, checks init output)

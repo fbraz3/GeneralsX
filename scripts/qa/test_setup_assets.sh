@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# Automated test suite for setup-assets.sh
+#
+# Builds small fake Steam libraries in a temporary home folder. No game data is needed.
+#
+# Usage:
+#   ./scripts/qa/test_setup_assets.sh
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SETUP_SCRIPT="${SCRIPT_DIR}/../setup/setup-assets.sh"
+
+TEST_DIR="$(mktemp -d -t test_setup_assets_XXXXXX)"
+trap 'rm -rf "$TEST_DIR"' EXIT
+
+ZH_FOLDER="Command & Conquer Generals - Zero Hour"
+
+pass_count=0
+fail_count=0
+OUTPUT=""
+STATUS=0
+
+pass() {
+  echo "  [PASS] $1"
+  pass_count=$((pass_count + 1))
+}
+
+fail() {
+  echo "  [FAIL] $1" >&2
+  fail_count=$((fail_count + 1))
+}
+
+assert_equals() {
+  if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 -> expected '$2', got '$3'"; fi
+}
+
+assert_file() {
+  if [ -f "$2" ]; then pass "$1"; else fail "$1 -> missing file $2"; fi
+}
+
+assert_missing() {
+  if [ ! -e "$2" ]; then pass "$1"; else fail "$1 -> $2 should not exist"; fi
+}
+
+assert_output() {
+  case "$OUTPUT" in
+    *"$2"*) pass "$1" ;;
+    *) fail "$1 -> output lacks '$2'" ;;
+  esac
+}
+
+# Runs the script with HOME set to $1 and keeps its output and exit code.
+run_setup() {
+  local home="$1"
+  shift
+  OUTPUT="$(HOME="$home" "$SETUP_SCRIPT" "$@" 2>&1)"
+  STATUS=$?
+}
+
+# Creates a Zero Hour folder the way Steam lays it out, with the base game nested inside.
+make_zh_folder() {
+  local dir="$1"
+  mkdir -p "$dir/Data/Movies" "$dir/ZH_Generals/Data"
+  for name in INIZH.big W3DZH.big TexturesZH.big MapsZH.big AudioZH.big TerrainZH.big EnglishZH.big; do
+    printf 'zero hour %s' "$name" > "$dir/$name"
+  done
+  printf 'movie' > "$dir/Data/Movies/intro.bik"
+  printf 'windows binary' > "$dir/generals.exe"
+  for name in INI.big W3D.big English.big; do
+    printf 'base game %s' "$name" > "$dir/ZH_Generals/$name"
+  done
+  printf 'base data' > "$dir/ZH_Generals/Data/base.dat"
+}
+
+# Registers app 2732960 in library $1, with the given StateFlags.
+make_manifest() {
+  local library="$1" state="$2"
+  mkdir -p "$library/steamapps/common"
+  printf '"AppState"\n{\n\t"appid"\t\t"2732960"\n\t"name"\t\t"Command & Conquer Generals Zero Hour"\n\t"StateFlags"\t\t"%s"\n\t"installdir"\t\t"%s"\n}\n' \
+    "$state" "$ZH_FOLDER" > "$library/steamapps/appmanifest_2732960.acf"
+}
+
+# Writes libraryfolders.vdf in Steam root $1, listing the root and library $2.
+make_library_list() {
+  local root="$1" second="$2"
+  mkdir -p "$root/steamapps"
+  printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t\t"apps"\n\t\t{\n\t\t\t"228980"\t\t"1"\n\t\t}\n\t}\n\t"1"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' \
+    "$root" "$second" > "$root/steamapps/libraryfolders.vdf"
+}
+
+echo "Running tests for setup-assets.sh..."
+
+# Test 1: the game sits in a second Steam library that only libraryfolders.vdf names
+HOME1="${TEST_DIR}/home1"
+ROOT1="${HOME1}/.local/share/Steam"
+LIB1="${TEST_DIR}/drive two/SteamLibrary"
+mkdir -p "${HOME1}/.steam"
+make_library_list "$ROOT1" "$LIB1"
+ln -s "$ROOT1" "${HOME1}/.steam/steam"
+make_manifest "$LIB1" 4
+make_zh_folder "${LIB1}/steamapps/common/${ZH_FOLDER}"
+run_setup "$HOME1"
+assert_equals "Steam library on another drive: exit code" "0" "$STATUS"
+assert_file "Zero Hour archive copied" "${HOME1}/GeneralsX/GeneralsZH/INIZH.big"
+assert_file "Nested file copied" "${HOME1}/GeneralsX/GeneralsZH/Data/Movies/intro.bik"
+assert_file "Base game copied to its own folder" "${HOME1}/GeneralsX/Generals/INI.big"
+assert_file "Base game nested file copied" "${HOME1}/GeneralsX/Generals/Data/base.dat"
+assert_missing "ZH_Generals is not duplicated inside GeneralsZH" "${HOME1}/GeneralsX/GeneralsZH/ZH_Generals"
+assert_output "Language reported" "english (EnglishZH.big)"
+assert_output "Result is ready" "Result: ready, with 0 warning(s)."
+assert_equals "Copied content matches" "zero hour INIZH.big" "$(cat "${HOME1}/GeneralsX/GeneralsZH/INIZH.big")"
+assert_equals "No temporary files left" "" "$(find "${HOME1}/GeneralsX" -name '*.partial')"
+assert_equals "Source is untouched" "13" "$(find "${LIB1}/steamapps/common/${ZH_FOLDER}" -type f | wc -l | tr -d ' ')"
+
+# Test 2: a second run copies nothing
+run_setup "$HOME1"
+assert_equals "Second run: exit code" "0" "$STATUS"
+assert_output "Second run copies nothing" "Nothing to copy: 13 file(s) are already in place."
+
+# Test 3: a changed target file is kept unless --force is given
+printf 'my own change' > "${HOME1}/GeneralsX/GeneralsZH/MapsZH.big"
+run_setup "$HOME1"
+assert_output "Changed file is reported" "differs from the source and was left as it is"
+assert_equals "Changed file is kept" "my own change" "$(cat "${HOME1}/GeneralsX/GeneralsZH/MapsZH.big")"
+run_setup "$HOME1" --force
+assert_equals "--force restores the file" "zero hour MapsZH.big" "$(cat "${HOME1}/GeneralsX/GeneralsZH/MapsZH.big")"
+
+# Test 4: --validate alone on the finished setup
+run_setup "$HOME1" --validate
+assert_equals "--validate on a good setup: exit code" "0" "$STATUS"
+
+# Test 5: --dry-run writes nothing
+HOME5="${TEST_DIR}/home5"
+mkdir -p "$HOME5"
+run_setup "$HOME5" --from "${LIB1}/steamapps/common/${ZH_FOLDER}" --dry-run
+assert_equals "--dry-run: exit code" "0" "$STATUS"
+assert_output "--dry-run lists the plan" "would copy INIZH.big"
+assert_missing "--dry-run creates no target" "${HOME5}/GeneralsX"
+
+# Test 6: --from with lowercase file names and a custom --dest
+HOME6="${TEST_DIR}/home6"
+SRC6="${TEST_DIR}/manual copy"
+mkdir -p "$HOME6" "$SRC6/zh_generals"
+for name in inizh.big w3dzh.big textureszh.big mapszh.big audiozh.big terrainzh.big germanzh.big; do
+  printf 'data' > "$SRC6/$name"
+done
+printf 'data' > "$SRC6/zh_generals/ini.big"
+run_setup "$HOME6" --from "$SRC6" --dest "${TEST_DIR}/custom dest"
+assert_equals "Lowercase names and custom --dest: exit code" "0" "$STATUS"
+assert_file "File names are kept as they are" "${TEST_DIR}/custom dest/GeneralsZH/inizh.big"
+assert_file "Lowercase zh_generals goes to Generals" "${TEST_DIR}/custom dest/Generals/ini.big"
+assert_output "Lowercase language archive detected" "german (GermanZH.big)"
+assert_output "Custom target prints the environment hint" "CNC_GENERALS_ZH_PATH="
+
+# Test 7: --from with a base game folder only
+HOME7="${TEST_DIR}/home7"
+mkdir -p "$HOME7"
+run_setup "$HOME7" --from "${LIB1}/steamapps/common/${ZH_FOLDER}/ZH_Generals"
+assert_equals "Base game only: exit code" "0" "$STATUS"
+assert_file "Base game only: copied" "${HOME7}/GeneralsX/Generals/INI.big"
+assert_output "Base game only: says so" "Only the base game is set up."
+
+# Test 8: nothing installed
+HOME8="${TEST_DIR}/home8"
+mkdir -p "${HOME8}/.local/share/Steam/steamapps"
+run_setup "$HOME8"
+assert_equals "No game found: exit code" "2" "$STATUS"
+assert_output "No game found: explains what to do" "No copy of the game was found in a Steam library."
+run_setup "$HOME8" --validate
+assert_equals "--validate without a setup: exit code" "1" "$STATUS"
+
+# Test 9: Flatpak Steam, with a download that is not finished
+HOME9="${TEST_DIR}/home9"
+ROOT9="${HOME9}/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+make_manifest "$ROOT9" 1026
+make_zh_folder "${ROOT9}/steamapps/common/${ZH_FOLDER}"
+run_setup "$HOME9"
+assert_equals "Flatpak Steam: exit code" "0" "$STATUS"
+assert_file "Flatpak Steam: copied" "${HOME9}/GeneralsX/GeneralsZH/INIZH.big"
+assert_output "Unfinished download is reported" "is not complete"
+
+# Test 10: two installed copies need a choice
+HOME10="${TEST_DIR}/home10"
+ROOT10A="${HOME10}/.local/share/Steam"
+ROOT10B="${HOME10}/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+make_manifest "$ROOT10A" 4
+make_zh_folder "${ROOT10A}/steamapps/common/${ZH_FOLDER}"
+make_manifest "$ROOT10B" 4
+make_zh_folder "${ROOT10B}/steamapps/common/${ZH_FOLDER}"
+run_setup "$HOME10"
+assert_equals "Two copies: exit code" "2" "$STATUS"
+assert_output "Two copies: asks for --from" "Choose one with --from <dir>."
+assert_missing "Two copies: nothing copied" "${HOME10}/GeneralsX"
+
+# Test 11: --validate finds a broken setup
+HOME11="${TEST_DIR}/home11"
+mkdir -p "${HOME11}/GeneralsX/GeneralsZH" "${HOME11}/GeneralsX/Generals" "${HOME11}/elsewhere"
+printf 'data' > "${HOME11}/GeneralsX/GeneralsZH/W3DZH.big"
+: > "${HOME11}/GeneralsX/GeneralsZH/TexturesZH.big"
+printf 'data' > "${HOME11}/elsewhere/MapsZH.big"
+ln -s "${HOME11}/elsewhere/MapsZH.big" "${HOME11}/GeneralsX/GeneralsZH/MapsZH.big"
+run_setup "$HOME11" --validate
+assert_equals "Broken setup: exit code" "1" "$STATUS"
+assert_output "Missing INIZH.big is an error" "INIZH.big is missing"
+assert_output "Empty archive is an error" "TexturesZH.big is empty."
+assert_output "Link out of the target is an error" "is a link to a file outside"
+assert_output "Missing base game is an error" "Base Generals data is missing."
+assert_output "Missing language archive is a warning" "No language archive"
+
+# Test 12: the old GeneralsMD folder is still accepted
+HOME12="${TEST_DIR}/home12"
+mkdir -p "${HOME12}/GeneralsX"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME12}/GeneralsX/GeneralsMD"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME12}/GeneralsX/Generals"
+run_setup "$HOME12" --validate
+assert_equals "Old GeneralsMD folder: exit code" "0" "$STATUS"
+assert_output "Old GeneralsMD folder: reported" "is the current name"
+
+# Test 13: a target inside the source is refused
+run_setup "$HOME5" --from "${LIB1}/steamapps/common/${ZH_FOLDER}" --dest "${LIB1}/steamapps/common/${ZH_FOLDER}/GeneralsX"
+assert_equals "Target inside the source: exit code" "2" "$STATUS"
+
+# Test 14: bad usage
+run_setup "$HOME5" --no-such-option
+assert_equals "Unknown option: exit code" "2" "$STATUS"
+run_setup "$HOME5" --from "${TEST_DIR}/missing"
+assert_equals "--from a missing folder: exit code" "2" "$STATUS"
+
+echo ""
+echo "Passed: ${pass_count}, failed: ${fail_count}"
+if [ "$fail_count" -gt 0 ]; then
+  exit 1
+fi
