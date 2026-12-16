@@ -23,7 +23,7 @@ Scripts for Linux native and Docker-based builds:
 - `build-macos-generals.sh` - Configure + build GeneralsX
 - `bundle-macos-zh.sh` - Bundle app
 - `bundle-macos-generals.sh` - Bundle app
-- `bundle-macos-mapeditor.sh` - Bundle self-signed MapEditorX.app (WorldBuilder) into `macos-arm64-MapEditorX.zip`
+- `bundle-macos-worldbuilder.sh` - Bundle self-signed WorldBuilderX.app into `macos-arm64-WorldBuilderX.zip`
 - `deploy-macos-zh.sh` - Deploy binaries
 - `deploy-macos-generals.sh` - Deploy binaries
 - `run-macos-zh.sh` - Launch the game

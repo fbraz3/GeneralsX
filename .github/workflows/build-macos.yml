@@ -73,7 +73,7 @@ jobs:
           rm -rf logs
           mkdir -p logs
           rm -f "macos-arm64-${{ matrix.game.output }}.zip"
-          rm -f "macos-arm64-MapEditorX.zip"
+          rm -f "macos-arm64-WorldBuilderX.zip"
 
       - name: Cache brew packages
         if: inputs.runner != 'local'
@@ -160,7 +160,7 @@ jobs:
           # Without this, meson falls back to SDL2-only and DXVK_WSI_DRIVER=SDL3 fails at runtime.
           brew install sdl3
 
-          # Qt 6 (required for MapEditorX / WorldBuilder on Zero Hour builds)
+          # Qt 6 (required for WorldBuilderX on Zero Hour builds)
           if [ "${{ matrix.game.id }}" = "generalsxzh" ]; then
             brew install qtbase qtsvg
             which macdeployqt || ls -l /opt/homebrew/opt/qtbase/bin/macdeployqt
@@ -514,49 +514,49 @@ jobs:
           echo "✅ Archive ready: ${ARTIFACT_DIR}/${OUTPUT_ZIP}"
           du -sh "${ARTIFACT_DIR}/${OUTPUT_ZIP}"
 
-      - name: Build MapEditorX (WorldBuilder)
+      - name: Build WorldBuilderX
         if: success() && matrix.game.id == 'generalsxzh'
         run: |
           mkdir -p logs
           NPROC=$(sysctl -n hw.ncpu)
-          echo "Building MapEditorX + MapEditorEngine + MapEditorTests with $NPROC parallel jobs..."
-          cmake --build build/${{ inputs.preset }} --target MapEditorTests MapEditorEngine MapEditor -j $NPROC 2>&1 | tee logs/build_mapeditor_macos.log
+          echo "Building WorldBuilderX + MapEditorEngine + MapEditorTests with $NPROC parallel jobs..."
+          cmake --build build/${{ inputs.preset }} --target MapEditorTests MapEditorEngine MapEditor -j $NPROC 2>&1 | tee logs/build_worldbuilder_macos.log
           BUILD_STATUS=${PIPESTATUS[0]}
           if [ $BUILD_STATUS -ne 0 ]; then
-            echo "❌ MapEditorX build failed; see logs/build_mapeditor_macos.log"
-            tail -100 logs/build_mapeditor_macos.log
+            echo "❌ WorldBuilderX build failed; see logs/build_worldbuilder_macos.log"
+            tail -100 logs/build_worldbuilder_macos.log
             exit 1
           fi
 
           echo "Running MapEditorTests..."
           ./build/${{ inputs.preset }}/Core/MapEditorTests
 
-          for art in "build/${{ inputs.preset }}/Core/MapEditorX" "build/${{ inputs.preset }}/Core/libMapEditorEngine.dylib"; do
+          for art in "build/${{ inputs.preset }}/Core/WorldBuilderX" "build/${{ inputs.preset }}/Core/libMapEditorEngine.dylib"; do
             if [ ! -f "$art" ]; then
-              echo "❌ Missing MapEditorX build artifact: $art"
+              echo "❌ Missing WorldBuilderX build artifact: $art"
               exit 1
             fi
             file "$art" | grep -q "Mach-O" || { echo "❌ Not a valid Mach-O binary: $art"; exit 1; }
           done
 
-      - name: Bundle MapEditorX.app (Self-Signed)
+      - name: Bundle WorldBuilderX.app (Self-Signed)
         if: success() && matrix.game.id == 'generalsxzh'
         env:
           VULKAN_SDK: ${{ env.VULKAN_SDK }}
         run: |
           mkdir -p logs
-          ./scripts/build/macos/bundle-macos-mapeditor.sh 2>&1 | tee logs/bundle_mapeditor_macos.log
-          OUTPUT_ZIP="macos-arm64-MapEditorX.zip"
+          ./scripts/build/macos/bundle-macos-worldbuilder.sh 2>&1 | tee logs/bundle_worldbuilder_macos.log
+          OUTPUT_ZIP="macos-arm64-WorldBuilderX.zip"
           if [ ! -f "${OUTPUT_ZIP}" ]; then
             echo "❌ Output zip not found: ${OUTPUT_ZIP}"
             exit 1
           fi
-          if ! unzip -l "${OUTPUT_ZIP}" | grep -q "MapEditorX.app/"; then
-            echo "❌ MapEditorX.app not found at root of ${OUTPUT_ZIP}"
+          if ! unzip -l "${OUTPUT_ZIP}" | grep -q "WorldBuilderX.app/"; then
+            echo "❌ WorldBuilderX.app not found at root of ${OUTPUT_ZIP}"
             unzip -l "${OUTPUT_ZIP}"
             exit 1
           fi
-          ARTIFACT_DIR="/tmp/macos-artifact-mapeditorx"
+          ARTIFACT_DIR="/tmp/macos-artifact-worldbuilderx"
           rm -rf "${ARTIFACT_DIR}"
           mkdir -p "${ARTIFACT_DIR}"
           cp "${OUTPUT_ZIP}" "${ARTIFACT_DIR}/${OUTPUT_ZIP}"
@@ -580,12 +580,12 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      - name: Upload MapEditorX Bundle
+      - name: Upload WorldBuilderX Bundle
         if: success() && matrix.game.id == 'generalsxzh'
         uses: actions/upload-artifact@v7
         with:
-          name: macos-arm64-MapEditorX.zip
-          path: /tmp/macos-artifact-mapeditorx/macos-arm64-MapEditorX.zip
+          name: macos-arm64-WorldBuilderX.zip
+          path: /tmp/macos-artifact-worldbuilderx/macos-arm64-WorldBuilderX.zip
           archive: false
           retention-days: 7
           if-no-files-found: error

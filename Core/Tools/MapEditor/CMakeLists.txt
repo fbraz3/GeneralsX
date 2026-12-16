@@ -264,7 +264,7 @@ if(RTS_BUILD_MAPEDITOR_APP)
 		App/Resources/MapEditor.qrc
 	)
 	set_target_properties(MapEditor PROPERTIES
-		OUTPUT_NAME "MapEditorX"
+		OUTPUT_NAME "WorldBuilderX"
 		AUTORCC ON
 		AUTOMOC ON
 		CXX_STANDARD 20

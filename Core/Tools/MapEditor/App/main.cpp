@@ -251,7 +251,7 @@ int main(int argc, char **argv)
 	{
 		if (st + 1 >= args.size())
 		{
-			std::printf("usage: MapEditorX --selftest <folder> [file.map] [--data <folder>]\n");
+			std::printf("usage: WorldBuilderX --selftest <folder> [file.map] [--data <folder>]\n");
 			return 2;
 		}
 		const qsizetype dataAt = args.indexOf(QStringLiteral("--data"));

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Bundle MapEditorX (WorldBuilder) + libMapEditorEngine + Qt 6 + external dylibs into a self-signed macOS .app zip archive.
-# GeneralsX @feature Meeseeks 15/12/2026 Package self-contained, ad-hoc signed MapEditorX.app for macOS ARM64 distribution.
+# Bundle WorldBuilderX + libMapEditorEngine + Qt 6 + external dylibs into a self-signed macOS .app zip archive.
+# GeneralsX @feature Meeseeks 15/12/2026 Package self-contained, ad-hoc signed WorldBuilderX.app for macOS ARM64 distribution.
 #
 # Usage:
-#   ./scripts/build/macos/bundle-macos-mapeditor.sh
+#   ./scripts/build/macos/bundle-macos-worldbuilder.sh
 #
 # Environment:
 #   BUILD_DIR                         Override build directory (default: build/macos-vulkan)
-#   OUTPUT_ZIP                        Override output zip path (default: macos-arm64-MapEditorX.zip)
+#   OUTPUT_ZIP                        Override output zip path (default: macos-arm64-WorldBuilderX.zip)
 #   VULKAN_SDK / VULKAN_SDK_ROOT      Explicit Vulkan SDK macOS path (fallback: ~/VulkanSDK/*/macOS)
 #   GX_ALLOW_MISSING_VULKAN_IN_BUNDLE Set to 1 to allow bundling without MoltenVK from Vulkan SDK
 
@@ -16,10 +16,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${PROJECT_ROOT}/build/macos-vulkan}"
-BINARY_SRC="${BUILD_DIR}/Core/MapEditorX"
+BINARY_SRC="${BUILD_DIR}/Core/WorldBuilderX"
 ENGINE_LIB_SRC="${BUILD_DIR}/Core/libMapEditorEngine.dylib"
-OUTPUT_ZIP="${OUTPUT_ZIP:-${PROJECT_ROOT}/macos-arm64-MapEditorX.zip}"
-APP_NAME="MapEditorX"
+OUTPUT_ZIP="${OUTPUT_ZIP:-${PROJECT_ROOT}/macos-arm64-WorldBuilderX.zip}"
+APP_NAME="WorldBuilderX"
 APP_DIR_NAME="${APP_NAME}.app"
 
 if [[ "$(uname -m)" == "arm64" && -d "/opt/homebrew/bin" ]]; then
@@ -106,7 +106,7 @@ chmod +x "${MACOS_DIR}/libMapEditorEngine.dylib"
 
 # Build .icns icon from the original C&C Generals WorldBuilder.ico (32-bit RGBA layers)
 ICON_SRC="${PROJECT_ROOT}/GeneralsMD/Code/Tools/WorldBuilder/res/WorldBuilder.ico"
-ICON_FILE_ENTRY="MapEditorX.icns"
+ICON_FILE_ENTRY="WorldBuilderX.icns"
 if [[ -f "${ICON_SRC}" ]]; then
     ICON_SRC="${ICON_SRC}" STAGE_DIR="${STAGE_DIR}" python3 - <<'PY'
 import os, struct, zlib
@@ -147,7 +147,7 @@ PY
     ICON_48="${STAGE_DIR}/wb_icon_48.png"
     [[ -f "${ICON_16}" ]] || ICON_16="${ICON_48}"
     [[ -f "${ICON_32}" ]] || ICON_32="${ICON_48}"
-    ICONSET_DIR="${STAGE_DIR}/MapEditorX.iconset"
+    ICONSET_DIR="${STAGE_DIR}/WorldBuilderX.iconset"
     mkdir -p "${ICONSET_DIR}"
     if [[ -f "${ICON_48}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
         cp "${ICON_16}" "${ICONSET_DIR}/icon_16x16.png"
@@ -160,17 +160,17 @@ PY
         sips -z 512 512   "${ICON_48}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null 2>&1 || true
         sips -z 512 512   "${ICON_48}" --out "${ICONSET_DIR}/icon_512x512.png"    >/dev/null 2>&1 || true
         sips -z 1024 1024 "${ICON_48}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null 2>&1 || true
-        if iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/MapEditorX.icns" 2>/dev/null; then
-            echo "  + MapEditorX.icns (from WorldBuilder.ico)"
+        if iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/WorldBuilderX.icns" 2>/dev/null; then
+            echo "  + WorldBuilderX.icns (from WorldBuilder.ico)"
         else
-            cp "${ICON_48}" "${RESOURCES_DIR}/MapEditorX.png"
-            ICON_FILE_ENTRY="MapEditorX.png"
-            echo "  + MapEditorX.png (iconutil fallback)"
+            cp "${ICON_48}" "${RESOURCES_DIR}/WorldBuilderX.png"
+            ICON_FILE_ENTRY="WorldBuilderX.png"
+            echo "  + WorldBuilderX.png (iconutil fallback)"
         fi
     elif [[ -f "${ICON_48}" ]]; then
-        cp "${ICON_48}" "${RESOURCES_DIR}/MapEditorX.png"
-        ICON_FILE_ENTRY="MapEditorX.png"
-        echo "  + MapEditorX.png"
+        cp "${ICON_48}" "${RESOURCES_DIR}/WorldBuilderX.png"
+        ICON_FILE_ENTRY="WorldBuilderX.png"
+        echo "  + WorldBuilderX.png"
     fi
 fi
 
@@ -181,17 +181,17 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>MapEditorX</string>
+    <string>WorldBuilderX</string>
     <key>CFBundleDisplayName</key>
     <string>GeneralsX WorldBuilder</string>
     <key>CFBundleIdentifier</key>
-    <string>com.generalsx.mapeditorx</string>
+    <string>com.generalsx.worldbuilderx</string>
     <key>CFBundleVersion</key>
     <string>0.1.0</string>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleExecutable</key>
-    <string>MapEditorX</string>
+    <string>WorldBuilderX</string>
     <key>CFBundleIconFile</key>
     <string>${ICON_FILE_ENTRY}</string>
     <key>CFBundlePackageType</key>
@@ -496,7 +496,7 @@ for macho in all_machos:
     )
     if needs_rpath:
         desired_rpaths = ["@executable_path/../Frameworks"]
-        if macho.parent == macos_dir and macho.name != "MapEditorX":
+        if macho.parent == macos_dir and macho.name != "WorldBuilderX":
             desired_rpaths.insert(0, "@loader_path/../Frameworks")
         elif str(macho).startswith(str(plugins_dir)):
             desired_rpaths.insert(0, "@loader_path/../../Frameworks")
@@ -552,7 +552,7 @@ while IFS= read -r -d '' fw_dir; do
     codesign --verify --strict "${fw_dir}"
 done < <(find "${FRAMEWORKS_DIR}" -maxdepth 1 -type d -name "*.framework" -print0)
 
-# 3. Sign libMapEditorEngine.dylib and MapEditorX executable
+# 3. Sign libMapEditorEngine.dylib and WorldBuilderX executable
 chmod u+w "${MACOS_DIR}/libMapEditorEngine.dylib"
 codesign --force --sign - "${MACOS_DIR}/libMapEditorEngine.dylib"
 codesign --verify --strict "${MACOS_DIR}/libMapEditorEngine.dylib"
@@ -573,6 +573,6 @@ echo ""
 echo "Bundle complete: ${OUTPUT_ZIP}"
 ls -lh "${OUTPUT_ZIP}"
 echo "To verify locally:"
-echo "  unzip -q ${OUTPUT_ZIP} -d /tmp/verify-mapeditorx"
-echo "  codesign --verify --deep --strict --verbose=2 /tmp/verify-mapeditorx/${APP_DIR_NAME}"
-echo "  open /tmp/verify-mapeditorx/${APP_DIR_NAME}"
+echo "  unzip -q ${OUTPUT_ZIP} -d /tmp/verify-worldbuilderx"
+echo "  codesign --verify --deep --strict --verbose=2 /tmp/verify-worldbuilderx/${APP_DIR_NAME}"
+echo "  open /tmp/verify-worldbuilderx/${APP_DIR_NAME}"
