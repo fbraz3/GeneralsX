@@ -1259,8 +1259,31 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
     // GeneralsX @bugfix felipebraz 15/12/2026 Tag each matchmaking attempt so stale failures cannot reset newer searches
     uint64_t attemptGen = ++m_matchmakingGeneration;
     std::thread([this, playlistID, selectedMapIndexes, attemptGen]() {
+        // GeneralsX @bugfix felipebraz 15/12/2026 Notify QuickMatch UI when startMatchmakingAsync fails
+        auto postMatchmakingFailure = [this, attemptGen](long httpCode) {
+            if (m_matchmakingGeneration.load() != attemptGen) {
+                return;
+            }
+            NGMPEvent ev;
+            ev.type = NGMPEvent::EVENT_MATCHMAKING_MESSAGE;
+            ev.generation = attemptGen;
+            if (httpCode > 0) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "Failed to start matchmaking (HTTP %ld).", httpCode);
+                ev.payload = buf;
+            } else {
+                ev.payload = "Failed to start matchmaking.";
+            }
+            postEvent(ev);
+        };
+
         CURL* curl = curl_easy_init();
-        if (!curl) return;
+        if (!curl) {
+            fprintf(stderr, "[NGMP] Failed to initialize curl for matchmaking\n");
+            fflush(stderr);
+            postMatchmakingFailure(0);
+            return;
+        }
 
         json payload;
         payload["playlist"] = playlistID;
@@ -1299,22 +1322,7 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
         } else {
             fprintf(stderr, "[NGMP] Failed to start matchmaking (curl=%d, http=%ld)\n", res, httpCode);
             fflush(stderr);
-
-            // GeneralsX @bugfix felipebraz 15/12/2026 Notify QuickMatch UI when startMatchmakingAsync fails
-            if (m_matchmakingGeneration.load() != attemptGen) {
-                return;
-            }
-            NGMPEvent ev;
-            ev.type = NGMPEvent::EVENT_MATCHMAKING_MESSAGE;
-            ev.generation = attemptGen;
-            if (httpCode > 0) {
-                char buf[128];
-                snprintf(buf, sizeof(buf), "Failed to start matchmaking (HTTP %ld).", httpCode);
-                ev.payload = buf;
-            } else {
-                ev.payload = "Failed to start matchmaking.";
-            }
-            postEvent(ev);
+            postMatchmakingFailure(httpCode);
         }
     }).detach();
 }
