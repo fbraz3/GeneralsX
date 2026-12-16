@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
 #include <QImage>
 #include <QPainter>
 #include <QTimer>
@@ -241,6 +242,8 @@ int main(int argc, char **argv)
 	setTranslationFile(QStringLiteral(":/mapeditor/de.lang"));
 	QApplication::setApplicationName(QStringLiteral("GeneralsX WorldBuilder"));
 	QApplication::setOrganizationName(QStringLiteral("GeneralsX"));
+	// GeneralsX @feature Meeseeks 15/12/2026 Use original WorldBuilder globe icon for Qt application/window chrome.
+	app.setWindowIcon(QIcon(QStringLiteral(":/mapeditor/worldbuilder_icon.png")));
 
 	const QStringList args = QApplication::arguments();
 	const qsizetype st = args.indexOf(QStringLiteral("--selftest"));

@@ -104,34 +104,73 @@ chmod +x "${MACOS_DIR}/${APP_NAME}"
 cp -L "${ENGINE_LIB_SRC}" "${MACOS_DIR}/libMapEditorEngine.dylib"
 chmod +x "${MACOS_DIR}/libMapEditorEngine.dylib"
 
-# Build .icns icon from generalsx-zh_icon.png (fall back to PNG if iconutil fails)
-ICON_SRC="${PROJECT_ROOT}/assets/generalsx-zh_icon.png"
+# Build .icns icon from the original C&C Generals WorldBuilder.ico (32-bit RGBA layers)
+ICON_SRC="${PROJECT_ROOT}/GeneralsMD/Code/Tools/WorldBuilder/res/WorldBuilder.ico"
 ICON_FILE_ENTRY="MapEditorX.icns"
 if [[ -f "${ICON_SRC}" ]]; then
+    ICON_SRC="${ICON_SRC}" STAGE_DIR="${STAGE_DIR}" python3 - <<'PY'
+import os, struct, zlib
+ico_path = os.environ["ICON_SRC"]
+stage_dir = os.environ["STAGE_DIR"]
+data = open(ico_path, "rb").read()
+_, _, count = struct.unpack_from("<HHH", data, 0)
+best = {}
+for i in range(count):
+    w, h, _, _, _, bpp, _, off = struct.unpack_from("<BBBBHHII", data, 6 + i * 16)
+    w = w or 256
+    h = h or 256
+    if w == h and w in (16, 32, 48):
+        if w not in best or bpp > best[w][0]:
+            best[w] = (bpp, off)
+
+def write_png(dim, off, out_path):
+    hdr_sz = struct.unpack_from("<I", data, off)[0]
+    px = data[off + hdr_sz : off + hdr_sz + dim * dim * 4]
+    raw = bytearray()
+    for y in range(dim - 1, -1, -1):
+        raw.append(0)
+        row = px[y * dim * 4 : (y + 1) * dim * 4]
+        for x in range(dim):
+            b, g, r, a = row[x * 4 : x * 4 + 4]
+            raw.extend([r, g, b, a])
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", dim, dim, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    open(out_path, "wb").write(png)
+
+for dim in (16, 32, 48):
+    if dim in best and best[dim][0] == 32:
+        write_png(dim, best[dim][1], os.path.join(stage_dir, f"wb_icon_{dim}.png"))
+PY
+    ICON_16="${STAGE_DIR}/wb_icon_16.png"
+    ICON_32="${STAGE_DIR}/wb_icon_32.png"
+    ICON_48="${STAGE_DIR}/wb_icon_48.png"
+    [[ -f "${ICON_16}" ]] || ICON_16="${ICON_48}"
+    [[ -f "${ICON_32}" ]] || ICON_32="${ICON_48}"
     ICONSET_DIR="${STAGE_DIR}/MapEditorX.iconset"
     mkdir -p "${ICONSET_DIR}"
-    if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-        sips -z 16 16     "${ICON_SRC}" --out "${ICONSET_DIR}/icon_16x16.png"      >/dev/null 2>&1 || true
-        sips -z 32 32     "${ICON_SRC}" --out "${ICONSET_DIR}/icon_16x16@2x.png"   >/dev/null 2>&1 || true
-        sips -z 32 32     "${ICON_SRC}" --out "${ICONSET_DIR}/icon_32x32.png"      >/dev/null 2>&1 || true
-        sips -z 64 64     "${ICON_SRC}" --out "${ICONSET_DIR}/icon_32x32@2x.png"   >/dev/null 2>&1 || true
-        sips -z 128 128   "${ICON_SRC}" --out "${ICONSET_DIR}/icon_128x128.png"    >/dev/null 2>&1 || true
-        sips -z 256 256   "${ICON_SRC}" --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev/null 2>&1 || true
-        sips -z 256 256   "${ICON_SRC}" --out "${ICONSET_DIR}/icon_256x256.png"    >/dev/null 2>&1 || true
-        sips -z 512 512   "${ICON_SRC}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null 2>&1 || true
-        sips -z 512 512   "${ICON_SRC}" --out "${ICONSET_DIR}/icon_512x512.png"    >/dev/null 2>&1 || true
-        cp "${ICON_SRC}" "${ICONSET_DIR}/icon_512x512@2x.png" 2>/dev/null || true
+    if [[ -f "${ICON_48}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+        cp "${ICON_16}" "${ICONSET_DIR}/icon_16x16.png"
+        cp "${ICON_32}" "${ICONSET_DIR}/icon_16x16@2x.png"
+        cp "${ICON_32}" "${ICONSET_DIR}/icon_32x32.png"
+        sips -z 64 64     "${ICON_48}" --out "${ICONSET_DIR}/icon_32x32@2x.png"   >/dev/null 2>&1 || true
+        sips -z 128 128   "${ICON_48}" --out "${ICONSET_DIR}/icon_128x128.png"    >/dev/null 2>&1 || true
+        sips -z 256 256   "${ICON_48}" --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev/null 2>&1 || true
+        sips -z 256 256   "${ICON_48}" --out "${ICONSET_DIR}/icon_256x256.png"    >/dev/null 2>&1 || true
+        sips -z 512 512   "${ICON_48}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null 2>&1 || true
+        sips -z 512 512   "${ICON_48}" --out "${ICONSET_DIR}/icon_512x512.png"    >/dev/null 2>&1 || true
+        sips -z 1024 1024 "${ICON_48}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null 2>&1 || true
         if iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/MapEditorX.icns" 2>/dev/null; then
-            echo "  + MapEditorX.icns"
+            echo "  + MapEditorX.icns (from WorldBuilder.ico)"
         else
-            cp "${ICON_SRC}" "${RESOURCES_DIR}/generalsx-zh_icon.png"
-            ICON_FILE_ENTRY="generalsx-zh_icon.png"
-            echo "  + generalsx-zh_icon.png (iconutil fallback)"
+            cp "${ICON_48}" "${RESOURCES_DIR}/MapEditorX.png"
+            ICON_FILE_ENTRY="MapEditorX.png"
+            echo "  + MapEditorX.png (iconutil fallback)"
         fi
-    else
-        cp "${ICON_SRC}" "${RESOURCES_DIR}/generalsx-zh_icon.png"
-        ICON_FILE_ENTRY="generalsx-zh_icon.png"
-        echo "  + generalsx-zh_icon.png"
+    elif [[ -f "${ICON_48}" ]]; then
+        cp "${ICON_48}" "${RESOURCES_DIR}/MapEditorX.png"
+        ICON_FILE_ENTRY="MapEditorX.png"
+        echo "  + MapEditorX.png"
     fi
 fi
 
