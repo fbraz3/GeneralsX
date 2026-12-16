@@ -9,9 +9,14 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SETUP_SCRIPT="${SCRIPT_DIR}/../setup/setup-assets.sh"
+SETUP_SCRIPT="${SCRIPT_DIR}/../env/setup-assets.sh"
 
-TEST_DIR="$(mktemp -d -t test_setup_assets_XXXXXX)"
+# Every fixture path starts with TEST_DIR, so an empty value would write to /.
+TEST_DIR="$(mktemp -d -t test_setup_assets_XXXXXX)" || TEST_DIR=""
+if [ -z "$TEST_DIR" ] || [ ! -d "$TEST_DIR" ]; then
+  echo "ERROR: Cannot create a temporary folder." >&2
+  exit 1
+fi
 trap 'rm -rf "$TEST_DIR"' EXIT
 
 ZH_FOLDER="Command & Conquer Generals - Zero Hour"
@@ -226,6 +231,84 @@ run_setup "$HOME5" --no-such-option
 assert_equals "Unknown option: exit code" "2" "$STATUS"
 run_setup "$HOME5" --from "${TEST_DIR}/missing"
 assert_equals "--from a missing folder: exit code" "2" "$STATUS"
+
+# Test 15: a file with the same size and other content counts as changed
+HOME15="${TEST_DIR}/home15"
+mkdir -p "$HOME15"
+SRC15="${LIB1}/steamapps/common/${ZH_FOLDER}"
+run_setup "$HOME15" --from "$SRC15"
+printf 'ZERO HOUR INIZH.BIG' > "${HOME15}/GeneralsX/GeneralsZH/INIZH.big"
+touch -t 202001010000 "${HOME15}/GeneralsX/GeneralsZH/INIZH.big"
+run_setup "$HOME15" --from "$SRC15"
+assert_output "Same size, other content: reported" "INIZH.big differs from the source"
+assert_equals "Same size, other content: kept" "ZERO HOUR INIZH.BIG" "$(cat "${HOME15}/GeneralsX/GeneralsZH/INIZH.big")"
+run_setup "$HOME15" --from "$SRC15" --force
+assert_equals "Same size, other content: --force restores" "zero hour INIZH.big" "$(cat "${HOME15}/GeneralsX/GeneralsZH/INIZH.big")"
+# Same content with another time is still in place
+touch -t 202001010000 "${HOME15}/GeneralsX/GeneralsZH/W3DZH.big"
+run_setup "$HOME15" --from "$SRC15"
+assert_output "Same content, other time: nothing to copy" "Nothing to copy: 13 file(s) are already in place."
+
+# Test 16: a folder with the name of a file is refused, not filled
+HOME16="${TEST_DIR}/home16"
+mkdir -p "${HOME16}/GeneralsX/GeneralsZH/INIZH.big"
+run_setup "$HOME16" --from "$SRC15"
+assert_equals "Folder at a file path: exit code" "1" "$STATUS"
+assert_output "Folder at a file path: reported" "INIZH.big is a folder where the game needs a file"
+assert_equals "Folder at a file path: nothing put inside" "" "$(find "${HOME16}/GeneralsX/GeneralsZH/INIZH.big" -mindepth 1)"
+assert_output "Folder at a file path: not counted as the archive" "INIZH.big is missing"
+
+# Test 17: folders named like archives are not a setup
+HOME17="${TEST_DIR}/home17"
+mkdir -p "${HOME17}/GeneralsX/GeneralsZH/INIZH.big" "${HOME17}/GeneralsX/Generals/INI.big"
+run_setup "$HOME17" --validate
+assert_equals "Folders named like archives: exit code" "1" "$STATUS"
+assert_output "Folders named like archives: no game data" "No game data found."
+
+# Test 18: a linked folder in the target that leads into a source folder is refused
+HOME18="${TEST_DIR}/home18"
+SRC18="${TEST_DIR}/source18"
+make_zh_folder "$SRC18"
+mkdir -p "${HOME18}/GeneralsX/GeneralsZH"
+ln -s "${SRC18}/ZH_Generals/Data" "${HOME18}/GeneralsX/GeneralsZH/Data"
+run_setup "$HOME18" --from "$SRC18"
+assert_equals "Linked folder into the source: exit code" "2" "$STATUS"
+assert_output "Linked folder into the source: reported" "leads into the source folder"
+assert_missing "Linked folder into the source: source is untouched" "${SRC18}/ZH_Generals/Data/Movies"
+assert_missing "Linked folder into the source: nothing copied" "${HOME18}/GeneralsX/GeneralsZH/INIZH.big"
+
+# Test 19: linked archives are judged by the file at the end of the chain
+HOME19="${TEST_DIR}/home19"
+mkdir -p "${HOME19}/GeneralsX" "${HOME19}/outside"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME19}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME19}/GeneralsX/Generals"
+mv "${HOME19}/GeneralsX/GeneralsZH/INIZH.big" "${HOME19}/outside/INIZH.big"
+ln -s "${HOME19}/outside/INIZH.big" "${HOME19}/GeneralsX/GeneralsZH/ini-alias"
+ln -s "ini-alias" "${HOME19}/GeneralsX/GeneralsZH/INIZH.big"
+: > "${HOME19}/GeneralsX/Generals/empty.data"
+rm "${HOME19}/GeneralsX/GeneralsZH/W3DZH.big"
+ln -s "../Generals/empty.data" "${HOME19}/GeneralsX/GeneralsZH/W3DZH.big"
+run_setup "$HOME19" --validate
+assert_equals "Linked archives: exit code" "1" "$STATUS"
+assert_output "Link chain out of the target is an error" "INIZH.big is a link to a file outside"
+assert_output "Link to an empty file is an error" "W3DZH.big is empty."
+
+# Test 20: the hint names the folders the check accepted
+DEST20="${TEST_DIR}/dest20"
+mkdir -p "$DEST20"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${DEST20}/GeneralsMD"
+cp -R "${HOME1}/GeneralsX/Generals" "${DEST20}/Generals"
+run_setup "$HOME5" --validate --dest "$DEST20"
+assert_equals "Old folder in a custom target: exit code" "0" "$STATUS"
+assert_output "Old folder in a custom target: hint names it" "CNC_GENERALS_ZH_PATH=\"${DEST20}/GeneralsMD\""
+
+# Test 21: --generals-from names the base game folder
+HOME21="${TEST_DIR}/home21"
+mkdir -p "$HOME21"
+run_setup "$HOME21" --from "$SRC15" --generals-from "${SRC15}/ZH_Generals"
+assert_equals "--generals-from: exit code" "0" "$STATUS"
+assert_file "--generals-from: base game copied" "${HOME21}/GeneralsX/Generals/INI.big"
+assert_equals "--generals-from: no probe file left" "" "$(find "${HOME21}/GeneralsX" -name '.setup-assets.probe')"
 
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"

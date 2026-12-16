@@ -2,10 +2,10 @@
 # GeneralsX @feature sam27697 16/12/2026 Find the Steam copy of the game data, copy it into the layout GeneralsX expects, and validate it.
 #
 # Usage:
-#   ./scripts/setup/setup-assets.sh                 Find the Steam copy and set it up
-#   ./scripts/setup/setup-assets.sh --from <dir>    Set up from a folder you name
-#   ./scripts/setup/setup-assets.sh --validate      Check an existing setup, change nothing
-#   ./scripts/setup/setup-assets.sh --help
+#   ./scripts/env/setup-assets.sh                 Find the Steam copy and set it up
+#   ./scripts/env/setup-assets.sh --from <dir>    Set up from a folder you name
+#   ./scripts/env/setup-assets.sh --validate      Check an existing setup, change nothing
+#   ./scripts/env/setup-assets.sh --help
 #
 # The script only reads the source folder. In the target it adds files, never
 # deletes any, and replaces a file only with --force. It avoids Bash 4 features
@@ -29,7 +29,10 @@ VERBOSE=0
 
 ERRORS=0
 WARNINGS=0
-FOUND_ZH=0
+
+# The folders the last validation accepted. Empty when there is none.
+VALID_ZH=""
+VALID_BASE=""
 
 COUNT_COPY=0
 COUNT_SKIP=0
@@ -82,18 +85,64 @@ file_size() {
     stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null
 }
 
-# Prints the first entry in directory $1 whose name matches $2 without regard to case.
+# Prints the modification time of a file, as fine as the filesystem keeps it.
+file_mtime() {
+    stat -c %y "$1" 2>/dev/null || stat -f %Fm "$1" 2>/dev/null
+}
+
+# Prints the first entry in directory $1 whose name matches $2 without regard
+# to case. $3 is the kind wanted: f for a file, d for a folder. Links are
+# followed, so a link to a file is a file, and a folder named like an archive
+# is not an archive.
 find_ci() {
-    find "$1" -maxdepth 1 -iname "$2" 2>/dev/null | head -n 1
+    local entry
+    find "$1" -mindepth 1 -maxdepth 1 -iname "$2" 2>/dev/null | while IFS= read -r entry; do
+        case "$3" in
+            d) [ -d "${entry}" ] || continue ;;
+            *) [ -f "${entry}" ] || continue ;;
+        esac
+        printf '%s\n' "${entry}"
+        break
+    done
 }
 
 # Zero Hour ships *ZH.big archives and the base game does not.
 has_zh_archives() {
-    [ -d "$1" ] && [ -n "$(find_ci "$1" '*zh.big')" ]
+    [ -d "$1" ] && [ -n "$(find_ci "$1" '*zh.big' f)" ]
 }
 
 has_base_archive() {
-    [ -d "$1" ] && [ -n "$(find_ci "$1" 'ini.big')" ]
+    [ -d "$1" ] && [ -n "$(find_ci "$1" 'ini.big' f)" ]
+}
+
+# Prints the physical path of file $1 after following every link on the way.
+# Prints nothing when the chain cannot be followed.
+resolve_file() {
+    local path="$1" target dir hops=0
+    while [ -L "${path}" ]; do
+        hops=$((hops + 1))
+        [ "${hops}" -le 40 ] || return 1
+        target="$(readlink "${path}")" || return 1
+        case "${target}" in
+            /*) path="${target}" ;;
+            *) path="$(dirname "${path}")/${target}" ;;
+        esac
+    done
+    dir="$(real_dir "$(dirname "${path}")")"
+    [ -n "${dir}" ] || return 1
+    printf '%s/%s\n' "${dir%/}" "$(basename "${path}")"
+}
+
+# True when target $2 already holds the content of source file $1 of size $3.
+# The copy keeps the modification time, so the same size and time mean an
+# earlier run put the file there. With the same size and another time the
+# bytes decide.
+same_content() {
+    [ "$(file_size "$2")" = "$3" ] || return 1
+    if [ "$(file_mtime "$1")" = "$(file_mtime "$2")" ]; then
+        return 0
+    fi
+    cmp -s "$1" "$2"
 }
 
 # Prints the values of key $2 in the Valve text file $1.
@@ -186,7 +235,7 @@ HELP
 # Adds one line per source file to the plan: action, size and relative path.
 #   $1 source dir   $2 target dir   $3 top-level folder to leave out, or empty
 plan_tree() {
-    local src="$1" dst="$2" exclude="$3" rel size target tsize
+    local src="$1" dst="$2" exclude="$3" rel size target
     ( cd "${src}" && find . -type f -print ) > "${WORK_DIR}/files" || return 1
     while IFS= read -r rel; do
         rel="${rel#./}"
@@ -196,9 +245,12 @@ plan_tree() {
         size="$(file_size "${src}/${rel}")"
         [ -n "${size}" ] || size=0
         target="${dst}/${rel}"
+        if [ -d "${target}" ]; then
+            fail "${target} is a folder where the game needs a file. Move the folder away and run the setup again."
+            continue
+        fi
         if [ -f "${target}" ]; then
-            tsize="$(file_size "${target}")"
-            if [ "${tsize}" = "${size}" ]; then
+            if same_content "${src}/${rel}" "${target}" "${size}"; then
                 COUNT_SKIP=$((COUNT_SKIP + 1))
                 continue
             fi
@@ -219,6 +271,8 @@ plan_tree() {
 copy_file() {
     local src="$1" target="$2" size="$3" partial copied
     partial="${target}${PARTIAL_SUFFIX}"
+    # mv would put the file inside a folder that has the target's name.
+    [ ! -d "${target}" ] || return 1
     mkdir -p "$(dirname "${target}")" || return 1
     rm -f "${partial}"
     if [ "${CP_REFLINK}" -eq 1 ]; then
@@ -254,8 +308,43 @@ existing_parent() {
     printf '%s\n' "${path}"
 }
 
+# Stops when a planned file would land inside a source folder. That happens
+# when a folder in the target is a link into the source, and --force would then
+# overwrite the files the copy reads from.
+#   $1 Zero Hour source or empty   $2 base game source or empty
+check_target_dirs() {
+    local size src dst rel dir real origin
+    while IFS="$(printf '\t')" read -r size src dst rel; do
+        dirname "${dst}/${rel}"
+    done < "${WORK_DIR}/plan" | sort -u > "${WORK_DIR}/target_dirs"
+    while IFS= read -r dir; do
+        real="$(real_dir "$(existing_parent "${dir}")")"
+        for origin in "$1" "$2"; do
+            [ -n "${origin}" ] || continue
+            case "${real}/" in
+                "${origin}/"*) die 2 "${dir} leads into the source folder ${origin} through a link. Remove the link and run the setup again." ;;
+            esac
+        done
+    done < "${WORK_DIR}/target_dirs"
+}
+
+# True when a copy from source folder $1 to target folder $2 shares the data
+# blocks with the source. Tries one planned file for real instead of guessing
+# from the filesystem type.
+shares_blocks() {
+    local rel probe="$2/.setup-assets.probe" shared=1
+    rel="$(PLAN_SRC="$1" awk -F '\t' '$2 == ENVIRON["PLAN_SRC"] { print $4; exit }' "${WORK_DIR}/plan")"
+    mkdir -p "$2" || return 1
+    rm -f "${probe}"
+    if cp --reflink=always "$1/${rel}" "${probe}" 2>/dev/null; then
+        shared=0
+    fi
+    rm -f "${probe}"
+    return "${shared}"
+}
+
 run_copy() {
-    local size src dst rel first_src="" available_kb needed_kb probe
+    local size src dst rel available_kb needed_kb bytes_to_fit=0
 
     if [ "${COUNT_COPY}" -eq 0 ]; then
         info "Nothing to copy: ${COUNT_SKIP} file(s) are already in place."
@@ -275,31 +364,28 @@ run_copy() {
     mkdir -p "${DEST_ROOT}" || die 1 "Cannot create ${DEST_ROOT}."
 
     # A reflink copy shares the data blocks with the source, so it is instant
-    # and needs no free space. Try one for real instead of guessing from the
-    # filesystem type.
+    # and needs no free space. The two sources can sit on different
+    # filesystems, so each one is tried, and only the files that need real
+    # space count for the free space check.
     CP_REFLINK=0
-    SHARED_BLOCKS=0
     case "$(cp --help 2>/dev/null)" in
         *--reflink*) CP_REFLINK=1 ;;
     esac
-    if [ "${CP_REFLINK}" -eq 1 ]; then
-        IFS="$(printf '\t')" read -r size src dst rel < "${WORK_DIR}/plan"
-        first_src="${src}/${rel}"
-        probe="${DEST_ROOT}/.setup-assets.probe"
-        rm -f "${probe}"
-        if cp --reflink=always "${first_src}" "${probe}" 2>/dev/null; then
-            SHARED_BLOCKS=1
+    cut -f 2,3 "${WORK_DIR}/plan" | sort -u > "${WORK_DIR}/pairs"
+    while IFS="$(printf '\t')" read -r src dst; do
+        if [ "${CP_REFLINK}" -eq 1 ] && shares_blocks "${src}" "${dst}"; then
+            info "${src} shares a filesystem with the target that supports reflinks: these files take no extra space."
+            continue
         fi
-        rm -f "${probe}"
-    fi
+        size="$(PLAN_SRC="${src}" awk -F '\t' '$2 == ENVIRON["PLAN_SRC"] { sum += $1 } END { printf "%.0f\n", sum }' "${WORK_DIR}/plan")"
+        bytes_to_fit=$((bytes_to_fit + size))
+    done < "${WORK_DIR}/pairs"
 
-    if [ "${SHARED_BLOCKS}" -eq 1 ]; then
-        info "Source and target share a filesystem that supports reflinks: the copy takes no extra space."
-    else
+    if [ "${bytes_to_fit}" -gt 0 ]; then
         available_kb="$(df -Pk "${DEST_ROOT}" | awk 'NR == 2 { print $4 }')"
-        needed_kb=$((BYTES_NEEDED / 1024 + 1))
+        needed_kb=$((bytes_to_fit / 1024 + 1))
         if [ -n "${available_kb}" ] && [ "${needed_kb}" -gt "${available_kb}" ]; then
-            die 1 "Not enough free space in ${DEST_ROOT}: $(human_size "${BYTES_NEEDED}") needed, $(human_size "$((available_kb * 1024))") available."
+            die 1 "Not enough free space in ${DEST_ROOT}: $(human_size "${bytes_to_fit}") needed, $(human_size "$((available_kb * 1024))") available."
         fi
     fi
 
@@ -317,40 +403,33 @@ run_copy() {
     info "Copied $((COUNT_COPY - COUNT_FAILED)) file(s)."
 }
 
-# Reports an archive that is a symlink leading out of the target root. The
-# Flatpak build can only read inside its allowed folders.
-check_symlinks() {
-    local dir="$1" root_real="$2" link target target_dir real
-    find "${dir}" -maxdepth 1 -type l -iname '*.big' 2>/dev/null > "${WORK_DIR}/links"
-    while IFS= read -r link; do
-        if [ ! -e "${link}" ]; then
-            fail "${link} is a broken link."
+# Checks every archive in a folder: a broken link, an empty file, and a link
+# that ends outside the target root, which the Flatpak build cannot read. A
+# linked archive is judged by the file at the end of the chain.
+check_archives() {
+    local dir="$1" root_real="$2" entry resolved
+    find "${dir}" -mindepth 1 -maxdepth 1 -iname '*.big' 2>/dev/null > "${WORK_DIR}/archives"
+    while IFS= read -r entry; do
+        if [ -L "${entry}" ] && [ ! -e "${entry}" ]; then
+            fail "${entry} is a broken link."
             continue
         fi
-        target="$(readlink "${link}")"
-        case "${target}" in
-            /*) target_dir="$(dirname "${target}")" ;;
-            *) target_dir="$(dirname "${link}")/$(dirname "${target}")" ;;
-        esac
-        real="$(real_dir "${target_dir}")"
-        case "${real}/" in
-            "${root_real}/"*) ;;
-            *) fail "${link} is a link to a file outside ${DEST_ROOT}. The Flatpak build cannot read it. Use a real copy." ;;
-        esac
-    done < "${WORK_DIR}/links"
-}
-
-check_archives() {
-    local dir="$1" root_real="$2" entry
-    find "${dir}" -maxdepth 1 -type f -iname '*.big' -empty 2>/dev/null > "${WORK_DIR}/empty"
-    while IFS= read -r entry; do
-        fail "${entry} is empty."
-    done < "${WORK_DIR}/empty"
+        [ -f "${entry}" ] || continue
+        if [ ! -s "${entry}" ]; then
+            fail "${entry} is empty."
+        fi
+        if [ -L "${entry}" ]; then
+            resolved="$(resolve_file "${entry}")"
+            case "${resolved}" in
+                "${root_real}/"*) ;;
+                *) fail "${entry} is a link to a file outside ${DEST_ROOT}. The Flatpak build cannot read it. Use a real copy." ;;
+            esac
+        fi
+    done < "${WORK_DIR}/archives"
     find "${dir}" -type f -name "*${PARTIAL_SUFFIX}" 2>/dev/null > "${WORK_DIR}/partials"
     while IFS= read -r entry; do
         warn "${entry} is left over from an interrupted copy. Run the setup again."
     done < "${WORK_DIR}/partials"
-    check_symlinks "${dir}" "${root_real}"
     if [ ! -w "${dir}" ]; then
         warn "${dir} is not writable. The Flatpak launcher places generalsx.big in it at every start."
     fi
@@ -371,7 +450,7 @@ detect_language() {
         "PolishZH.big:polish"; do
         archive="${pair%%:*}"
         language="${pair##*:}"
-        if [ -n "$(find_ci "${dir}" "${archive}")" ]; then
+        if [ -n "$(find_ci "${dir}" "${archive}" f)" ]; then
             printf '%s (%s)\n' "${language}" "${archive}"
             return 0
         fi
@@ -405,11 +484,13 @@ validate_layout() {
     if has_base_archive "${generals_dir}"; then
         base="${generals_dir}"
     elif [ -n "${zh}" ]; then
-        nested="$(find_ci "${zh}" 'zh_generals')"
+        nested="$(find_ci "${zh}" 'zh_generals' d)"
         if [ -n "${nested}" ] && has_base_archive "${nested}"; then
             base="${nested}"
         fi
     fi
+    VALID_ZH="${zh}"
+    VALID_BASE="${base}"
 
     if [ -z "${zh}" ] && [ -z "${base}" ]; then
         fail "No game data found. Expected Zero Hour archives in ${zh_dir}."
@@ -417,13 +498,12 @@ validate_layout() {
     fi
 
     if [ -n "${zh}" ]; then
-        FOUND_ZH=1
         info "  Zero Hour data:  ${zh}"
-        if [ -z "$(find_ci "${zh}" 'INIZH.big')" ]; then
+        if [ -z "$(find_ci "${zh}" 'INIZH.big' f)" ]; then
             fail "INIZH.big is missing from ${zh}. The engine needs it to accept the folder as a Zero Hour install."
         fi
         for archive in W3DZH.big TexturesZH.big MapsZH.big AudioZH.big TerrainZH.big; do
-            if [ -z "$(find_ci "${zh}" "${archive}")" ]; then
+            if [ -z "$(find_ci "${zh}" "${archive}" f)" ]; then
                 warn "${archive} was not found in ${zh}."
             fi
         done
@@ -448,7 +528,8 @@ validate_layout() {
 
 print_result() {
     local home_real default_root=0 app="com.fbraz3.GeneralsXZH" binary="GeneralsXZH"
-    if [ "${FOUND_ZH}" -ne 1 ]; then
+    local env_native="" env_flatpak=""
+    if [ -z "${VALID_ZH}" ]; then
         app="com.fbraz3.GeneralsX"
         binary="GeneralsX"
     fi
@@ -467,10 +548,20 @@ print_result() {
         info "Start the game, for example with the Flatpak release:"
         info "  flatpak run ${app}"
     else
+        # Name the folders the check accepted, which can be the old GeneralsMD
+        # folder or a base game nested in the Zero Hour folder.
+        if [ -n "${VALID_ZH}" ]; then
+            env_native="CNC_GENERALS_ZH_PATH=\"${VALID_ZH}\" "
+            env_flatpak="--env=CNC_GENERALS_ZH_PATH=\"${VALID_ZH}\" "
+        fi
+        if [ -n "${VALID_BASE}" ]; then
+            env_native="${env_native}CNC_GENERALS_PATH=\"${VALID_BASE}\" "
+            env_flatpak="${env_flatpak}--env=CNC_GENERALS_PATH=\"${VALID_BASE}\" "
+        fi
         info "${DEST_ROOT} is not a folder GeneralsX looks in by default. Point the game at it:"
-        info "  CNC_GENERALS_ZH_PATH=\"${DEST_ROOT}/GeneralsZH\" CNC_GENERALS_PATH=\"${DEST_ROOT}/Generals\" ./${binary}"
+        info "  ${env_native}./${binary}"
         info "The Flatpak build also needs access to the folder:"
-        info "  flatpak run --filesystem=\"${DEST_ROOT}\" --env=CNC_GENERALS_ZH_PATH=\"${DEST_ROOT}/GeneralsZH\" --env=CNC_GENERALS_PATH=\"${DEST_ROOT}/Generals\" ${app}"
+        info "  flatpak run --filesystem=\"${DEST_ROOT}\" ${env_flatpak}${app}"
     fi
     info "At start the engine prints \"[ASSET_ROOT] Selected source=...\" with the folder it uses."
 }
@@ -540,7 +631,7 @@ run_setup() {
         generals_src="$(real_dir "${FROM_GENERALS}")"
     fi
     if [ -n "${zh_src}" ]; then
-        nested="$(find_ci "${zh_src}" 'zh_generals')"
+        nested="$(find_ci "${zh_src}" 'zh_generals' d)"
         if [ -n "${nested}" ] && has_base_archive "${nested}"; then
             [ -n "${FROM_GENERALS}" ] || generals_src="${nested}"
             nested="$(basename "${nested}")"
@@ -548,6 +639,10 @@ run_setup() {
             nested=""
         fi
     fi
+
+    # Physical paths, so that the checks below compare like with like.
+    [ -z "${zh_src}" ] || zh_src="$(real_dir "${zh_src}")"
+    [ -z "${generals_src}" ] || generals_src="$(real_dir "${generals_src}")"
 
     : > "${WORK_DIR}/plan"
     if [ -n "${zh_src}" ]; then
@@ -565,6 +660,7 @@ run_setup() {
     info "Target:            ${DEST_ROOT}"
     info ""
 
+    check_target_dirs "${zh_src}" "${generals_src}"
     run_copy
     if [ "${DRY_RUN}" -eq 1 ]; then
         return
@@ -609,10 +705,9 @@ if [ "${MODE}" = "validate" ]; then
     print_result
 else
     run_setup
-    if [ "${DRY_RUN}" -eq 1 ]; then
-        exit 0
+    if [ "${DRY_RUN}" -ne 1 ]; then
+        print_result
     fi
-    print_result
 fi
 
 if [ "${ERRORS}" -gt 0 ]; then
