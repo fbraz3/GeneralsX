@@ -37,6 +37,13 @@ NGMP_OnlineServicesManager::~NGMP_OnlineServicesManager() {
     stopReplayWorker();
 }
 
+// GeneralsX @bugfix felipebraz 15/12/2026 Identify matchmaking failure events from superseded attempts
+bool NGMP_OnlineServicesManager::isStaleMatchmakingEvent(const NGMPEvent& ev) const {
+    return ev.type == NGMPEvent::EVENT_MATCHMAKING_MESSAGE &&
+           ev.generation != 0 &&
+           ev.generation != m_matchmakingGeneration.load();
+}
+
 void NGMP_OnlineServicesManager::postEvent(const NGMPEvent& event) {
     std::lock_guard<std::mutex> lock(m_eventMutex);
     m_eventQueue.push(event);
@@ -345,6 +352,10 @@ void NGMP_OnlineServicesManager::update() {
             default:
                 break;
         }
+        // GeneralsX @bugfix felipebraz 15/12/2026 Drop stale matchmaking failure events before queueing to UI
+        if (isStaleMatchmakingEvent(ev)) {
+            continue;
+        }
         if (ev.type != NGMPEvent::EVENT_WEBSOCKET_MESSAGE && ev.type != NGMPEvent::EVENT_MOTD_FETCHED) {
             uiEvents.push_back(ev);
         }
@@ -399,7 +410,10 @@ std::vector<NGMPEvent> NGMP_OnlineServicesManager::pollEvents() {
     std::vector<NGMPEvent> events;
     std::lock_guard<std::mutex> lock(m_eventMutex);
     while (!m_uiEventQueue.empty()) {
-        events.push_back(m_uiEventQueue.front());
+        // GeneralsX @bugfix felipebraz 15/12/2026 Recheck generation when draining UI queue in case attempt was superseded after update()
+        if (!isStaleMatchmakingEvent(m_uiEventQueue.front())) {
+            events.push_back(m_uiEventQueue.front());
+        }
         m_uiEventQueue.pop();
     }
     return events;
@@ -1242,9 +1256,34 @@ void NGMP_OnlineServicesManager::requestPlaylistsAsync() {
 }
 
 void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, const std::vector<int>& selectedMapIndexes) {
-    std::thread([this, playlistID, selectedMapIndexes]() {
+    // GeneralsX @bugfix felipebraz 15/12/2026 Tag each matchmaking attempt so stale failures cannot reset newer searches
+    uint64_t attemptGen = ++m_matchmakingGeneration;
+    std::thread([this, playlistID, selectedMapIndexes, attemptGen]() {
+        // GeneralsX @bugfix felipebraz 15/12/2026 Notify QuickMatch UI when startMatchmakingAsync fails
+        auto postMatchmakingFailure = [this, attemptGen](long httpCode) {
+            if (m_matchmakingGeneration.load() != attemptGen) {
+                return;
+            }
+            NGMPEvent ev;
+            ev.type = NGMPEvent::EVENT_MATCHMAKING_MESSAGE;
+            ev.generation = attemptGen;
+            if (httpCode > 0) {
+                char buf[128];
+                snprintf(buf, sizeof(buf), "Failed to start matchmaking (HTTP %ld).", httpCode);
+                ev.payload = buf;
+            } else {
+                ev.payload = "Failed to start matchmaking.";
+            }
+            postEvent(ev);
+        };
+
         CURL* curl = curl_easy_init();
-        if (!curl) return;
+        if (!curl) {
+            fprintf(stderr, "[NGMP] Failed to initialize curl for matchmaking\n");
+            fflush(stderr);
+            postMatchmakingFailure(0);
+            return;
+        }
 
         json payload;
         payload["playlist"] = playlistID;
@@ -1283,11 +1322,14 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
         } else {
             fprintf(stderr, "[NGMP] Failed to start matchmaking (curl=%d, http=%ld)\n", res, httpCode);
             fflush(stderr);
+            postMatchmakingFailure(httpCode);
         }
     }).detach();
 }
 
 void NGMP_OnlineServicesManager::cancelMatchmakingAsync() {
+    // GeneralsX @bugfix felipebraz 15/12/2026 Invalidate in-flight startMatchmakingAsync attempts on cancel
+    ++m_matchmakingGeneration;
     std::thread([this]() {
         CURL* curl = curl_easy_init();
         if (!curl) return;
