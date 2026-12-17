@@ -1499,10 +1499,15 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	_PresentParameters.EnableAutoDepthStencil = TRUE;				// Driver will attempt to match Z-buffer depth
 	_PresentParameters.Flags=0;											// We're not going to lock the backbuffer
 
+	#if !defined(_WIN32) || defined(SAGE_USE_SDL3)
+	// GeneralsX @bugfix fbraz3 17/12/2026 Enable VSync by default on SDL3 platforms (prevents tearing on Vulkan/d3d8to9).
+	_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+	#else
 	_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_DEFAULT;
 	// GeneralsX @feature fbraz 25/11/2026 Compatibility graphics presents immediately without vsync throttling
 	if (Is_Compat_D3D9())
 		_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+	#endif
 	_PresentParameters.FullScreen_RefreshRateInHz = D3DPRESENT_RATE_DEFAULT;
 
 	/*

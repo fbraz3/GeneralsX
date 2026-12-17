@@ -177,8 +177,11 @@ void ConvertPresentParameters(D3DPRESENT_PARAMETERS8 &Input, D3DPRESENT_PARAMETE
 	{
 		Output.FullScreen_RefreshRateInHz = 0;
 
-		// D3D8 always presents without waiting for vblank when windowed
-		Output.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+		// GeneralsX @bugfix fbraz3 17/12/2026 Respect explicit PresentationInterval when Windowed=TRUE (SDL3 fullscreen mode).
+		// Fall back to D3D8's windowed immediate presentation only when D3DPRESENT_INTERVAL_DEFAULT is requested.
+		Output.PresentationInterval = (Input.FullScreen_PresentationInterval != D3DPRESENT_INTERVAL_DEFAULT)
+			? Input.FullScreen_PresentationInterval
+			: D3DPRESENT_INTERVAL_IMMEDIATE;
 	}
 	else
 	{
