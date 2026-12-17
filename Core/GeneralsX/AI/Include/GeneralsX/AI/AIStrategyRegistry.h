@@ -41,6 +41,8 @@ enum class AIGameMode : Int
 	Challenge = 3
 };
 
+constexpr Int kNoAISlotState = -1;
+
 struct AIStrategyDescriptor
 {
 	AIStrategyType type;

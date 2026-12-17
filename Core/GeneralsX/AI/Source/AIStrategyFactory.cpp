@@ -72,11 +72,13 @@ const AIStrategyDescriptor *findAIStrategyById( const char *id )
 
 const AIStrategyDescriptor *findAIStrategyBySlotState( Int slotState )
 {
+	if( slotState == kNoAISlotState )
+		return nullptr;
 	Int count = 0;
 	const AIStrategyDescriptor *const *list = getRegisteredAIStrategies( count );
 	for( Int i = 0; i < count; ++i )
 	{
-		if( list[i] && list[i]->slotState == slotState )
+		if( list[i] && list[i]->slotState != kNoAISlotState && list[i]->slotState == slotState )
 			return list[i];
 	}
 	return nullptr;
@@ -122,7 +124,7 @@ void populateAIStrategyComboBox( GameWindow *comboBox, Color textColor, AIGameMo
 	for( Int i = 0; i < count; ++i )
 	{
 		const AIStrategyDescriptor *desc = list[i];
-		if( desc == nullptr || !isAIStrategyEnabledForMode( *desc, mode ) || desc->displayName == nullptr )
+		if( desc == nullptr || desc->slotState == kNoAISlotState || !isAIStrategyEnabledForMode( *desc, mode ) || desc->displayName == nullptr )
 			continue;
 		const Int idx = GadgetComboBoxAddEntry( comboBox, UnicodeString( desc->displayName ), textColor );
 		if( idx >= 0 )

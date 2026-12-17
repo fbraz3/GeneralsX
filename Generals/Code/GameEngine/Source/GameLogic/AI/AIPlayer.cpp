@@ -123,13 +123,22 @@ AIPlayer::~AIPlayer()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void AIPlayer::setAIStrategy(GeneralsX::AI::AIStrategyType type)
+Bool AIPlayer::setAIStrategy(GeneralsX::AI::AIStrategyType type)
 {
+	if (type == GeneralsX::AI::AIStrategyType::Retail)
+	{
+		delete m_aiStrategy;
+		m_aiStrategy = nullptr;
+		return TRUE;
+	}
 	if (m_aiStrategy && m_aiStrategy->getType() == type)
-		return;
+		return TRUE;
 	GeneralsX::AI::IAIStrategy *next = GeneralsX::AI::createStrategy(type);
+	if (next == nullptr)
+		return FALSE;
 	delete m_aiStrategy;
 	m_aiStrategy = next;
+	return TRUE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3286,7 +3295,11 @@ void AIPlayer::xfer( Xfer *xfer )
 				DEBUG_CRASH(( "AIPlayer::xfer - unknown AI strategy ID %d", strategyId ));
 				throw SC_INVALID_DATA;
 			}
-			setAIStrategy( strategyType );
+			if( !setAIStrategy( strategyType ) )
+			{
+				DEBUG_CRASH(( "AIPlayer::xfer - failed to create AI strategy ID %d", strategyId ));
+				throw SC_INVALID_DATA;
+			}
 		}
 		if( m_aiStrategy )
 			m_aiStrategy->xferPlayerState( xfer, version );
@@ -3299,7 +3312,11 @@ void AIPlayer::xfer( Xfer *xfer )
 		xfer->xferBool( &isMaverick );
 		if( xfer->getXferMode() == XFER_LOAD )
 		{
-			setMaverickAI( isMaverick );
+			if( !setAIStrategy( isMaverick ? GeneralsX::AI::AIStrategyType::Maverick : GeneralsX::AI::AIStrategyType::Retail ) )
+			{
+				DEBUG_CRASH(( "AIPlayer::xfer - failed to restore legacy Maverick AI strategy" ));
+				throw SC_INVALID_DATA;
+			}
 		}
 		if( m_aiStrategy )
 			m_aiStrategy->xferPlayerState( xfer, version );

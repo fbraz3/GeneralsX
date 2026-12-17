@@ -204,7 +204,7 @@ public:
 	void setAIDifficulty(GameDifficulty difficulty) {m_difficulty = difficulty;}
 	Bool isMaverickAI() const { return m_aiStrategy != nullptr && m_aiStrategy->getType() == GeneralsX::AI::AIStrategyType::Maverick; }
 	void setMaverickAI(Bool isMaverick) { setAIStrategy(isMaverick ? GeneralsX::AI::AIStrategyType::Maverick : GeneralsX::AI::AIStrategyType::Retail); }
-	void setAIStrategy(GeneralsX::AI::AIStrategyType type);
+	Bool setAIStrategy(GeneralsX::AI::AIStrategyType type);
 	GeneralsX::AI::IAIStrategy *getAIStrategy() const { return m_aiStrategy; }
 	void buildBySupplies(Int minimumCash, const AsciiString &thingName ); ///< Builds a building by supplies.
 	Bool buildUpgrade(const AsciiString &upgrade ); ///< Builds an upgrade.
