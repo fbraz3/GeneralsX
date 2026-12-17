@@ -53,7 +53,7 @@ public:
 	virtual Bool shouldCooperativeRetaliate() const override { return TRUE; }
 	virtual Bool shouldCheckCurrentBuildPlan() const override { return TRUE; }
 	virtual ScienceAction evaluateSciencePurchase( const Player &player, ScienceType science ) const override;
-	virtual void adjustTeamTimer( Int cash, Int &teamTimer, Bool isSkirmish ) const override;
+	virtual void adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const override;
 	virtual Bool shouldAllowGatheringWorkerFallback() const override { return TRUE; }
 	virtual Bool usesFogFilteredSuperweapons() const override { return TRUE; }
 

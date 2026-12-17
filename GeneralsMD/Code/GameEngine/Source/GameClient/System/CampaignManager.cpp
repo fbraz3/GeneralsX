@@ -54,10 +54,12 @@
 
 #include "GameClient/CampaignManager.h"
 
+#include "Common/GameState.h"
 #include "Common/INI.h"
 #include "Common/Xfer.h"
 #include "GameClient/ChallengeGenerals.h"//For TheChallengeGenerals, so I can save it too.
 #include "GameClient/GameClient.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameNetwork/GameInfo.h" //For Challenge Info.  It and Skirmish info are in the wrong place it seems.
 
 //-----------------------------------------------------------------------------
@@ -221,7 +223,7 @@ CampaignManager::CampaignManager()
 	m_currentRankPoints = 0;
 	m_difficulty = DIFFICULTY_NORMAL;
 	m_xferChallengeGeneralsPlayerTemplateNum = 0;
-	m_xferChallengeGeneralsMaverickMode = FALSE;
+	m_xferChallengeGeneralsAIStrategy = GeneralsX::AI::AIStrategyType::Retail;
 }
 
 //-----------------------------------------------------------------------------
@@ -422,7 +424,7 @@ void CampaignManager::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 6;
+	const XferVersion currentVersion = 7;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -487,16 +489,32 @@ void CampaignManager::xfer( Xfer *xfer )
 		m_xferChallengeGeneralsPlayerTemplateNum = playerTemplateNum;
 	}
 
-	// GeneralsX @feature fbraz3 12/05/2026 Persist Challenge Maverick mode across save/load (default FALSE for older saves)
-	if( version >= 6 )
+	// GeneralsX @feature fbraz3 12/05/2026 Persist Challenge AI strategy across save/load (default Retail for older saves)
+	if( version >= 7 )
+	{
+		Int strategyId = TheChallengeGenerals ? (Int)TheChallengeGenerals->getAIStrategyType() : (Int)GeneralsX::AI::AIStrategyType::Retail;
+		xfer->xferInt(&strategyId);
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			const GeneralsX::AI::AIStrategyType strategyType = (GeneralsX::AI::AIStrategyType)strategyId;
+			if( strategyType != GeneralsX::AI::AIStrategyType::Retail &&
+				GeneralsX::AI::findAIStrategyByType(strategyType) == nullptr )
+			{
+				DEBUG_CRASH(( "CampaignManager::xfer - unknown Challenge AI strategy ID %d", strategyId ));
+				throw SC_INVALID_DATA;
+			}
+			m_xferChallengeGeneralsAIStrategy = strategyType;
+		}
+	}
+	else if( version >= 6 )
 	{
 		Bool isMaverickMode = TheChallengeGenerals ? TheChallengeGenerals->isMaverickMode() : FALSE;
 		xfer->xferBool(&isMaverickMode);
-		m_xferChallengeGeneralsMaverickMode = isMaverickMode;
+		m_xferChallengeGeneralsAIStrategy = isMaverickMode ? GeneralsX::AI::AIStrategyType::Maverick : GeneralsX::AI::AIStrategyType::Retail;
 	}
 	else
 	{
-		m_xferChallengeGeneralsMaverickMode = FALSE;
+		m_xferChallengeGeneralsAIStrategy = GeneralsX::AI::AIStrategyType::Retail;
 	}
 
 }
@@ -510,7 +528,7 @@ void CampaignManager::loadPostProcess()
 	}
 
 	TheChallengeGenerals->setCurrentPlayerTemplateNum(m_xferChallengeGeneralsPlayerTemplateNum);
-	TheChallengeGenerals->setMaverickMode(m_xferChallengeGeneralsMaverickMode);
+	TheChallengeGenerals->setAIStrategyType(m_xferChallengeGeneralsAIStrategy);
 }
 
 //-----------------------------------------------------------------------------

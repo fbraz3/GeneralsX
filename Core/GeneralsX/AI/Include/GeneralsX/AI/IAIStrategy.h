@@ -23,6 +23,9 @@
 #ifndef _GENERALSX_AI_IAISTRATEGY_H_
 #define _GENERALSX_AI_IAISTRATEGY_H_
 
+#include "Lib/BaseType.h"
+#include "Precompiled/CppMacros.h"
+
 class AIPlayer;
 class AISkirmishPlayer;
 class Object;
@@ -70,7 +73,7 @@ public:
 	virtual Bool shouldCooperativeRetaliate() const = 0;
 	virtual Bool shouldCheckCurrentBuildPlan() const = 0;
 	virtual ScienceAction evaluateSciencePurchase( const Player &player, ScienceType science ) const = 0;
-	virtual void adjustTeamTimer( Int cash, Int &teamTimer, Bool isSkirmish ) const = 0;
+	virtual void adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const = 0;
 	virtual Bool shouldAllowGatheringWorkerFallback() const = 0;
 	virtual Bool usesFogFilteredSuperweapons() const = 0;
 

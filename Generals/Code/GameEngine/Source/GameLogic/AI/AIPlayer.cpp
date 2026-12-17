@@ -50,6 +50,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/AIPlayer.h"
 #include "GeneralsX/AI/AIStrategyFactory.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameLogic/TeamRecruitment.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/AI.h"
@@ -126,8 +127,9 @@ void AIPlayer::setAIStrategy(GeneralsX::AI::AIStrategyType type)
 {
 	if (m_aiStrategy && m_aiStrategy->getType() == type)
 		return;
+	GeneralsX::AI::IAIStrategy *next = GeneralsX::AI::createStrategy(type);
 	delete m_aiStrategy;
-	m_aiStrategy = GeneralsX::AI::createStrategy(type);
+	m_aiStrategy = next;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -3102,6 +3104,7 @@ void AIPlayer::crc( Xfer *xfer )
 	* 1: Initial version
 	* 2: added m_teamSeconds delay.
 	* 3: Added m_curWarehouseID.
+	* 4: Persist versioned modular AIStrategyType ID.
 	* 1: Reset back to 1 with major save file changes.
 */
 // ------------------------------------------------------------------------------------------------
@@ -3109,7 +3112,7 @@ void AIPlayer::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 3;
+	XferVersion currentVersion = 4;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -3270,7 +3273,27 @@ void AIPlayer::xfer( Xfer *xfer )
 	xfer->xferBool( &m_dozerIsRepairing );
 	xfer->xferInt( &m_bridgeTimer );
 
-	if( version >= 2 )
+	if( version >= 4 )
+	{
+		Int strategyId = m_aiStrategy ? (Int)m_aiStrategy->getType() : (Int)GeneralsX::AI::AIStrategyType::Retail;
+		xfer->xferInt( &strategyId );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			const GeneralsX::AI::AIStrategyType strategyType = (GeneralsX::AI::AIStrategyType)strategyId;
+			if( strategyType != GeneralsX::AI::AIStrategyType::Retail &&
+				GeneralsX::AI::findAIStrategyByType( strategyType ) == nullptr )
+			{
+				DEBUG_CRASH(( "AIPlayer::xfer - unknown AI strategy ID %d", strategyId ));
+				throw SC_INVALID_DATA;
+			}
+			setAIStrategy( strategyType );
+		}
+		if( m_aiStrategy )
+			m_aiStrategy->xferPlayerState( xfer, version );
+		else
+			GeneralsX::AI::xferDefaultPlayerState( xfer, version );
+	}
+	else if( version >= 2 )
 	{
 		Bool isMaverick = isMaverickAI();
 		xfer->xferBool( &isMaverick );

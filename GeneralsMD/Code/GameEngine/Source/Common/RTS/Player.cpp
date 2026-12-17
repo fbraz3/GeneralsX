@@ -889,6 +889,7 @@ void Player::initFromDict(const Dict* d)
 		if (m_ai)
 		{
 			m_ai->setAIDifficulty(difficulty);
+			// GeneralsX @refactor fbraz3 17/12/2026 Select modular AI strategy ID with precedence over legacy skirmishMaverickAI flag
 			Bool strategyExists = false;
 			Int strategyInt = d->getInt(TheKey_skirmishAIStrategy, &strategyExists);
 			if (strategyExists)

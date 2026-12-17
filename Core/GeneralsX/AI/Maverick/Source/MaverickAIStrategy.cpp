@@ -259,9 +259,9 @@ ScienceAction MaverickAIStrategy::evaluateSciencePurchase( const Player &player,
 	return ScienceAction::Consider;
 }
 
-void MaverickAIStrategy::adjustTeamTimer( Int cash, Int &teamTimer, Bool isSkirmish ) const
+void MaverickAIStrategy::adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const
 {
-	if( cash >= 3000 )
+	if( cash >= 3000u )
 	{
 		const Int cap = isSkirmish ? LOGICFRAMES_PER_SECOND : (2 * LOGICFRAMES_PER_SECOND);
 		if( teamTimer > cap )
