@@ -198,16 +198,37 @@ private:
 template <class SUBSYSTEM>
 void initSubsystem(SUBSYSTEM *&ref, SUBSYSTEM *sys, const char *path1 = nullptr, const char *path2 = nullptr)
 {
-	// Only files that exist: a reduced data set has no Default\ folder and fewer INI files.
-	auto exists = [](const char *p) { return p && TheFileSystem->doesFileExist(p); };
-	for (const char *p : {path1, path2})
-	{
-		if (p && !exists(p))
-			MapEditorEngine::report(std::string("skipped (missing): ") + p);
-	}
+	// Only files or directories that exist: a reduced data set has no Default\ folder and fewer INI files.
+	// GeneralsX @bugfix Meeseeks 17/12/2026 Match INI::loadFileDirectory lookup so INI stems and directories (e.g. Data\INI\Object) inside .big archives are not skipped.
+	auto exists = [](const char *p) {
+		if (!p || !p[0])
+			return false;
+		if (TheFileSystem->doesFileExist(p))
+			return true;
+		AsciiString iniDir(p);
+		AsciiString iniFile(p);
+		const char ext[] = ".ini";
+		if (iniDir.endsWithNoCase(ext))
+			iniDir.truncateBy(static_cast<Int>(sizeof(ext) - 1));
+		if (!iniFile.endsWithNoCase(ext))
+			iniFile.concat(ext);
+		if (TheFileSystem->doesFileExist(iniFile.str()))
+			return true;
+		if (!iniDir.endsWith("\\") && !iniDir.endsWith("/"))
+			iniDir.concat('\\');
+		FilenameList files;
+		TheFileSystem->getFileListInDirectory(iniDir, "*.ini", files, TRUE);
+		return !files.empty();
+	};
+	const bool has1 = exists(path1);
+	const bool has2 = exists(path2);
+	if (path1 && !has1)
+		MapEditorEngine::report(std::string("skipped (missing): ") + path1);
+	if (path2 && !has2)
+		MapEditorEngine::report(std::string("skipped (missing): ") + path2);
 	s_step = std::string(path1 ? path1 : path2 ? path2 : "subsystem init");
 	ref = sys;
-	s_subsystems->initSubsystem(sys, exists(path1) ? path1 : nullptr, exists(path2) ? path2 : nullptr, nullptr, AsciiString::TheEmptyString);
+	s_subsystems->initSubsystem(sys, has1 ? path1 : nullptr, has2 ? path2 : nullptr, nullptr, AsciiString::TheEmptyString);
 }
 
 class StepTimer
