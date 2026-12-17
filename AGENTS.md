@@ -297,5 +297,6 @@ The `**` at applyTo means all files, you MUST load it everytime.
 | [.github/instructions/scripts.instructions.md](.github/instructions/scripts.instructions.md) | `scripts/**` | Script organization and naming |
 | [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
 | [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
+| [.github/instructions/ai-strategies.instructions.md](.github/instructions/ai-strategies.instructions.md) | `Core/GeneralsX/AI/**,**/GameLogic/AI/AIPlayer.{h,cpp},**/GameLogic/AI/AISkirmishPlayer.{h,cpp},Core/GameEngine/Include/GameClient/ChallengeGenerals.h,Core/GameEngine/Source/GameNetwork/GameInfo.cpp` | Modular AI strategy interfaces, descriptor registry, determinism, and save/network rules |
 
 Update this table when instruction files are added, removed, or renamed.
