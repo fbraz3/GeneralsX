@@ -52,9 +52,6 @@
 #include "Common/GlobalData.h"
 #include "Common/MessageStream.h"
 #include <SDL3/SDL.h>
-#ifndef _WIN32
-#include <SDL3/SDL_vulkan.h>
-#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

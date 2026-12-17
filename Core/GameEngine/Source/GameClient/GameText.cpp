@@ -1651,6 +1651,30 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_audioDriverNote;
 		}
 
+		if ( stricmp(label, "GUI:GraphicsDriverLabel") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_graphicsDriverLabel(L"GRAPHICS DRIVER");
+			return s_graphicsDriverLabel;
+		}
+
+		if ( stricmp(label, "GUI:GraphicsDriverActive") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_graphicsDriverActive(L"Active Driver");
+			return s_graphicsDriverActive;
+		}
+
+		if ( stricmp(label, "GUI:GraphicsDriverRestartNote") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_graphicsDriverNote(L"Changing the graphics driver requires restarting the game.");
+			return s_graphicsDriverNote;
+		}
+
 		if ( stricmp(label, "GUI:ControlsOptions") == 0 )
 		{
 			if ( exists )

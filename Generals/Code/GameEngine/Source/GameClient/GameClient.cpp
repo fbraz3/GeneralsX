@@ -227,8 +227,6 @@ GameClient::~GameClient()
 void GameClient::init()
 {
 
-	setFrameRate(MSEC_PER_LOGICFRAME_REAL);		// from GameCommon.h... tell W3D what our expected framerate is
-
 	INI ini;
 	// Load the DrawGroupInfo here, before the Display Manager is loaded.
 	ini.loadFileDirectory("Data\\INI\\DrawGroupInfo", INI_LOAD_OVERWRITE, nullptr);

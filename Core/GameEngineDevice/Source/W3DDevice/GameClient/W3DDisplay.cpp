@@ -113,6 +113,8 @@ static void drawFramerateBar();
 #include "WW3D2/textureloader.h"
 #include "WW3D2/mesh.h"
 #include "WW3D2/hlod.h"
+#include "Common/OptionPreferences.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "WW3D2/meshmatdesc.h"
 #include "WW3D2/meshmdl.h"
 #include "WW3D2/rddesc.h"
@@ -1027,6 +1029,12 @@ void W3DDisplay::init()
 		DX8Wrapper::Set_Display_Size_Provider(SDL3_GetNativeDisplaySize, SDL3_GetWindowSizeInPixels);
 #endif
 
+		// Sync configured graphics driver from Options.ini once GlobalData user-data path is ready.
+		if (!TheGlobalData->getPath_UserData().isEmpty()) {
+			OptionPreferences prefs;
+			GeneralsX::Graphics::setConfiguredGraphicsDriver(prefs.getGraphicsDriver().str());
+		}
+
 		// GeneralsX @bugfix felipebraz 16/02/2026 Add detailed WW3D init logging
 		fprintf(stderr, "DEBUG: About to call WW3D::Init() with ApplicationHWnd=%p\n", ApplicationHWnd);
 		WW3DErrorType ww3d_result = WW3D::Init( ApplicationHWnd );
@@ -1044,7 +1052,8 @@ void W3DDisplay::init()
 		fprintf(stderr, "DEBUG: WW3D::Init() returned: %d (%s)\n", ww3d_result, error_name);
 
 		if (ww3d_result != WW3D_ERROR_OK) {
-			fprintf(stderr, "ERROR: WW3D::Init() failed with %s - DirectX8/DXVK initialization error\n", error_name);
+			fprintf(stderr, "ERROR: WW3D::Init() failed with %s - graphics driver (%s) initialization error\n",
+				error_name, GeneralsX::Graphics::getActiveGraphicsDriverName());
 			throw ERROR_INVALID_D3D;	//failed to initialize.  User probably doesn't have DX 8.1
 		}
 
@@ -2313,12 +2322,13 @@ AGAIN:
 			// of this loop, which keep moving the camera while the time is frozen for a camera movement.
 			if (!viewsUpdated)
 			{
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-				// GeneralsX @bugfix Codex 26/11/2026 Sample and pace each frozen cinematic render just like an outer frame.
-				if (TheFramePacer->getActualLogicTimeScaleFps(FramePacer::IgnoreFrozenTime) <= 0)
-					break;
-				TheFramePacer->update();
-#endif
+				if (getSimulationRate() == 60)
+				{
+					// GeneralsX @bugfix Codex 26/11/2026 Sample and pace each frozen cinematic render just like an outer frame.
+					if (TheFramePacer->getActualLogicTimeScaleFps(FramePacer::IgnoreFrozenTime) <= 0)
+						break;
+					TheFramePacer->update();
+				}
 				updateViews();
 			}
 
@@ -2333,10 +2343,8 @@ AGAIN:
 			if (TheW3DProjectedShadowManager)
 				TheW3DProjectedShadowManager->updateRenderTargetTextures();
 		}
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-		else if (!viewsUpdated)
+		else if (getSimulationRate() == 60 && !viewsUpdated)
 			break; // The outer loop services the window until the device can advance the camera again.
-#endif
 
 		viewsUpdated = FALSE;
 		// Switch to offscreen RT AFTER pre-render (shadows/water) completes, BEFORE main render.

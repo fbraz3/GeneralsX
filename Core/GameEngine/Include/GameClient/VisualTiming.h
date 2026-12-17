@@ -15,7 +15,7 @@ inline Int takeScriptedCameraFrames(Real elapsedFrames, double &remainder)
 }
 
 // GeneralsX @bugfix Codex 26/11/2026 Reverse and damp the camera shake once per authored frame.
-constexpr bool isCameraShakeFrame(UnsignedInt frame)
+inline bool isCameraShakeFrame(UnsignedInt frame)
 {
 	return frame % logicFramesFromBaseFrames(1) == 0;
 }

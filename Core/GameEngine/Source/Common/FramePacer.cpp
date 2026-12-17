@@ -28,6 +28,31 @@
 #include "GameNetwork/NetworkInterface.h"
 
 
+namespace
+{
+Int nativeRate = DefaultSimulationRate;
+Real framesPerMillisecond = Real(DefaultSimulationRate) / Real(MSEC_PER_SECOND);
+Real millisecondsPerFrame = Real(MSEC_PER_SECOND) / Real(DefaultSimulationRate);
+Real framesPerSecond = Real(DefaultSimulationRate);
+Real secondsPerFrame = 1.0f / Real(DefaultSimulationRate);
+} // namespace
+
+Int const& LOGICFRAMES_PER_SECOND = nativeRate;
+Real const& LOGICFRAMES_PER_MSEC_REAL = framesPerMillisecond;
+Real const& MSEC_PER_LOGICFRAME_REAL = millisecondsPerFrame;
+Real const& LOGICFRAMES_PER_SECONDS_REAL = framesPerSecond;
+Real const& SECONDS_PER_LOGICFRAME_REAL = secondsPerFrame;
+
+// GeneralsX @feature Captain97r 05/12/2026 Change native simulation units only when starting or clearing a world.
+void prepareSimulationRateForGame(Int rate)
+{
+	nativeRate = rate == 60 ? 60 : BaseFps;
+	framesPerMillisecond = Real(nativeRate) / Real(MSEC_PER_SECOND);
+	millisecondsPerFrame = Real(MSEC_PER_SECOND) / nativeRate;
+	framesPerSecond = Real(nativeRate);
+	secondsPerFrame = 1.0f / nativeRate;
+}
+
 FramePacer* TheFramePacer = nullptr;
 
 FramePacer::FramePacer()
@@ -91,9 +116,7 @@ void FramePacer::reset()
 	m_frameRateLimit.reset();
 	m_updateTime = 1.0f / (Real)getActualFramesPerSecondLimit();
 	m_logicFramePhase = 1.0f;
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	m_pendingOfflineFrames = 0.0;
-#endif
 }
 
 void FramePacer::setFramesPerSecondLimit( Int fps )
@@ -197,15 +220,10 @@ void FramePacer::setLogicTimeScaleFps( Int fps )
 void FramePacer::configureGameLogicRate(Int fps)
 {
 	setLogicTimeScaleFps(fps);
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	m_pendingOfflineFrames = 0.0;
-	enableLogicTimeScale(TRUE);
-#else
-	enableLogicTimeScale(fps < getFramesPerSecondLimit());
-#endif
+	enableLogicTimeScale(getSimulationRate() == 60 || fps < getFramesPerSecondLimit());
 }
 
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 // GeneralsX @bugfix Codex 23/11/2026 Keep speed hotkeys usable when normal play needs multiple ticks per render.
 void FramePacer::changeOfflineLogicTimeScale(FpsValueChange change)
 {
@@ -251,7 +269,6 @@ Int FramePacer::takeOfflineLogicFrames(Bool fastMode)
 	return due;
 }
 
-#endif
 
 Int FramePacer::getLogicTimeScaleFps() const
 {
@@ -307,13 +324,16 @@ Real FramePacer::getActualLogicTimeScaleRatio(LogicTimeQueryFlags flags) const
 
 Real FramePacer::getActualLogicTimeScaleOverFpsRatio(LogicTimeQueryFlags flags) const
 {
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	// Network lockstep grants at most one update per render iteration.
-	const Real limit = TheNetwork || !m_enableLogicTimeScale ? 1.0f : Real(MaxCatchUpFrames);
-	return min(limit, Real(getActualLogicTimeScaleFps(flags)) * m_updateTime);
-#else
-	return min(1.0f, (Real)getActualLogicTimeScaleFps(flags) / getUpdateFps());
-#endif
+	if (getSimulationRate() == 60)
+	{
+		// Network lockstep grants at most one update per render iteration.
+		const Real limit = TheNetwork || !m_enableLogicTimeScale ? 1.0f : Real(MaxCatchUpFrames);
+		return min(limit, Real(getActualLogicTimeScaleFps(flags)) * m_updateTime);
+	}
+	else
+	{
+		return min(1.0f, (Real)getActualLogicTimeScaleFps(flags) / getUpdateFps());
+	}
 }
 
 Real FramePacer::getLogicTimeStepSeconds(LogicTimeQueryFlags flags) const

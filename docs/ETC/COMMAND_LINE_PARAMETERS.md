@@ -30,7 +30,7 @@ Common command line parameters for `GeneralsX` (Generals) and `GeneralsXZH` (Zer
 
 | Parameter | Description | Example |
 |-----------|-------------|---------|
-| `-replay <file>` | Play a replay file | `./GeneralsXZH -replay match.rep` |
+| `-replay <file>` | Play at the recorded simulation rate. Repeat to play several files in sequence. | `./GeneralsXZH -replay match.rep` |
 | `-jobs <count>` | Number of parallel replay jobs | `./GeneralsXZH -jobs 4 -replay *.rep` |
 | `-headless` | Run without graphics (replay testing) | `./GeneralsXZH -headless -replay *.rep` |
 

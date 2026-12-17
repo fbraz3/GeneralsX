@@ -21,7 +21,7 @@ if (WIN32)
     add_subdirectory(DbgHelp)
     add_subdirectory(Usp10)
     # GeneralsX @build Copilot 25/11/2026 Static d3d8to9 compatibility fallback for Windows x64
-    if (MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if (SAGE_GFX_D3D8TO9)
         add_subdirectory(d3d8to9)
     endif()
 else()

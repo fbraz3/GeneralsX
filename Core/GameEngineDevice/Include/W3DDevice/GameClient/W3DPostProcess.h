@@ -39,10 +39,11 @@ public:
 	virtual void update() override;
 
 	// DX8_CleanupHook interface
-	virtual void ReleaseResources() override { releaseResources(); }
-	virtual void ReAcquireResources() override {}
+	virtual void ReleaseResources() override { releaseResources(); releaseShaders(); }
+	virtual void ReAcquireResources() override { initShaders(); }
 
 	void releaseResources();
+	void releaseShaders();
 	bool reacquireResources();
 
 	// Called in W3DDisplay::draw() right before 3D world rendering begins
