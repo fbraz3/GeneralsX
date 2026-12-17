@@ -898,16 +898,9 @@ RHI::GfxSwapchainDesc D3D8Device::buildSwapchainDesc(const D3DPRESENT_PARAMETERS
 	desc.height = params.BackBufferHeight ? params.BackBufferHeight : (info.defaultDisplayMode.height ? info.defaultDisplayMode.height : 768U);
 	desc.sampleCount = (params.MultiSampleType == D3DMULTISAMPLE_4_SAMPLES && info.supportsMSAA4x) ? 4U : 1U;
 	desc.windowed = params.Windowed != FALSE;
-	if (params.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_ONE ||
-		params.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_TWO ||
-		params.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_THREE)
-	{
-		desc.presentInterval = 1U;
-	}
-	else
-	{
-		desc.presentInterval = 0U;
-	}
+	// GeneralsX @bugfix fbraz3 17/12/2026 Enable VSync by default for D3DPRESENT_INTERVAL_DEFAULT across all RHI backends.
+	// Only D3DPRESENT_INTERVAL_IMMEDIATE disables VSync.
+	desc.presentInterval = (params.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE) ? 0U : 1U;
 	return desc;
 }
 

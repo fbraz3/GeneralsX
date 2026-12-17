@@ -177,11 +177,17 @@ void ConvertPresentParameters(D3DPRESENT_PARAMETERS8 &Input, D3DPRESENT_PARAMETE
 	{
 		Output.FullScreen_RefreshRateInHz = 0;
 
-		// GeneralsX @bugfix fbraz3 17/12/2026 Respect explicit PresentationInterval when Windowed=TRUE (SDL3 fullscreen mode).
-		// Fall back to D3D8's windowed immediate presentation only when D3DPRESENT_INTERVAL_DEFAULT is requested.
-		Output.PresentationInterval = (Input.FullScreen_PresentationInterval != D3DPRESENT_INTERVAL_DEFAULT)
-			? Input.FullScreen_PresentationInterval
-			: D3DPRESENT_INTERVAL_IMMEDIATE;
+		// GeneralsX @bugfix fbraz3 17/12/2026 Respect explicit D3D9-valid windowed intervals (ONE / IMMEDIATE) when Windowed=TRUE.
+		// Fall back to D3DPRESENT_INTERVAL_IMMEDIATE for D3DPRESENT_INTERVAL_DEFAULT and fullscreen-only intervals (TWO/THREE/FOUR).
+		if (Input.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_ONE ||
+			Input.FullScreen_PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE)
+		{
+			Output.PresentationInterval = Input.FullScreen_PresentationInterval;
+		}
+		else
+		{
+			Output.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+		}
 	}
 	else
 	{
