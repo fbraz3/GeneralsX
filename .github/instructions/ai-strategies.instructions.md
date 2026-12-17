@@ -1,5 +1,5 @@
 ---
-applyTo: 'Core/GeneralsX/AI/**,**/GameLogic/AI/AIPlayer.{h,cpp},**/GameLogic/AI/AISkirmishPlayer.{h,cpp},Core/GameEngine/Include/GameClient/ChallengeGenerals.h,Core/GameEngine/Source/GameNetwork/GameInfo.cpp'
+applyTo: 'Core/GeneralsX/AI/**,**/GameLogic/AIPlayer.h,**/GameLogic/AISkirmishPlayer.h,**/GameLogic/AI/AIPlayer.cpp,**/GameLogic/AI/AISkirmishPlayer.cpp,Core/GameEngine/Include/GameClient/ChallengeGenerals.h,Core/GameEngine/Source/GameNetwork/GameInfo.cpp'
 ---
 
 # Modular AI Strategy Architecture (`Core/GeneralsX/AI/`)
@@ -63,7 +63,7 @@ Core/GeneralsX/
 ## Checklist: Adding a New AI Strategy
 
 1. Add a new enumerator to `GeneralsX::AI::AIStrategyType` in `Core/GeneralsX/AI/Include/GeneralsX/AI/IAIStrategy.h`.
-2. If selectable in Skirmish/LAN/Online, append a new `SlotState` enumerator at the end of `enum SlotState` in `Core/GameEngine/Include/GameNetwork/GameInfo.h` and assign a unique unused `wireCode` (avoid `'E'`, `'M'`, `'H'`, `'X'`, `'O'`).
+2. If selectable in Skirmish/LAN/Online, append a new `SlotState` enumerator at the end of `enum SlotState` in `Core/GameEngine/Include/GameNetwork/GameInfo.h` and assign a unique unused `wireCode` (avoid `'E'`, `'M'`, `'H'`, `'X'`, `'O'`, and `GameInfo.cpp` delimiters `','` and `':'`).
 3. Create `Core/GeneralsX/AI/<Name>/{CMakeLists.txt,Include/GeneralsX/AI/<Name>/,Source/}` implementing `IAIStrategy` and exporting `const AIStrategyDescriptor &get<Name>Descriptor()`.
-4. Link `corei_generalsx_ai_<name>_private` into `corei_generalsx_ai_private` in `Core/GeneralsX/AI/CMakeLists.txt` and add `&get<Name>Descriptor()` to `getRegisteredAIStrategies()` in `Core/GeneralsX/AI/Source/AIStrategyFactory.cpp`.
+4. Add `add_subdirectory(<Name>)` and link `corei_generalsx_ai_<name>_private` into `corei_generalsx_ai_private` in `Core/GeneralsX/AI/CMakeLists.txt`, then register `&get<Name>Descriptor()` in `getRegisteredAIStrategies()` inside `Core/GeneralsX/AI/Source/AIStrategyFactory.cpp`.
 5. Verify both `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) build cleanly, and confirm `AIPlayer::xfer` / `CampaignManager::xfer` round-trip the new strategy ID.
