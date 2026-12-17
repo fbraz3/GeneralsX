@@ -115,7 +115,7 @@ assert_missing "ZH_Generals is not duplicated inside GeneralsZH" "${HOME1}/Gener
 assert_output "Language reported" "english (EnglishZH.big)"
 assert_output "Result is ready" "Result: ready, with 0 warning(s)."
 assert_equals "Copied content matches" "zero hour INIZH.big" "$(cat "${HOME1}/GeneralsX/GeneralsZH/INIZH.big")"
-assert_equals "No temporary files left" "" "$(find "${HOME1}/GeneralsX" -name '*.partial')"
+assert_equals "No temporary files left" "" "$(find "${HOME1}/GeneralsX" -name '*.setup-assets.*')"
 assert_equals "Source is untouched" "13" "$(find "${LIB1}/steamapps/common/${ZH_FOLDER}" -type f | wc -l | tr -d ' ')"
 
 # Test 2: a second run copies nothing
@@ -308,7 +308,36 @@ mkdir -p "$HOME21"
 run_setup "$HOME21" --from "$SRC15" --generals-from "${SRC15}/ZH_Generals"
 assert_equals "--generals-from: exit code" "0" "$STATUS"
 assert_file "--generals-from: base game copied" "${HOME21}/GeneralsX/Generals/INI.big"
-assert_equals "--generals-from: no probe file left" "" "$(find "${HOME21}/GeneralsX" -name '.setup-assets.probe')"
+assert_equals "--generals-from: no probe file left" "" "$(find "${HOME21}/GeneralsX" -name '.setup-assets.probe*')"
+
+# Test 22: archives that are links in the source are copied as real files
+HOME22="${TEST_DIR}/home22"
+SRC22="${TEST_DIR}/source22"
+STORE22="${TEST_DIR}/store22"
+mkdir -p "$HOME22" "$STORE22"
+make_zh_folder "$SRC22"
+for name in INIZH.big W3DZH.big TexturesZH.big MapsZH.big AudioZH.big TerrainZH.big EnglishZH.big; do
+  mv "${SRC22}/${name}" "${STORE22}/${name}"
+  ln -s "${STORE22}/${name}" "${SRC22}/${name}"
+done
+run_setup "$HOME22" --from "$SRC22"
+assert_equals "Linked source archives: exit code" "0" "$STATUS"
+assert_output "Linked source archives: Zero Hour is set up" "english (EnglishZH.big)"
+assert_equals "Linked source archives: copied as a real file" "zero hour INIZH.big" "$(cat "${HOME22}/GeneralsX/GeneralsZH/INIZH.big")"
+assert_equals "Linked source archives: the copy is not a link" "" "$(find "${HOME22}/GeneralsX" -type l)"
+run_setup "$HOME22" --from "$SRC22"
+assert_output "Linked source archives: second run copies nothing" "Nothing to copy: 13 file(s) are already in place."
+
+# Test 23: files in the target that carry the script's temporary names are kept
+HOME23="${TEST_DIR}/home23"
+mkdir -p "${HOME23}/GeneralsX/GeneralsZH"
+printf 'mine' > "${HOME23}/GeneralsX/GeneralsZH/.setup-assets.probe"
+printf 'mine' > "${HOME23}/GeneralsX/GeneralsZH/INIZH.big.setup-assets.partial"
+run_setup "$HOME23" --from "$SRC15"
+assert_equals "Files with temporary names: exit code" "0" "$STATUS"
+assert_equals "Files with temporary names: probe name kept" "mine" "$(cat "${HOME23}/GeneralsX/GeneralsZH/.setup-assets.probe")"
+assert_equals "Files with temporary names: partial name kept" "mine" "$(cat "${HOME23}/GeneralsX/GeneralsZH/INIZH.big.setup-assets.partial")"
+assert_equals "Copied files keep the permissions of the source" "$(stat -c %a "${SRC15}/INIZH.big" 2>/dev/null || stat -f %Lp "${SRC15}/INIZH.big")" "$(stat -c %a "${HOME23}/GeneralsX/GeneralsZH/INIZH.big" 2>/dev/null || stat -f %Lp "${HOME23}/GeneralsX/GeneralsZH/INIZH.big")"
 
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"

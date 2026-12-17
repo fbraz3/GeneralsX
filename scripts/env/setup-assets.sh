@@ -90,6 +90,16 @@ file_mtime() {
     stat -c %y "$1" 2>/dev/null || stat -f %Fm "$1" 2>/dev/null
 }
 
+# The same two for a source file. A linked source file counts as the file it
+# leads to, because that is what gets copied.
+source_size() {
+    stat -L -c %s "$1" 2>/dev/null || stat -L -f %z "$1" 2>/dev/null
+}
+
+source_mtime() {
+    stat -L -c %y "$1" 2>/dev/null || stat -L -f %Fm "$1" 2>/dev/null
+}
+
 # Prints the first entry in directory $1 whose name matches $2 without regard
 # to case. $3 is the kind wanted: f for a file, d for a folder. Links are
 # followed, so a link to a file is a file, and a folder named like an archive
@@ -139,7 +149,7 @@ resolve_file() {
 # bytes decide.
 same_content() {
     [ "$(file_size "$2")" = "$3" ] || return 1
-    if [ "$(file_mtime "$1")" = "$(file_mtime "$2")" ]; then
+    if [ "$(source_mtime "$1")" = "$(file_mtime "$2")" ]; then
         return 0
     fi
     cmp -s "$1" "$2"
@@ -236,13 +246,15 @@ HELP
 #   $1 source dir   $2 target dir   $3 top-level folder to leave out, or empty
 plan_tree() {
     local src="$1" dst="$2" exclude="$3" rel size target
-    ( cd "${src}" && find . -type f -print ) > "${WORK_DIR}/files" || return 1
+    # -L: a linked file or folder in the source is copied as what it leads to,
+    # the same way the source folder was recognized.
+    ( cd "${src}" && find -L . -type f -print ) > "${WORK_DIR}/files" || return 1
     while IFS= read -r rel; do
         rel="${rel#./}"
         if [ -n "${exclude}" ]; then
             case "${rel}" in "${exclude}/"*) continue ;; esac
         fi
-        size="$(file_size "${src}/${rel}")"
+        size="$(source_size "${src}/${rel}")"
         [ -n "${size}" ] || size=0
         target="${dst}/${rel}"
         if [ -d "${target}" ]; then
@@ -267,14 +279,14 @@ plan_tree() {
 }
 
 # Copies one file under a temporary name, then renames it, so a file with its
-# final name is always complete.
+# final name is always complete. The temporary name is new every time, so no
+# file that is already in the target is touched.
 copy_file() {
     local src="$1" target="$2" size="$3" partial copied
-    partial="${target}${PARTIAL_SUFFIX}"
     # mv would put the file inside a folder that has the target's name.
     [ ! -d "${target}" ] || return 1
     mkdir -p "$(dirname "${target}")" || return 1
-    rm -f "${partial}"
+    partial="$(mktemp "${target}${PARTIAL_SUFFIX}.XXXXXX")" || return 1
     if [ "${CP_REFLINK}" -eq 1 ]; then
         cp -p --reflink=auto "${src}" "${partial}" || { rm -f "${partial}"; return 1; }
     else
@@ -332,10 +344,10 @@ check_target_dirs() {
 # blocks with the source. Tries one planned file for real instead of guessing
 # from the filesystem type.
 shares_blocks() {
-    local rel probe="$2/.setup-assets.probe" shared=1
+    local rel probe shared=1
     rel="$(PLAN_SRC="$1" awk -F '\t' '$2 == ENVIRON["PLAN_SRC"] { print $4; exit }' "${WORK_DIR}/plan")"
     mkdir -p "$2" || return 1
-    rm -f "${probe}"
+    probe="$(mktemp "$2/.setup-assets.probe.XXXXXX")" || return 1
     if cp --reflink=always "$1/${rel}" "${probe}" 2>/dev/null; then
         shared=0
     fi
@@ -426,9 +438,9 @@ check_archives() {
             esac
         fi
     done < "${WORK_DIR}/archives"
-    find "${dir}" -type f -name "*${PARTIAL_SUFFIX}" 2>/dev/null > "${WORK_DIR}/partials"
+    find "${dir}" -type f -name "*${PARTIAL_SUFFIX}.*" 2>/dev/null > "${WORK_DIR}/partials"
     while IFS= read -r entry; do
-        warn "${entry} is left over from an interrupted copy. Run the setup again."
+        warn "${entry} is left over from an interrupted copy. Delete it and run the setup again."
     done < "${WORK_DIR}/partials"
     if [ ! -w "${dir}" ]; then
         warn "${dir} is not writable. The Flatpak launcher places generalsx.big in it at every start."
