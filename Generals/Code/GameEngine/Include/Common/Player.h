@@ -60,6 +60,7 @@
 #include "Common/ScoreKeeper.h"
 #include "Common/Team.h"
 #include "Common/Upgrade.h"
+#include "GeneralsX/AI/IAIStrategy.h"
 
 // ----------------------------------------------------------------------------------------------
 
@@ -456,6 +457,7 @@ public:
 
 	// GeneralsX @feature fbraz3 12/05/2026 Enable or disable Maverick AI on this player's AI controller
 	void setMaverickAIPlayer(Bool isMaverick);
+	void setAIStrategyType(GeneralsX::AI::AIStrategyType type);
 
 	/// Have the ai check for bridges.
 	virtual Bool checkBridges(Object *unit, Waypoint *way);

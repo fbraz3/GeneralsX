@@ -45,6 +45,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/AISkirmishPlayer.h"
+#include "GeneralsX/AI/AIStrategyFactory.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
@@ -78,9 +79,7 @@ m_curLeftFlankRightDefenseAngle(0),
 m_curRightFlankLeftDefenseAngle(0),
 m_curRightFlankRightDefenseAngle(0),
 m_frameToCheckEnemy(0),
-m_currentEnemy(nullptr),
-m_hopelessSinceFrame(0),
-m_surrenderFrame(0)
+m_currentEnemy(nullptr)
 
 {
 	m_frameLastBuildingBuilt = TheGameLogic->getFrame();
@@ -220,7 +219,7 @@ void AISkirmishPlayer::processBaseBuilding()
 				}
 				continue;
 			}
-			const ThingTemplate *templateToCheck = isMaverickAI() ? curPlan : bldgPlan;
+			const ThingTemplate *templateToCheck = (m_aiStrategy && m_aiStrategy->shouldCheckCurrentBuildPlan()) ? curPlan : bldgPlan;
 			if (TheBuildAssistant->canMakeUnit(dozer, templateToCheck)!=CANMAKE_OK) {
 				if (info->isBuildable()) {
 					AsciiString bldgName = info->getTemplateName();
@@ -503,21 +502,8 @@ void AISkirmishPlayer::acquireEnemy()
 			Real curDistSqr = sqr(enemyPos.x-m_baseCenter.x) + sqr(enemyPos.y-m_baseCenter.y);
 
 			// GeneralsX @bugfix fbraz3 28/11/2026 Preserve exact retail acquireEnemy scoring for non-Maverick AIs (fixes 6p replay CRC regression from #463)
-			if (isMaverickAI()) {
-				Bool alreadyTargeted = FALSE;
-				const Bool attackingMe = curPlayer->isSkirmishAIPlayer() && (curPlayer->getCurrentEnemy() == m_player);
-				Int k;
-				for (k=0; k<ThePlayerList->getPlayerCount(); k++) {
-					if (k==i) continue;  // don't count self.
-					Player *somePlayer = ThePlayerList->getNthPlayer(k);
-					if (somePlayer->isSkirmishAIPlayer() && (somePlayer->getCurrentEnemy()==curPlayer)) {
-						if (m_player->getRelationship(somePlayer->getDefaultTeam()) == ALLIES) {
-							alreadyTargeted = TRUE;
-						}
-					}
-				}
-				// GeneralsX @feature fbraz3 25/11/2026 Maverick Army converges on allied targets and finishes crippled foes
-				curDistSqr = aiEnemyCost(curDistSqr, inBadShape, alreadyTargeted, attackingMe, TRUE);
+			if (m_aiStrategy) {
+				curDistSqr = m_aiStrategy->scoreEnemyForAcquire(*this, curPlayer, curDistSqr, inBadShape);
 			} else {
 				//Fudge for in bad shape.	 If an enemy is crippled, concentrate on the other ones.
 				if (inBadShape) {
@@ -947,8 +933,8 @@ void AISkirmishPlayer::doTeamBuilding()
 				m_teamTimer = 3*LOGICFRAMES_PER_SECOND;
 			}
 			// GeneralsX @feature fbraz3 01/12/2026 Spend surplus cash into combat blobs faster in Skirmish
-			if (isMaverickAI() && m_player->getMoney()->countMoney() >= 3000 && m_teamTimer > LOGICFRAMES_PER_SECOND) {
-				m_teamTimer = LOGICFRAMES_PER_SECOND;
+			if (m_aiStrategy) {
+				m_aiStrategy->adjustTeamTimer(m_player->getMoney()->countMoney(), m_teamTimer, TRUE);
 			}
 		}
 
@@ -973,131 +959,10 @@ void AISkirmishPlayer::doTeamBuilding()
 void AISkirmishPlayer::update()
 {
 	AIPlayer::update();
-	if (isMaverickAI())
+	if (m_aiStrategy)
 	{
-		doSurrender();
+		m_aiStrategy->onSkirmishUpdate(*this);
 	}
-}
-
-struct MaverickSurrenderTally
-{
-	Int64 value;
-	Int builders;
-};
-
-static void tallyMaverickSurrender( Object *obj, void *userData )
-{
-	if (!obj || obj->isEffectivelyDead())
-		return;
-	MaverickSurrenderTally *tally = (MaverickSurrenderTally *)userData;
-	tally->value += obj->getTemplate()->friend_getBuildCost();
-	if (obj->isKindOf(KINDOF_DOZER))
-		++tally->builders;
-}
-
-static Int64 bankForMaverickSurrender( Player *player )
-{
-	const Money *money = player->getMoney();
-	return money->countMoney();
-}
-
-static Bool isMaverickHopeless( Player *player )
-{
-	MaverickSurrenderTally mine = { 0, 0 };
-	player->iterateObjects(tallyMaverickSurrender, &mine);
-	mine.value += bankForMaverickSurrender(player);
-
-	Int64 strongestEnemy = 0;
-	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
-	{
-		Player *other = ThePlayerList->getNthPlayer(i);
-		if (other == player || !other->isPlayableSide() || other->isPlayerObserver())
-			continue;
-		if (player->getRelationship(other->getDefaultTeam()) != ENEMIES)
-			continue;
-		if (TheVictoryConditions->hasSinglePlayerBeenDefeated(other))
-			continue;
-		MaverickSurrenderTally theirs = { 0, 0 };
-		other->iterateObjects(tallyMaverickSurrender, &theirs);
-		theirs.value += bankForMaverickSurrender(other);
-		if (theirs.value > strongestEnemy)
-			strongestEnemy = theirs.value;
-	}
-
-	const Bool cannotRebuild = !player->hasAnyBuildFacility() && mine.builders == 0 && mine.value < strongestEnemy;
-	const Bool outweighed = mine.value * 100 < strongestEnemy * 8;
-	return cannotRebuild || outweighed;
-}
-
-//----------------------------------------------------------------------------------------------------------
-/**
- * GeneralsX @feature fbraz3 25/11/2026 Maverick Army types GG and surrenders when hopeless in multiplayer,
- * handing remaining funds to a living ally (adapted from CnCGeneralsZH-Reforged).
- */
-void AISkirmishPlayer::doSurrender()
-{
-	if (m_player->isPlayerDead())
-		return;
-
-	const UnsignedInt now = TheGameLogic->getFrame();
-	if (m_surrenderFrame != 0)
-	{
-		if (now >= m_surrenderFrame)
-		{
-			if (!isMaverickHopeless(m_player))
-			{
-				m_hopelessSinceFrame = 0;
-				m_surrenderFrame = 0;
-				return;
-			}
-			// Transfer remaining funds to a living ally before surrendering
-			const UnsignedInt cash = m_player->getMoney()->countMoney();
-			if (cash > 0)
-			{
-				for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
-				{
-					Player *other = ThePlayerList->getNthPlayer(i);
-					if (other != m_player && other->isPlayableSide() && !other->isPlayerDead() &&
-						m_player->getRelationship(other->getDefaultTeam()) == ALLIES)
-					{
-						m_player->getMoney()->withdraw(cash);
-						other->getMoney()->deposit(cash);
-						break;
-					}
-				}
-			}
-			m_player->killPlayer();
-		}
-		return;
-	}
-
-	const UnsignedInt CHECK_FRAMES = 5 * LOGICFRAMES_PER_SECOND;
-	if ((now + 7 * (UnsignedInt)m_player->getPlayerIndex()) % CHECK_FRAMES != 0)
-		return;
-	if (!TheRecorder->isMultiplayer() || !m_player->isPlayableSide())
-		return;
-
-	const UnsignedInt EARLIEST_FRAMES = 10 * 60 * LOGICFRAMES_PER_SECOND;
-	if (now < EARLIEST_FRAMES)
-		return;
-
-	if (!isMaverickHopeless(m_player))
-	{
-		m_hopelessSinceFrame = 0;
-		return;
-	}
-	if (m_hopelessSinceFrame == 0)
-	{
-		m_hopelessSinceFrame = now;
-		return;
-	}
-	if (now - m_hopelessSinceFrame < 60 * LOGICFRAMES_PER_SECOND)
-		return;
-
-	UnicodeString ggMsg;
-	ggMsg.format(L"%s: GG", m_player->getPlayerDisplayName().str());
-	TheInGameUI->message(ggMsg);
-	m_surrenderFrame = now + 2 * LOGICFRAMES_PER_SECOND;
 }
 
 //----------------------------------------------------------------------------------------------------------
@@ -1344,8 +1209,10 @@ void AISkirmishPlayer::xfer( Xfer *xfer )
 
 	if( version >= 2 )
 	{
-		xfer->xferUnsignedInt( &m_hopelessSinceFrame );
-		xfer->xferUnsignedInt( &m_surrenderFrame );
+		if( m_aiStrategy )
+			m_aiStrategy->xferSkirmishState( xfer, version );
+		else
+			GeneralsX::AI::xferDefaultSkirmishState( xfer, version );
 	}
 
 	// front base defense

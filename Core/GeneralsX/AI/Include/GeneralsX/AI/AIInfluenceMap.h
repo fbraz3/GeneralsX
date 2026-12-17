@@ -17,11 +17,12 @@
 */
 
 // GeneralsX @feature fbraz3 27/11/2026 Per-AI tactical influence grid (adapted from CnCGeneralsZH-Reforged)
+// GeneralsX @refactor fbraz3 17/12/2026 Moved into Core/GeneralsX/AI/ for modular AI strategies
 
 #pragma once
 
-#ifndef _AI_INFLUENCE_MAP_H_
-#define _AI_INFLUENCE_MAP_H_
+#ifndef _GENERALSX_AI_INFLUENCE_MAP_H_
+#define _GENERALSX_AI_INFLUENCE_MAP_H_
 
 #include <vector>
 

@@ -54,6 +54,7 @@ int GeneralsXBrowserShouldHoldMatch(void);
 #include "Common/GameEngine.h"
 #include "Common/GameLOD.h"
 #include "Common/GameState.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 
 // GeneralsX @feature Meeseeks 28/08/2026 Deep CRC platform headers for system telemetry
 #if DEEP_CRC_TO_MEMORY
@@ -1591,11 +1592,13 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					case SLOT_EASY_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_EASY); break;
 					case SLOT_MED_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_NORMAL); break;
 					case SLOT_BRUTAL_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD); break;
-					case SLOT_MAVERICK_AI :
-						d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
-						d.setBool(TheKey_skirmishMaverickAI, true);
+					default:
+						if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
+						{
+							d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
+							d.setInt(TheKey_skirmishAIStrategy, (Int)desc->type);
+						}
 						break;
-					default: break;	 // no setting.
 				}
 			}
 
@@ -2328,9 +2331,12 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			}
 		}
 
-		// GeneralsX @feature fbraz3 12/05/2026 Enable Maverick AI and permanent map reveal (maphack) for enemy Generals in Challenge Maverick mode
-		if (!loadingSaveGame && localPlayer && TheChallengeGenerals && TheChallengeGenerals->isMaverickMode())
+		// GeneralsX @feature fbraz3 12/05/2026 Enable active modular AI strategy and optional map reveal for enemy Generals in General's Challenge
+		if (!loadingSaveGame && localPlayer && TheChallengeGenerals &&
+			TheChallengeGenerals->getAIStrategyType() != GeneralsX::AI::AIStrategyType::Retail)
 		{
+			const GeneralsX::AI::AIStrategyType strategyType = TheChallengeGenerals->getAIStrategyType();
+			const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyByType(strategyType);
 			for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
 			{
 				Player *thatPlayer = ThePlayerList->getNthPlayer(i);
@@ -2339,8 +2345,8 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 				if (thatPlayer->getPlayerType() == PLAYER_COMPUTER &&
 					localPlayer->getRelationship(thatPlayer->getDefaultTeam()) == ENEMIES)
 				{
-					thatPlayer->setMaverickAIPlayer(TRUE);
-					if (ThePartitionManager)
+					thatPlayer->setAIStrategyType(strategyType);
+					if (desc && desc->challengeMapReveal && ThePartitionManager)
 					{
 						ThePartitionManager->revealMapForPlayerPermanently(thatPlayer->getPlayerIndex());
 					}
