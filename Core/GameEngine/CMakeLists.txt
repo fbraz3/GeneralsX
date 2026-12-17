@@ -1219,6 +1219,7 @@ target_link_libraries(corei_gameengine_public INTERFACE
     corei_platform
     corei_audio_driver_public
     corei_generalsx_ai_public
+    corei_graphics_driver_public
     deps_icu
     d3d8lib
     deps_dbghelp

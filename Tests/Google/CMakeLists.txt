@@ -22,3 +22,37 @@ if(RTS_BUILD_GENERALS)
     )
     add_test(NAME g_googletest COMMAND g_googletest)
 endif()
+
+# Standalone cross-platform graphics driver factory test (free of Windows-only WWAudio)
+add_executable(graphics_driver_test
+    Core/Drivers/D3D8FormatUtilsTest.cpp
+    Core/Drivers/D3D8FrontendTest.cpp
+    Core/Drivers/D3D8ShaderIRTest.cpp
+    Core/Drivers/D3D8VertexLayoutTest.cpp
+    Core/Drivers/D3D11DriverTest.cpp
+    Core/Drivers/GpuSelectionTest.cpp
+    Core/Drivers/GraphicsDriverFactoryTest.cpp
+    Core/Drivers/MetalDriverTest.cpp
+    Core/Drivers/OpenGLDriverTest.cpp
+    Core/Drivers/VulkanDriverTest.cpp
+    Core/Drivers/WebGLDriverTest.cpp
+    $<$<NOT:$<BOOL:${SAGE_GFX_WEBGL2}>>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/WebGL/Source/WebGLShaders.cpp>
+)
+set_property(TARGET graphics_driver_test PROPERTY CXX_STANDARD 20)
+target_include_directories(graphics_driver_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWLib
+    $<$<BOOL:${SAGE_GFX_D3D11}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/D3D11/Include>
+    $<$<BOOL:${SAGE_GFX_METAL}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Metal/Include>
+    $<$<BOOL:${SAGE_GFX_OPENGL}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include>
+    $<$<BOOL:${SAGE_GFX_VULKAN}>:${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Vulkan/Include>
+    ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/WebGL/Include
+)
+target_link_libraries(graphics_driver_test PRIVATE
+    core_config
+    corei_graphics_driver_public
+    core_gfx_d3d8_frontend
+    d3d8_headers
+    GTest::gtest
+    GTest::gtest_main
+)
+add_test(NAME graphics_driver_test COMMAND graphics_driver_test)

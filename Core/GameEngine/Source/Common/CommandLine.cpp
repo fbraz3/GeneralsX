@@ -40,6 +40,7 @@
 #include "GameClient/TerrainVisual.h" // for TERRAIN_LOD_MIN definition
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 
 
 
@@ -426,6 +427,17 @@ Int parseHeadless(char *args[], int num)
 	extern bool DX8Wrapper_IsWindowed;
 	DX8Wrapper_IsWindowed = false;
 
+	return 1;
+}
+
+// GeneralsX @feature Mr. Meeseeks 08/12/2026 Select graphics driver via -graphicsDriver <id>
+Int parseGraphicsDriver(char *args[], int num)
+{
+	if (num > 1 && args[1] != nullptr && args[1][0] != '\0')
+	{
+		GeneralsX::Graphics::setCommandLineGraphicsDriver(args[1]);
+		return 2;
+	}
 	return 1;
 }
 
@@ -1229,6 +1241,9 @@ static CommandLineParam paramsForStartup[] =
 	// TheSuperHackers @feature helmutbuhler 11/04/2025
 	// This runs the game without a window, graphics, input and audio. You can combine this with -replay
 	{ "-headless", parseHeadless },
+
+	// GeneralsX @feature Mr. Meeseeks 08/12/2026 Select modular graphics driver ("auto", "dxvk", "d3d8to9", "d3d8", "webgpu", "null")
+	{ "-graphicsDriver", parseGraphicsDriver },
 
 	// TheSuperHackers @feature helmutbuhler 13/04/2025
 	// Play back a replay. Pass the filename including .rep afterwards.

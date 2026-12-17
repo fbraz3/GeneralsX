@@ -1,6 +1,16 @@
 # Core GameEngine code needs a game to compile, so g_googletest and z_googletest compile these sources.
 set(COREI_GOOGLETEST_SRC
     GoogleTestMain.cpp
+    Drivers/D3D8FormatUtilsTest.cpp
+    Drivers/D3D8FrontendTest.cpp
+    Drivers/D3D8ShaderIRTest.cpp
+    Drivers/D3D8VertexLayoutTest.cpp
+    Drivers/D3D11DriverTest.cpp
+    Drivers/GpuSelectionTest.cpp
+    Drivers/GraphicsDriverFactoryTest.cpp
+    Drivers/MetalDriverTest.cpp
+    Drivers/OpenGLDriverTest.cpp
+    Drivers/VulkanDriverTest.cpp
     GameEngine/Common/AsciiStringTest.cpp
     GameEngine/Common/BIGFileSystemTest.cpp
     GameEngine/Common/FileSystemTest.cpp
@@ -39,8 +49,34 @@ if(SAGE_USE_MINIAUDIO AND RTS_BUILD_OPTION_FFMPEG AND NOT EMSCRIPTEN)
     )
 endif()
 
+if(SAGE_GFX_D3D11)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/D3D11/Include
+    )
+endif()
+
+if(SAGE_GFX_METAL)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Metal/Include
+    )
+endif()
+
+if(SAGE_GFX_OPENGL)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include
+    )
+endif()
+
+if(SAGE_GFX_VULKAN)
+    target_include_directories(corei_googletest INTERFACE
+        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Vulkan/Include
+    )
+endif()
+
 target_link_libraries(corei_googletest INTERFACE
     comctl32
+    core_gfx_d3d8_frontend
+    d3d8_headers
     depsi_googletest
     GTest::gtest
     imm32

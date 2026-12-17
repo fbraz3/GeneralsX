@@ -40,10 +40,10 @@
 #include "GameLogic/GameLogic.h"
 
 //-------------------------------------------------------------------------------------------------
-BeaconClientUpdateModuleData::BeaconClientUpdateModuleData() :
-	m_framesBetweenRadarPulses(30),
-	m_radarPulseDuration(15)
+BeaconClientUpdateModuleData::BeaconClientUpdateModuleData()
 {
+	m_framesBetweenRadarPulses.setFixedValue(30);
+	m_radarPulseDuration.setFixedValue(15);
 }
 
 //-------------------------------------------------------------------------------------------------

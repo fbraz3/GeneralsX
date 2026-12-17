@@ -40,7 +40,7 @@
 RepairDockUpdateModuleData::RepairDockUpdateModuleData()
 {
 
-	m_framesForFullHeal = 1.0f;  // 1 frame, instant heal by default (keeps away from divide by 0's)
+	m_framesForFullHeal.setFixedValue(1.0f);  // 1 frame, instant heal by default (keeps away from divide by 0's)
 
 }
 

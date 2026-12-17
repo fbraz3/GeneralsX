@@ -1352,4 +1352,19 @@ void OptionPreferences::setAudioDriver(const AsciiString &driver)
 	(*this)["AudioDriver"] = driver.isEmpty() ? AsciiString("auto") : driver;
 }
 
+// GeneralsX @feature Mr. Meeseeks 08/12/2026 Graphics driver selection preference
+AsciiString OptionPreferences::getGraphicsDriver() const
+{
+	OptionPreferences::const_iterator it = find("GraphicsDriver");
+	if (it == end() || it->second.isEmpty())
+		return AsciiString("auto");
+
+	return it->second;
+}
+
+void OptionPreferences::setGraphicsDriver(const AsciiString &driver)
+{
+	(*this)["GraphicsDriver"] = driver.isEmpty() ? AsciiString("auto") : driver;
+}
+
 

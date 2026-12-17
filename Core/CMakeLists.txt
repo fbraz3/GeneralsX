@@ -1,3 +1,6 @@
+# Modular Graphics Drivers (must be added before Libraries so corei_ww3d2 can link corei_graphics_driver_public)
+add_subdirectory(Drivers/Graphics)
+
 # Contains base types, functions, macros and pragmas for all game build targets
 add_subdirectory(Libraries)
 

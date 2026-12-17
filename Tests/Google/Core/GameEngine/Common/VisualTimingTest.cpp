@@ -3,6 +3,7 @@
 
 #include "Common/FramePacer.h"
 #include "GameClient/VisualTiming.h"
+#include "W3DDevice/GameClient/W3DView.h"
 
 namespace
 {
@@ -15,6 +16,30 @@ public:
 		return takeScriptedCameraFrames(getActualLogicTimeScaleOverFpsRatio(IgnoreFrozenTime), remainder);
 	}
 };
+
+class ScriptedPitchView : public W3DView
+{
+public:
+	void pitchCamera(Real, Int milliseconds, Real, Real) override { pitchMilliseconds = milliseconds; }
+	Int pitchMilliseconds = 0;
+};
+}
+
+// GeneralsX @bugfix Captain97r 09/12/2026 Check the duration passed from a scripted rotation to its pitch modifier across replays.
+TEST(VisualTiming, ScriptedRotationUsesTheActiveReplayClock)
+{
+	ScriptedPitchView view;
+	view.View::setUserControlled(false); // The scripted camera already owns the view, so no terrain lookup is needed.
+	for (Int rate : {30, 60, 30})
+	{
+		SCOPED_TRACE(rate);
+		prepareSimulationRateForGame(rate);
+		view.rotateCamera(1.0f, 55, 0.0f, 0.0f);
+		view.cameraModFinalPitch(1.0f, 0.0f, 0.0f);
+		// 55 ms contains one whole camera frame at 30 Hz and three at 60 Hz.
+		EXPECT_EQ(rate == 30 ? 33 : 50, view.pitchMilliseconds);
+	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
 }
 
 TEST(VisualTiming, BeaconAndRiverAdvanceByThirtyAuthoredFramesInOneSecond)

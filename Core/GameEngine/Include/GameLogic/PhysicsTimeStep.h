@@ -10,11 +10,9 @@ inline Real physicsFrictionForStep(Real frictionPerStep, Real baseMinimum, Real 
 	Real baseFriction = frictionPerStep * logicFramesFromBaseFrames(1);
 	if (baseFriction < baseMinimum) baseFriction = baseMinimum;
 	if (baseFriction > baseMaximum) baseFriction = baseMaximum;
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	if (getSimulationRate() == BaseFps)
+		return baseFriction;
 	// Two 60 Hz steps must retain the same velocity as one 30 Hz step.
 	// f / (1 + sqrt(1 - f)) is stable even for small f.
 	return baseFriction / (1.0f + WWMath::Sqrt(1.0f - baseFriction));
-#else
-	return baseFriction;
-#endif
 }

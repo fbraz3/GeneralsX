@@ -1,7 +1,7 @@
 # GeneralsX: Instructions for AI Coding Agents
 
 ## What I Am
-GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for **Linux and macOS**, porting legacy Windows DirectX 8 + Miles Sound code to a modern stack (SDL3 + DXVK + MiniAudio + 64-bit). This is a **massive C++ game engine** (~500k LOC) preserving retail gameplay while modernizing the platform layer.
+GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for **Linux and macOS**, porting legacy Windows DirectX 8 + Miles Sound code to a modern stack (SDL3 + modular Graphics & Audio drivers + 64-bit). This is a **massive C++ game engine** (~500k LOC) preserving retail gameplay while modernizing the platform layer.
 
 ## Key Entry Points
 - `GeneralsMD/Code/Main/WinMain.cpp`
@@ -9,26 +9,26 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 - `Core/GameEngineDevice/Source/`
 
 ## Platform Focus
-- **Active**: Windows 64-bit (`win64`), Linux (`linux64-deploy`), macOS (`macos-vulkan`), WebAssembly + WebGPU (`webgpu`, `GeneralsXZH` / `z_generals`)
+- **Active**: Windows 64-bit (`win64`), Linux (`linux64-deploy`), macOS (`macos-vulkan`), WebAssembly + WebGPU/WebGL2 (`webgpu`, `webgl2`, `GeneralsXZH` / `z_generals`)
 - **Future/Exploratory**: Windows MinGW (`mingw-w64-i686`, issue #29)
 - **Legacy**: VC6 + DirectX 8 + Miles (replaced by `win64`, reference only)
 
 ## Architecture
 | Layer   | Technology          | Replaces                     |
 |---------|---------------------|------------------------------|
-| Graphics| DXVK (WebGPU on WASM) | DirectX 8 (d3d8.dll)       |
+| Graphics| Modular `Core/Drivers/Graphics/` (D3D11, DXVK, Metal, Vulkan, OpenGL 3.3, d3d8to9, WebGPU, WebGL2, Null) | DirectX 8 (d3d8.dll) |
 | Windowing| SDL3               | Win32 API                    |
 | Audio   | MiniAudio (modular `Core/Drivers/Audio/`) | Miles Sound System |
 | Video   | FFmpeg              | Bink Video (intro/videos)    |
 | Platform| SDL3 + libc / Emscripten | Win32 POSIX calls       |
 
 **CRITICAL**: Platform code must be isolated to `Core/GameEngineDevice/` and `Core/Libraries/Source/Platform/`. No native Win32/Cocoa/X11 calls in game logic.
-**Web/WASM Exception**: The Emscripten WebAssembly target (`webgpu` preset) is an explicit exception to "DXVK everywhere" and "everything in `Core/`": it translates DirectX 8 via `Core/GameEngineDevice/Source/WebGPUDevice/` (using browser WebGPU instead of DXVK/Vulkan) and hosts the browser Vite/TypeScript frontend + static server config under `web/`.
+**Web/WASM Exception**: The Emscripten WebAssembly targets (`webgpu` / `webgl2` presets) are an explicit exception to "everything in `Core/`": they implement `IGfxBackend` via `Core/Drivers/Graphics/WebGPU/` and `Core/Drivers/Graphics/WebGL/` (plus `Core/GameEngineDevice/Source/WebGPUDevice/` and `core_emscripten_bridge`) and host the browser Vite/TypeScript frontend + static server config under `web/`.
 
 ## Golden Rules
 1. **Single codebase** – Linux, macOS, and WebAssembly/WebGPU build from same source
 2. **SDL3 everywhere** – No native platform calls in game code
-3. **DXVK everywhere (desktop)** – DX8 → Vulkan translation on Linux/macOS (WebGPU via `WebGPUDevice` on Emscripten `webgpu` builds)
+3. **Modular Graphics Drivers (`Core/Drivers/Graphics/`)** – Cross-platform graphics stack isolated behind `GraphicsDriverDescriptor`, `IGfxBackend`, and `core_gfx_d3d8_frontend` under `Core/Drivers/Graphics/` (`D3D11` primary on Windows x64, `Metal` primary on macOS, `Vulkan` 1.1+ primary on Linux, `DXVK` fallback on Linux/macOS, `OpenGL` 3.3 Core fallback on Linux, `D3D8To9` fallback on Windows x64, `D3D8Native` on Win32, `WebGPU` + `WebGL2` on Emscripten, and `Null`), selectable at runtime via `-graphicsDriver <id>`, `GENERALSX_GRAPHICS_DRIVER`, `Options.ini`, or the Options UI (`GeneralsXMenu`). Game code and `WW3D2` must never include backend headers or branch on `#ifdef SAGE_GFX_*` — see [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md).
 4. **MiniAudio backend (modular `Core/Drivers/Audio/`)** – Cross-platform audio stack isolated behind `AudioManager`, `GeneralsX::Audio::IAudioStream`, and `AudioDriver` factory interfaces under `Core/Drivers/Audio/` (`Miniaudio`, `OpenAL`, `Null`). MiniAudio is the primary and stable audio backend for all platforms; OpenAL is legacy/deprecated. Game code must never include backend headers directly — see [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md).
 5. **64-bit native** – x86_64 only (32-bit via VC6 upstream)
 6. **Retail compatibility** – Original replays and mods must work
@@ -128,13 +128,25 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
     ./scripts/build/macos/bundle-macos-zh.sh        # Generals Zero Hour Mac app bundle
     ```
 
+### WebAssembly (Emscripten / Docker)
+*   **Dockerized Build** (recommended on macOS/Linux):
+    ```bash
+    ./scripts/env/docker/docker-build-images.sh wasm   # Build image once
+    ./scripts/build/wasm/docker-build-wasm.sh webgl2   # or webgpu
+    ```
+*   **Native Emscripten (`emsdk`)**:
+    ```bash
+    cmake --preset webgl2                              # or webgpu
+    cmake --build build/webgl2 --target z_generals
+    ```
+
 ## Target Priority
 1. **GeneralsXZH** (Zero Hour) – Primary target, most feature-complete
 2. **GeneralsX** (Base game) – Stable and functional. Bugfixes and improvements must be backported.
 
 ## Backport Rules
 **Backport to Generals when:**
-- Change is platform/backend code (SDL3, DXVK, MiniAudio) or a general bugfix/improvement
+- Change is platform/backend code (SDL3, `Core/Drivers/Graphics/`, `Core/Drivers/Audio/`) or a general bugfix/improvement
 - Change is in shared Core libraries
 - Change is low-risk and clearly applicable
 
@@ -150,7 +162,7 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
 
 ## Common Pitfalls
 - **Linux case sensitivity**: Include paths must match exact case. Use `scripts/tooling/cpp/fixIncludesCase.sh`.
-- **DXVK needs Vulkan**: Install `vulkan-tools`, `mesa-vulkan-drivers` or GPU drivers.
+- **DXVK / Vulkan need Vulkan runtime & headers**: Install `vulkan-tools`, `mesa-vulkan-drivers` (or GPU drivers) on Linux for runtime, plus `libvulkan-dev` at build time so `find_package(Vulkan)` enables the native Vulkan backend (`SAGE_GFX_VULKAN=ON`). For Docker builds, `resources/dockerbuild/Dockerfile.linux` includes `libvulkan-dev` (rebuild `generalsx/linux-builder:latest` with `./scripts/env/docker/docker-build-images.sh linux` if an older image is cached). On macOS, install LunarG Vulkan SDK / MoltenVK.
 - **-logToCon only in debug**: Available only with `RTS_BUILD_OPTION_DEBUG=ON`.
 - **SDL3 from source**: Fetched via CMake FetchContent. No system package needed.
 - **Manual memory**: Always delete/delete[]. Use STLPort for VC6 legacy builds.
@@ -261,10 +273,11 @@ printf "%s" "$body" | rg '\\n' && echo "HAS_LITERAL_BACKSLASH_N=YES" || echo "HA
 ```
 
 ## Build Presets Reference
-- **win64** – MSVC x64, RelWithDebInfo, SDL3 + MiniAudio + FFmpeg + NGMP + embedded `d3d8to9` (Direct3D 9) (PRIMARY WINDOWS; **win64-debug** for Debug)
+- **win64** – MSVC x64, RelWithDebInfo, SDL3 + MiniAudio + FFmpeg + NGMP + native `D3D11` & embedded `d3d8to9` (PRIMARY WINDOWS; **win64-debug** for Debug)
 - **linux64-deploy** – GCC/Clang x86_64, Release (PRIMARY LINUX)
 - **linux64-testing** – Debug variant
 - **macos-vulkan** – macOS ARM64, RelWithDebInfo (PRIMARY MACOS)
+- **webgpu** / **webgl2** – Emscripten 32-bit WebAssembly (`WebGPU` / `WebGL2`, `z_generals`)
 - **mingw-w64-i686** – MinGW cross-compile (exploratory)
 - **vc6** – Visual Studio 6, 32-bit (legacy, replaced by `win64`)
 - **win32** – MSVC 2022 32-bit (superseded by `win64`)
@@ -297,6 +310,7 @@ The `**` at applyTo means all files, you MUST load it everytime.
 | [.github/instructions/scripts.instructions.md](.github/instructions/scripts.instructions.md) | `scripts/**` | Script organization and naming |
 | [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
 | [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
+| [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md) | `Core/Drivers/Graphics/**,Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp,Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp,GeneralsMD/Code/Main/SDL3Main.cpp,Generals/Code/Main/SDL3Main.cpp,GeneralsMD/Code/Main/WinMain.cpp,Generals/Code/Main/WinMain.cpp` | Modular graphics driver descriptors, isolation, and factory rules |
 | [.github/instructions/ai-strategies.instructions.md](.github/instructions/ai-strategies.instructions.md) | `Core/GeneralsX/AI/**,**/GameLogic/AIPlayer.h,**/GameLogic/AISkirmishPlayer.h,**/GameLogic/AI/AIPlayer.cpp,**/GameLogic/AI/AISkirmishPlayer.cpp,Core/GameEngine/Include/GameClient/ChallengeGenerals.h,Core/GameEngine/Source/GameNetwork/GameInfo.cpp` | Modular AI strategy interfaces, descriptor registry, determinism, and save/network rules |
 
 Update this table when instruction files are added, removed, or renamed.
