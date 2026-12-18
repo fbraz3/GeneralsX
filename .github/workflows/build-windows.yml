@@ -62,10 +62,18 @@ jobs:
         shell: pwsh
         run: |
           $vcVer = ($env:VCToolsVersion -replace '[^0-9A-Za-z._-]', '')
+          $vsVer = ($env:VSCMD_VER -replace '[^0-9A-Za-z._-]', '')
           $sdkVer = ($env:WindowsSDKVersion -replace '[^0-9A-Za-z._-]', '')
           if (-not $vcVer) { $vcVer = "unknown" }
+          if (-not $vsVer) { $vsVer = "unknown" }
           if (-not $sdkVer) { $sdkVer = "unknown" }
-          $abi = "vc${vcVer}-sdk${sdkVer}"
+          $clCmd = Get-Command cl.exe -ErrorAction SilentlyContinue
+          $clHash = if ($clCmd -and (Test-Path $clCmd.Source)) {
+            (Get-FileHash -Path $clCmd.Source -Algorithm SHA256).Hash.Substring(0, 8).ToLowerInvariant()
+          } else {
+            "unknown"
+          }
+          $abi = "vc${vcVer}-vs${vsVer}-sdk${sdkVer}-cl${clHash}"
           Write-Host "Resolved MSVC ABI key segment: $abi"
           "msvc_abi=$abi" >> $env:GITHUB_OUTPUT
 
@@ -81,9 +89,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/vcpkg-bincache
-          key: vcpkg-bincache-v6-${{ runner.os }}-x64-${{ steps.toolchain_id.outputs.msvc_abi }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
+          key: vcpkg-bincache-v7-${{ runner.os }}-x64-${{ steps.toolchain_id.outputs.msvc_abi }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            vcpkg-bincache-v6-${{ runner.os }}-x64-${{ steps.toolchain_id.outputs.msvc_abi }}-
+            vcpkg-bincache-v7-${{ runner.os }}-x64-${{ steps.toolchain_id.outputs.msvc_abi }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}-
+            vcpkg-bincache-v7-${{ runner.os }}-x64-${{ steps.toolchain_id.outputs.msvc_abi }}-
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.9
@@ -96,6 +105,7 @@ jobs:
           key: sccache-win64-${{ matrix.game.id }}-${{ steps.toolchain_id.outputs.msvc_abi }}-${{ github.sha }}
           restore-keys: |
             sccache-win64-${{ matrix.game.id }}-${{ steps.toolchain_id.outputs.msvc_abi }}-
+            sccache-win64-${{ matrix.game.id }}-
 
       - name: Configure vcpkg and sccache directories
         shell: pwsh
@@ -111,6 +121,7 @@ jobs:
           "SCCACHE_CACHE_SIZE=2G" >> $env:GITHUB_ENV
 
       - name: Configure
+        id: configure
         shell: pwsh
         env:
           NGMP_DEFAULT_HOST: ${{ secrets.NGMP_DEFAULT_HOST }}
@@ -121,6 +132,13 @@ jobs:
           NGMP_MOTD_URL: ${{ secrets.NGMP_MOTD_URL }}
         run: |
           if (-not $env:VCPKG_ROOT) { $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT }
+          $cacheDir = $env:VCPKG_DEFAULT_BINARY_CACHE
+          $beforeZips = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          if ($cacheDir -and (Test-Path $cacheDir)) {
+            Get-ChildItem -Path $cacheDir -Filter *.zip -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+              [void]$beforeZips.Add($_.FullName)
+            }
+          }
           cmake --preset win64 `
             -DVCPKG_OVERLAY_PORTS="${{ github.workspace }}/cmake/ports" `
             -DVCPKG_OVERLAY_TRIPLETS="${{ github.workspace }}/cmake/triplets" `
@@ -132,13 +150,28 @@ jobs:
             -DRTS_BUILD_GENERALS_TOOLS=OFF `
             -DRTS_BUILD_OPTION_SAGE_PATCH=OFF `
             -DSAGE_USE_DX8=ON
+          if ($LASTEXITCODE -ne 0) {
+            throw "CMake configure failed ($LASTEXITCODE)"
+          }
+          $afterZips = if ($cacheDir -and (Test-Path $cacheDir)) {
+            @(Get-ChildItem -Path $cacheDir -Filter *.zip -Recurse -ErrorAction SilentlyContinue)
+          } else {
+            @()
+          }
+          $newCount = @($afterZips | Where-Object { -not $beforeZips.Contains($_.FullName) }).Count
+          Write-Host "vcpkg binary cache zip count: before=$($beforeZips.Count), after=$($afterZips.Count), new=$newCount"
+          if ($newCount -gt 0) {
+            "vcpkg_cache_dirty=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "vcpkg_cache_dirty=false" >> $env:GITHUB_OUTPUT
+          }
 
       - name: Save vcpkg binary cache
-        if: ${{ steps.vcpkg_cache.outputs.cache-hit != 'true' && matrix.game.id == 'generalsxzh' }}
+        if: ${{ steps.configure.outputs.vcpkg_cache_dirty == 'true' && matrix.game.id == 'generalsxzh' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/vcpkg-bincache
-          key: ${{ steps.vcpkg_cache.outputs.cache-primary-key || format('vcpkg-bincache-v6-{0}-x64-{1}-{2}', runner.os, steps.toolchain_id.outputs.msvc_abi, hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**')) }}
+          key: ${{ steps.vcpkg_cache.outputs.cache-primary-key || format('vcpkg-bincache-v7-{0}-x64-{1}-{2}-{3}-{4}', runner.os, steps.toolchain_id.outputs.msvc_abi, hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**'), github.run_id, github.run_attempt) }}
 
       - name: Build
         shell: pwsh
