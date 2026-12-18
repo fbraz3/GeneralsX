@@ -25,9 +25,10 @@ applyTo: 'scripts/build/macos/**'
 brew install cmake ninja meson
 # + LunarG Vulkan SDK: https://vulkan.lunarg.com/sdk/home#mac
 
-./scripts/build/macos/build-macos-zh.sh      # configure + build
-./scripts/build/macos/deploy-macos-zh.sh     # copy to ~/GeneralsX/GeneralsMD/
-./scripts/build/macos/run-macos-zh.sh -win   # launch windowed
+./scripts/build/macos/build-macos-zh.sh           # configure + build
+./scripts/build/macos/deploy-macos-zh.sh          # copy to ~/GeneralsX/GeneralsMD/
+./scripts/build/macos/run-macos-zh.sh -win        # launch windowed
+./scripts/build/macos/bundle-macos-worldbuilder.sh  # package self-signed WorldBuilderX.app
 ```
 
 ## macOS-Specific Notes
