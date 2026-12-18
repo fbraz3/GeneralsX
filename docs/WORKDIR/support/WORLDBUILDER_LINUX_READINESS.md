@@ -1,50 +1,42 @@
-# WorldBuilder (`MapEditor`) Linux Readiness Notes
+# WorldBuilder (`WorldBuilderX` / `MapEditor`) Linux Status
 
-Status snapshot of the Qt 6 WorldBuilder (`MapEditor` + `MapEditorEngine`) before building and testing on a Linux host.
+Status of the Qt 6 WorldBuilder (`WorldBuilderX` + `libMapEditorEngine.so`) on Linux (`linux64-deploy`).
 
-## Already Linux-Ready
+## Validated & Working on Linux
 
-- **User map and game data discovery** (`Core/Tools/MapEditor/App/AppState.cpp`):
-  - **User maps**: checks `$XDG_DATA_HOME/GeneralsX/{Generals,GeneralsZH}/Maps`, `~/.local/share/GeneralsX/{Generals,GeneralsZH}/Maps`, `~/GeneralsX/{Generals,GeneralsZH}/Maps`, and legacy Documents folders.
-  - **3D game data**: honors `$CNC_GENERALS_PATH` and `$CNC_GENERALS_ZH_PATH` overrides, falling back to `~/GeneralsX/{Generals,GeneralsZH,GeneralsMD,data/...}`, `$XDG_DATA_HOME/GeneralsX/...`, `~/.local/share/GeneralsX/...`, and `/opt/GeneralsX/...`.
-- **Dynamic engine library loading** (`Core/Tools/MapEditor/App/EngineClient.cpp`):
-  - Resolves and loads `libMapEditorEngine.so` from the `MapEditor` executable directory (`build/<preset>/Core/`) via `QLibrary`.
-- **Shared POSIX fixes already landed** (during macOS bring-up, shared directly with Linux):
-  - `GAMEMEMORY_SYSTEM_NEW_OPERATORS` in `Core/GameEngine/Source/Common/System/GameMemory.cpp` and `Core/Tools/MapEditor/CMakeLists.txt`: routes global `operator new`/`delete` inside `MapEditorEngine` to system `calloc`/`free` so host/STL allocations do not collide with `TheDynamicMemoryAllocator`.
-  - `std::setlocale(LC_NUMERIC, "C")` in `Core/Tools/MapEditor/App/main.cpp` and `Core/Tools/MapEditor/Engine/EngineStart.cpp`: prevents Qt's OS locale initialization (e.g., `pt_BR.UTF-8` decimal commas) from breaking INI float parsing (such as `Data\INI\Roads.ini`).
-  - `WW3D::Set_Thumbnail_Enabled(false)` in `Core/Tools/MapEditor/Engine/EngineView.cpp` and synchronous texture loading fallback in `Core/Libraries/Source/WWVegas/WW3D2/textureloader.cpp`: prevents both the infinite hang in `Flush_Pending_Load_Tasks()` and permanent magenta `MissingTexture` fallbacks when `_TextureLoadThread` is inactive on `_UNIX`.
-  - `TheFramePacer` initialization in `Core/Tools/MapEditor/Engine/EngineStart.cpp`: prevents null dereference in `WaterRenderObjClass::update()`.
-  - Native system font resolution via `QFontDatabase::systemFont(QFontDatabase::GeneralFont)` in `Core/Tools/EditorCommon/Theme.cpp` on non-Windows hosts.
+- **Docker Builder & Qt 6 Dependencies** (`resources/dockerbuild/Dockerfile.linux`, `scripts/build/linux/docker-build-linux-worldbuilder.sh`):
+  - `generalsx/linux-builder:latest` provides `qt6-base-dev` (`6.10.2`) and `qt6-svg-dev` (`6.10.2`, providing `Qt6::Svg` / virtual `libqt6svg6-dev`).
+  - `./scripts/build/linux/docker-build-linux-worldbuilder.sh linux64-deploy` configures `-DRTS_BUILD_MAPEDITOR=ON`, builds `MapEditorTests`, `MapEditorEngine`, `MapEditor` (`WorldBuilderX`), and `MapTool`, and runs `MapEditorTests` (`722 checks, 0 failures`).
+- **Wayland / XWayland & X11 Window Embedding** (`Core/Tools/MapEditor/App/main.cpp`, `Core/Tools/MapEditor/Engine/EngineView.cpp`):
+  - `main.cpp` defaults `QT_QPA_PLATFORM=xcb` and `SDL_VIDEODRIVER=x11` on Linux sessions when `DISPLAY` is available and the user has not explicitly passed `-platform` or overridden `QT_QPA_PLATFORM`/`SDL_VIDEODRIVER`, ensuring `Viewport3D::winId()` yields a valid X11 window ID even under Wayland sessions.
+  - `meViewAttach()` pre-initializes the active modular graphics driver (`GeneralsX::Graphics::preInitGraphicsDriver()`), disables SDL3 external window input grabbing (`SDL_HINT_VIDEO_X11_EXTERNAL_WINDOW_INPUT=0`) so mouse/keyboard/wheel events stay routed to Qt, passes the driver's `SDL_WINDOW_VULKAN`/`SDL_WINDOW_OPENGL` window creation properties, and registers `s_sdlWindow` via `GeneralsX::Graphics::setSDLWindow()`.
+- **External `SDL_Window` Resize Handling** (`Core/Drivers/Graphics/Vulkan/Source/VulkanBackend.cpp`, `Core/Drivers/Graphics/OpenGL/Source/OpenGLBackend.cpp`):
+  - Because Qt owns the X11 event loop for `Viewport3D` (`SDL_WINDOW_EXTERNAL`), both `VulkanBackend` and `OpenGLBackend` use `swapchainDesc`/`m_swapchain` dimensions instead of stale `SDL_GetWindowSizeInPixels()` values on external windows.
+- **3D Backbuffer Capture (`meViewCapture`)** (`Core/Tools/MapEditor/Engine/EngineView.cpp`):
+  - Captures the rendered DX8 backbuffer via `GetBackBuffer()` + `CreateImageSurface()` + `CopyRects()` to 24-bit BMP right after `WW3D::End_Render(false)` and before `Present()`.
+- **ELF Shared Library Linking & `$ORIGIN` RPATH** (`Core/Tools/MapEditor/CMakeLists.txt`):
+  - `MapEditor` (`WorldBuilderX`) sets `AUTOMOC_PATH_PREFIX ON` (preventing symlinked `build/` path failures in `moc_*.cpp`) and `$ORIGIN` `BUILD_RPATH`/`INSTALL_RPATH`.
+  - `MapEditorEngine` (`libMapEditorEngine.so`) uses `-Wl,-Bsymbolic -Wl,--exclude-libs,ALL` on Linux to link static vcpkg libraries (`libavcodec.a`, etc.) cleanly into the shared object without symbol collisions against system Qt 6 libraries, plus `$ORIGIN` relative `BUILD_RPATH` for `libgamespy.so`, `libSDL3.so.0`, and `libSDL3_image.so.0`. Also links against the shared `stb` CMake target (`cmake/stb.cmake`) for both vcpkg and Flatpak (`FetchContent`) builds.
+- **Linux Flatpak & CI/Release Packaging** (`flatpak/com.fbraz3.WorldBuilderX.yml`, `scripts/build/linux/build-linux-flatpak.sh`, `.github/workflows/build-linux-flatpak.yml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`):
+  - `com.fbraz3.WorldBuilderX` builds inside `org.kde.Sdk//6.10` (`org.kde.Platform//6.10` runtime with Qt 6.10), bundles `WorldBuilderX`, `libMapEditorEngine.so`, `MapTool`, `Shaders/`, and `worldbuilderx-wrapper.sh`, runs `MapEditorTests` (`722 checks, 0 failures`) during packaging, and passes 3D `--selftest` inside the Flatpak sandbox (`engine started in 484 ms`, Vulkan 3D + Qt 6 UI verified).
+  - `.github/workflows/build-linux-flatpak.yml` builds and uploads `linux-x86_64-WorldBuilderX.flatpak` alongside `GeneralsX` and `GeneralsXZH`, and `.github/workflows/release.yml` attaches it as `Linux-WorldBuilderX.flatpak`.
 
-## Linux-Specific Items to Validate / Address
-
-1. **Wayland vs X11 for the 3D Viewport** *(most critical)*:
-   - `Core/Tools/MapEditor/Engine/EngineView.cpp` passes Qt's `Viewport3D::winId()` via `SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER` to `SDL_CreateWindowWithProperties`.
-   - **Under X11 / XWayland** (`QT_QPA_PLATFORM=xcb` + `SDL_VIDEODRIVER=x11`): expected to work directly with `VulkanBackend`, `OpenGLBackend`, and `DXVK`, all of which consume the resulting `SDL_Window*`.
-   - **Under pure Wayland**: Qt's `winId()` is not an X11 window ID, so `SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER` will fail. Either force XCB/X11 at startup or implement Wayland subsurface embedding (`SDL_PROP_WINDOW_CREATE_WAYLAND_WL_SURFACE_POINTER`).
-
-2. **X11 Embedded `SDL_Window` Sizing and Input Forwarding**:
-   - Verify that `SDL_GetWindowSizeInPixels(s_sdlWindow, ...)` in `VulkanBackend` / `OpenGLBackend` tracks `Viewport3D` resize events properly.
-   - Verify that mouse and keyboard events continue reaching Qt's `Viewport3D` rather than being swallowed by the embedded SDL X11 child window.
-
-3. **Qt 6 Build Dependencies & CMake / Docker Configuration**:
-   - `RTS_BUILD_MAPEDITOR` defaults to `OFF` in root `CMakeLists.txt`; pass `-DRTS_BUILD_MAPEDITOR=ON` when configuring.
-   - Native Linux hosts need `qt6-base-dev` and `libqt6svg6-dev` (or distro equivalents) for `Qt6::Widgets` and `Qt6::Svg`.
-   - If building inside Docker, `resources/dockerbuild/Dockerfile.linux` does not currently include Qt 6 development packages and will need those packages added before rebuilding `generalsx/linux-builder:latest`.
-
-4. **Case-Sensitive Filesystem (`ext4`)**:
-   - Check `#include` casing in `Core/Tools/MapEditor/` and `Core/Tools/EditorCommon/` as well as shader lookup paths (`shaders\...`) on first Linux build; run `scripts/tooling/cpp/fixIncludesCase.sh` if any case mismatches surface.
-
-## Quick-Start Test Steps on Linux
+## Build & Run Commands (Linux)
 
 ```bash
-# 1. Install Qt 6 dev packages (Debian/Ubuntu)
-sudo apt-get install -y qt6-base-dev libqt6svg6-dev
+# 1. Build WorldBuilderX + libMapEditorEngine.so + MapTool + MapEditorTests via Docker
+./scripts/build/linux/docker-build-linux-worldbuilder.sh linux64-deploy
 
-# 2. Configure and build MapEditor + MapEditorEngine
-cmake --preset linux64-deploy -DRTS_BUILD_MAPEDITOR=ON
-cmake --build build/linux64-deploy --target MapEditorEngine MapEditor -j$(nproc)
+# 2. Launch WorldBuilderX GUI (Wayland sessions auto-select xcb/x11 when DISPLAY is set)
+./build/linux64-deploy/Core/WorldBuilderX
 
-# 3. Launch (on Wayland sessions, isolate X11/Vulkan first)
-QT_QPA_PLATFORM=xcb SDL_VIDEODRIVER=x11 ./build/linux64-deploy/Core/MapEditor
+# 3. Run 3D selftest with Vulkan (default), OpenGL, or DXVK
+./build/linux64-deploy/Core/WorldBuilderX --selftest /tmp/wb-selftest-vulkan "/path/to/map.map" --data ~/GeneralsX/GeneralsZH
+GENERALSX_GRAPHICS_DRIVER=opengl ./build/linux64-deploy/Core/WorldBuilderX --selftest /tmp/wb-selftest-opengl --data ~/GeneralsX/GeneralsZH
+LD_LIBRARY_PATH="$PWD/build/linux64-deploy/_deps/dxvk-src/lib" GENERALSX_GRAPHICS_DRIVER=dxvk ./build/linux64-deploy/Core/WorldBuilderX --selftest /tmp/wb-selftest-dxvk --data ~/GeneralsX/GeneralsZH
+
+# 4. Build, install, and run Linux Flatpak (requires org.kde.Sdk//6.10 & org.kde.Platform//6.10)
+./scripts/build/linux/build-linux-flatpak.sh linux64-deploy WorldBuilderX
+flatpak --user install -y --reinstall build/linux-x86_64-WorldBuilderX.flatpak
+flatpak run com.fbraz3.WorldBuilderX
 ```
