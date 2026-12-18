@@ -363,6 +363,81 @@ run_setup "$HOME25" --from "$SRC25"
 assert_equals "Linked source dir outside dest: exit code" "0" "$STATUS"
 assert_equals "Linked source dir outside dest: copied" "outside map" "$(cat "${HOME25}/GeneralsX/GeneralsZH/Data/Extra/extra.map")"
 
+# Test 26: same size and same mtime with different bytes is detected and --force restores it
+HOME26="${TEST_DIR}/home26"
+SRC26="${TEST_DIR}/source26"
+make_zh_folder "$SRC26"
+mkdir -p "$HOME26"
+run_setup "$HOME26" --from "$SRC26"
+printf 'XXXX' > "${SRC26}/INIZH.big"
+printf 'YYYY' > "${HOME26}/GeneralsX/GeneralsZH/INIZH.big"
+touch -r "${SRC26}/INIZH.big" "${HOME26}/GeneralsX/GeneralsZH/INIZH.big"
+run_setup "$HOME26" --from "$SRC26"
+assert_output "Same size and mtime, other bytes: reported" "differs from the source"
+assert_equals "Same size and mtime, other bytes: kept" "YYYY" "$(cat "${HOME26}/GeneralsX/GeneralsZH/INIZH.big")"
+run_setup "$HOME26" --from "$SRC26" --force
+assert_equals "Same size and mtime, other bytes: --force restores" "XXXX" "$(cat "${HOME26}/GeneralsX/GeneralsZH/INIZH.big")"
+
+# Test 27: --from symlink to a valid folder works
+HOME27="${TEST_DIR}/home27"
+mkdir -p "$HOME27"
+ln -s "$SRC15" "${TEST_DIR}/source15_alias"
+run_setup "$HOME27" --from "${TEST_DIR}/source15_alias"
+assert_equals "Symlinked --from folder: exit code" "0" "$STATUS"
+assert_file "Symlinked --from folder: copied" "${HOME27}/GeneralsX/GeneralsZH/INIZH.big"
+
+# Test 28: dangling symlink in target is preserved without --force
+HOME28="${TEST_DIR}/home28"
+mkdir -p "${HOME28}/GeneralsX/GeneralsZH"
+ln -s "/nonexistent/target" "${HOME28}/GeneralsX/GeneralsZH/INIZH.big"
+run_setup "$HOME28" --from "$SRC15"
+assert_output "Dangling target symlink without --force: warned" "is not a regular file"
+assert_equals "Dangling target symlink without --force: kept" "1" "$([ -L "${HOME28}/GeneralsX/GeneralsZH/INIZH.big" ] && echo 1 || echo 0)"
+
+# Test 29: target folder symlink pointing outside --dest is rejected
+HOME29="${TEST_DIR}/home29"
+OUT29="${TEST_DIR}/outside29"
+mkdir -p "${HOME29}/GeneralsX/GeneralsZH" "$OUT29"
+ln -s "$OUT29" "${HOME29}/GeneralsX/GeneralsZH/Data"
+run_setup "$HOME29" --from "$SRC15"
+assert_equals "Target link outside dest: exit code" "2" "$STATUS"
+assert_output "Target link outside dest: reported" "leads outside the target"
+assert_missing "Target link outside dest: nothing written outside" "${OUT29}/Movies"
+
+# Test 30: shell-special characters in --dest are escaped in launch hints
+DEST30="${TEST_DIR}/dest \$Games"
+mkdir -p "$DEST30"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${DEST30}/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${DEST30}/Generals"
+run_setup "$HOME5" --validate --dest "$DEST30"
+assert_equals "Shell-escaped --dest hint: exit code" "0" "$STATUS"
+assert_output "Shell-escaped --dest hint: dollar escaped" "dest \\\$Games"
+
+# Test 31: nested linked source store that links back into destination is rejected
+SRC31="${TEST_DIR}/source31"
+STORE31="${TEST_DIR}/store31"
+DEST31="${TEST_DIR}/dest31"
+make_zh_folder "$SRC31"
+mkdir -p "$STORE31" "$DEST31"
+printf 'seed' > "${DEST31}/seed"
+ln -s "$DEST31" "${STORE31}/Back"
+ln -s "$STORE31" "${SRC31}/Data/StoreLink"
+run_setup "$HOME5" --from "$SRC31" --dest "$DEST31"
+assert_equals "Nested linked source store into dest: exit code" "2" "$STATUS"
+assert_output "Nested linked source store into dest: reported" "leads into the target"
+
+# Test 32: intermediate archive symlink hop outside destination is rejected for Flatpak
+HOME32="${TEST_DIR}/home32"
+mkdir -p "${HOME32}/GeneralsX" "${HOME32}/outside32"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME32}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME32}/GeneralsX/Generals"
+mv "${HOME32}/GeneralsX/GeneralsZH/INIZH.big" "${HOME32}/GeneralsX/GeneralsZH/real_ini.big"
+ln -s "../GeneralsX/GeneralsZH/real_ini.big" "${HOME32}/outside32/hop.big"
+ln -s "../../outside32/hop.big" "${HOME32}/GeneralsX/GeneralsZH/INIZH.big"
+run_setup "$HOME32" --validate
+assert_equals "Intermediate external hop: exit code" "1" "$STATUS"
+assert_output "Intermediate external hop: reported" "INIZH.big is a link to a file outside"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then

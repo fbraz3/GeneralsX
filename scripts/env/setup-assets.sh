@@ -106,7 +106,7 @@ source_mtime() {
 # is not an archive.
 find_ci() {
     local entry
-    find "$1" -mindepth 1 -maxdepth 1 -iname "$2" 2>/dev/null | while IFS= read -r entry; do
+    find -H "$1" -mindepth 1 -maxdepth 1 -iname "$2" 2>/dev/null | while IFS= read -r entry; do
         case "$3" in
             d) [ -d "${entry}" ] || continue ;;
             *) [ -f "${entry}" ] || continue ;;
@@ -143,15 +143,48 @@ resolve_file() {
     printf '%s/%s\n' "${dir%/}" "$(basename "${path}")"
 }
 
+# True when symlink $1 and every intermediate hop (and parent directory)
+# stays inside resolved root $2, so Flatpak can read it.
+link_stays_inside() {
+    local path="$1" root_real="$2" target dir hops=0
+    while [ -L "${path}" ]; do
+        hops=$((hops + 1))
+        [ "${hops}" -le 40 ] || return 1
+        dir="$(real_dir "$(dirname "${path}")")"
+        [ -n "${dir}" ] || return 1
+        case "${dir}/" in
+            "${root_real}/"*) ;;
+            *) return 1 ;;
+        esac
+        target="$(readlink "${path}")" || return 1
+        case "${target}" in
+            /*) path="${target}" ;;
+            *) path="$(dirname "${path}")/${target}" ;;
+        esac
+    done
+    dir="$(real_dir "$(dirname "${path}")")"
+    [ -n "${dir}" ] || return 1
+    case "${dir}/" in
+        "${root_real}/"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Prints $1 escaped for safe use inside POSIX shell double quotes.
+shell_dq() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g'
+}
+
+# Rejects paths containing literal tabs or newlines that would break plan records.
+check_safe_path() {
+    case "$2" in
+        *$'\t'*|*$'\n'*) die 2 "$1 must not contain tabs or newlines." ;;
+    esac
+}
+
 # True when target $2 already holds the content of source file $1 of size $3.
-# The copy keeps the modification time, so the same size and time mean an
-# earlier run put the file there. With the same size and another time the
-# bytes decide.
 same_content() {
     [ "$(file_size "$2")" = "$3" ] || return 1
-    if [ "$(source_mtime "$1")" = "$(file_mtime "$2")" ]; then
-        return 0
-    fi
     cmp -s "$1" "$2"
 }
 
@@ -270,7 +303,7 @@ check_source_dirs() {
     while [ -s "${queue_file}" ]; do
         : > "${next_file}"
         while IFS= read -r cur; do
-            find "${cur}" -mindepth 1 -maxdepth 1 2>/dev/null > "${entries_file}"
+            find -H "${cur}" -mindepth 1 -maxdepth 1 2>/dev/null > "${entries_file}"
             while IFS= read -r entry; do
                 [ -d "${entry}" ] || continue
                 if [ "${is_root}" -eq 1 ] && [ -n "${exclude}" ] && [ "$(basename "${entry}")" = "${exclude}" ]; then
@@ -310,12 +343,19 @@ plan_tree() {
     check_source_dirs "${src}" "${exclude}"
     # -L: a linked file or folder in the source is copied as what it leads to,
     # the same way the source folder was recognized.
-    ( cd "${src}" && find -L . -type f -print ) > "${WORK_DIR}/files" || return 1
+    if [ -n "${exclude}" ]; then
+        ( cd "${src}" && find -L . \( -path "./${exclude}" -o -path "./${exclude}/*" \) -prune -o -type f -print ) > "${WORK_DIR}/files" || return 1
+    else
+        ( cd "${src}" && find -L . -type f -print ) > "${WORK_DIR}/files" || return 1
+    fi
     while IFS= read -r rel; do
         rel="${rel#./}"
         if [ -n "${exclude}" ]; then
             case "${rel}" in "${exclude}/"*) continue ;; esac
         fi
+        case "${rel}" in
+            *$'\t'*) fail "${src}/${rel} contains a tab in its name and cannot be planned."; continue ;;
+        esac
         size="$(source_size "${src}/${rel}")"
         [ -n "${size}" ] || size=0
         target="${dst}/${rel}"
@@ -323,7 +363,13 @@ plan_tree() {
             fail "${target} is a folder where the game needs a file. Move the folder away and run the setup again."
             continue
         fi
-        if [ -f "${target}" ]; then
+        if [ -L "${target}" ] || { [ -e "${target}" ] && [ ! -f "${target}" ]; }; then
+            if [ "${FORCE}" -ne 1 ]; then
+                COUNT_DIFFER=$((COUNT_DIFFER + 1))
+                warn "${target} is not a regular file and was left as it is. Use --force to replace it."
+                continue
+            fi
+        elif [ -f "${target}" ]; then
             if same_content "${src}/${rel}" "${target}" "${size}"; then
                 COUNT_SKIP=$((COUNT_SKIP + 1))
                 continue
@@ -359,7 +405,28 @@ copy_file() {
         rm -f "${partial}"
         return 1
     fi
-    mv -f "${partial}" "${target}"
+    if [ "${FORCE}" -eq 1 ]; then
+        if mv -f -T "${partial}" "${target}" 2>/dev/null; then
+            return 0
+        fi
+        if [ -d "${target}" ] || ! mv -f "${partial}" "${target}"; then
+            rm -f "${partial}"
+            return 1
+        fi
+        return 0
+    fi
+    if ln "${partial}" "${target}" 2>/dev/null; then
+        rm -f "${partial}"
+        return 0
+    fi
+    if [ -e "${target}" ] || [ -L "${target}" ] || [ -d "${target}" ]; then
+        rm -f "${partial}"
+        return 1
+    fi
+    if ! mv -n "${partial}" "${target}" 2>/dev/null && ! mv "${partial}" "${target}"; then
+        rm -f "${partial}"
+        return 1
+    fi
 }
 
 human_size() {
@@ -387,7 +454,12 @@ existing_parent() {
 # overwrite the files the copy reads from.
 #   $1 Zero Hour source or empty   $2 base game source or empty
 check_target_dirs() {
-    local size src dst rel dir real origin
+    local size src dst rel dir real origin dest_real
+    if [ -d "${DEST_ROOT}" ]; then
+        dest_real="$(real_dir "${DEST_ROOT}")"
+    else
+        dest_real="$(real_dir "$(existing_parent "${DEST_ROOT}")")"
+    fi
     while IFS="$(printf '\t')" read -r size src dst rel; do
         dirname "${dst}/${rel}"
     done < "${WORK_DIR}/plan" | sort -u > "${WORK_DIR}/target_dirs"
@@ -399,18 +471,21 @@ check_target_dirs() {
                 "${origin}/"*) die 2 "${dir} leads into the source folder ${origin} through a link. Remove the link and run the setup again." ;;
             esac
         done
+        case "${real}/" in
+            "${dest_real}/"*) ;;
+            *) die 2 "${dir} leads outside the target ${DEST_ROOT} through a link. Remove the link and run the setup again." ;;
+        esac
     done < "${WORK_DIR}/target_dirs"
 }
 
-# True when a copy from source folder $1 to target folder $2 shares the data
+# True when a copy from source file $1 to target directory $2 shares the data
 # blocks with the source. Tries one planned file for real instead of guessing
 # from the filesystem type.
 shares_blocks() {
-    local rel probe shared=1
-    rel="$(PLAN_SRC="$1" awk -F '\t' '$2 == ENVIRON["PLAN_SRC"] { print $4; exit }' "${WORK_DIR}/plan")"
-    mkdir -p "$2" || return 1
-    probe="$(mktemp "$2/.setup-assets.probe.XXXXXX")" || return 1
-    if cp --reflink=always "$1/${rel}" "${probe}" 2>/dev/null; then
+    local src_file="$1" probe_dir="$2" probe shared=1
+    mkdir -p "${probe_dir}" || return 1
+    probe="$(mktemp "${probe_dir}/.setup-assets.probe.XXXXXX")" || return 1
+    if cp --reflink=always "${src_file}" "${probe}" 2>/dev/null; then
         shared=0
     fi
     rm -f "${probe}"
@@ -418,7 +493,8 @@ shares_blocks() {
 }
 
 run_copy() {
-    local size src dst rel available_kb needed_kb bytes_to_fit=0
+    local size src dst rel available_kb needed_kb mount_dir fs_id sample_src group_key
+    local reflink_pairs="|" fs_seen="|" fs_bytes fs_dir
 
     if [ "${COUNT_COPY}" -eq 0 ]; then
         info "Nothing to copy: ${COUNT_SKIP} file(s) are already in place."
@@ -438,30 +514,53 @@ run_copy() {
     mkdir -p "${DEST_ROOT}" || die 1 "Cannot create ${DEST_ROOT}."
 
     # A reflink copy shares the data blocks with the source, so it is instant
-    # and needs no free space. The two sources can sit on different
-    # filesystems, so each one is tried, and only the files that need real
-    # space count for the free space check.
+    # and needs no free space. Group planned bytes by actual destination
+    # filesystem (including nested mounts) and test reflink per (src, target_fs).
     CP_REFLINK=0
     case "$(cp --help 2>/dev/null)" in
         *--reflink*) CP_REFLINK=1 ;;
     esac
-    cut -f 2,3 "${WORK_DIR}/plan" | sort -u > "${WORK_DIR}/pairs"
-    while IFS="$(printf '\t')" read -r src dst; do
-        if [ "${CP_REFLINK}" -eq 1 ] && shares_blocks "${src}" "${dst}"; then
-            info "${src} shares a filesystem with the target that supports reflinks: these files take no extra space."
-            continue
-        fi
-        size="$(PLAN_SRC="${src}" awk -F '\t' '$2 == ENVIRON["PLAN_SRC"] { sum += $1 } END { printf "%.0f\n", sum }' "${WORK_DIR}/plan")"
-        bytes_to_fit=$((bytes_to_fit + size))
-    done < "${WORK_DIR}/pairs"
+    : > "${WORK_DIR}/fs_plan"
+    while IFS="$(printf '\t')" read -r size src dst rel; do
+        mount_dir="$(existing_parent "$(dirname "${dst}/${rel}")")"
+        fs_id="$(df -Pk "${mount_dir}" 2>/dev/null | awk 'NR == 2 { print $1 }')"
+        [ -n "${fs_id}" ] || fs_id="default"
+        printf '%s\t%s\t%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${src}" "${size}" "${src}/${rel}" >> "${WORK_DIR}/fs_plan"
+    done < "${WORK_DIR}/plan"
 
-    if [ "${bytes_to_fit}" -gt 0 ]; then
-        available_kb="$(df -Pk "${DEST_ROOT}" | awk 'NR == 2 { print $4 }')"
-        needed_kb=$((bytes_to_fit / 1024 + 1))
-        if [ -n "${available_kb}" ] && [ "${needed_kb}" -gt "${available_kb}" ]; then
-            die 1 "Not enough free space in ${DEST_ROOT}: $(human_size "${bytes_to_fit}") needed, $(human_size "$((available_kb * 1024))") available."
+    cut -f 1,2,3 "${WORK_DIR}/fs_plan" | sort -u > "${WORK_DIR}/fs_groups"
+    while IFS="$(printf '\t')" read -r fs_id mount_dir src; do
+        group_key="${src}|${fs_id}"
+        if [ "${CP_REFLINK}" -eq 1 ]; then
+            sample_src="$(FS_ID="${fs_id}" PLAN_SRC="${src}" awk -F '\t' '$1 == ENVIRON["FS_ID"] && $3 == ENVIRON["PLAN_SRC"] { print $5; exit }' "${WORK_DIR}/fs_plan")"
+            if [ -n "${sample_src}" ] && shares_blocks "${sample_src}" "${mount_dir}"; then
+                reflink_pairs="${reflink_pairs}${group_key}|"
+                info "${src} shares a filesystem with ${mount_dir} that supports reflinks: these files take no extra space."
+            fi
         fi
-    fi
+    done < "${WORK_DIR}/fs_groups"
+
+    while IFS="$(printf '\t')" read -r fs_id mount_dir src size sample_src; do
+        case "${reflink_pairs}" in
+            *"|${src}|${fs_id}|"*) continue ;;
+        esac
+        printf '%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${size}"
+    done < "${WORK_DIR}/fs_plan" > "${WORK_DIR}/fs_needed"
+
+    while IFS="$(printf '\t')" read -r fs_id mount_dir size; do
+        case "${fs_seen}" in
+            *"|${fs_id}|"*) continue ;;
+        esac
+        fs_seen="${fs_seen}${fs_id}|"
+        fs_bytes="$(FS_ID="${fs_id}" awk -F '\t' '$1 == ENVIRON["FS_ID"] { sum += $3 } END { printf "%.0f\n", sum }' "${WORK_DIR}/fs_needed")"
+        if [ "${fs_bytes}" -gt 0 ]; then
+            available_kb="$(df -Pk "${mount_dir}" | awk 'NR == 2 { print $4 }')"
+            needed_kb=$((fs_bytes / 1024 + 1))
+            if [ -n "${available_kb}" ] && [ "${needed_kb}" -gt "${available_kb}" ]; then
+                die 1 "Not enough free space in ${mount_dir}: $(human_size "${fs_bytes}") needed, $(human_size "$((available_kb * 1024))") available."
+            fi
+        fi
+    done < "${WORK_DIR}/fs_needed"
 
     while IFS="$(printf '\t')" read -r size src dst rel; do
         case "${rel}" in
@@ -493,11 +592,9 @@ check_archives() {
             fail "${entry} is empty."
         fi
         if [ -L "${entry}" ]; then
-            resolved="$(resolve_file "${entry}")"
-            case "${resolved}" in
-                "${root_real}/"*) ;;
-                *) fail "${entry} is a link to a file outside ${DEST_ROOT}. The Flatpak build cannot read it. Use a real copy." ;;
-            esac
+            if ! link_stays_inside "${entry}" "${root_real}"; then
+                fail "${entry} is a link to a file outside ${DEST_ROOT}. The Flatpak build cannot read it. Use a real copy."
+            fi
         fi
     done < "${WORK_DIR}/archives"
     find "${dir}" -type f -name "*${PARTIAL_SUFFIX}.*" 2>/dev/null > "${WORK_DIR}/partials"
@@ -555,6 +652,12 @@ validate_layout() {
         warn "Zero Hour data is in the old folder ${legacy_dir}. It still works, but ${zh_dir} is the current name."
     fi
 
+    if [ -n "${zh}" ]; then
+        case "$(real_dir "${zh}")/" in
+            "${root_real}/"*) ;;
+            *) fail "${zh} is a link outside ${DEST_ROOT}. The Flatpak build cannot read it." ;;
+        esac
+    fi
     if has_base_archive "${generals_dir}"; then
         base="${generals_dir}"
     elif [ -n "${zh}" ]; then
@@ -562,6 +665,12 @@ validate_layout() {
         if [ -n "${nested}" ] && has_base_archive "${nested}"; then
             base="${nested}"
         fi
+    fi
+    if [ -n "${base}" ]; then
+        case "$(real_dir "${base}")/" in
+            "${root_real}/"*) ;;
+            *) fail "${base} is a link outside ${DEST_ROOT}. The Flatpak build cannot read it." ;;
+        esac
     fi
     VALID_ZH="${zh}"
     VALID_BASE="${base}"
@@ -625,17 +734,21 @@ print_result() {
         # Name the folders the check accepted, which can be the old GeneralsMD
         # folder or a base game nested in the Zero Hour folder.
         if [ -n "${VALID_ZH}" ]; then
-            env_native="CNC_GENERALS_ZH_PATH=\"${VALID_ZH}\" "
-            env_flatpak="--env=CNC_GENERALS_ZH_PATH=\"${VALID_ZH}\" "
+            local q_zh
+            q_zh="$(shell_dq "${VALID_ZH}")"
+            env_native="CNC_GENERALS_ZH_PATH=\"${q_zh}\" "
+            env_flatpak="--env=CNC_GENERALS_ZH_PATH=\"${q_zh}\" "
         fi
         if [ -n "${VALID_BASE}" ]; then
-            env_native="${env_native}CNC_GENERALS_PATH=\"${VALID_BASE}\" "
-            env_flatpak="${env_flatpak}--env=CNC_GENERALS_PATH=\"${VALID_BASE}\" "
+            local q_base
+            q_base="$(shell_dq "${VALID_BASE}")"
+            env_native="${env_native}CNC_GENERALS_PATH=\"${q_base}\" "
+            env_flatpak="${env_flatpak}--env=CNC_GENERALS_PATH=\"${q_base}\" "
         fi
         info "${DEST_ROOT} is not a folder GeneralsX looks in by default. Point the game at it:"
         info "  ${env_native}./${binary}"
         info "The Flatpak build also needs access to the folder:"
-        info "  flatpak run --filesystem=\"${DEST_ROOT}\" ${env_flatpak}${app}"
+        info "  flatpak run --filesystem=\"$(shell_dq "${DEST_ROOT}")\" ${env_flatpak}${app}"
     fi
     info "At start the engine prints \"[ASSET_ROOT] Selected source=...\" with the folder it uses."
 }
@@ -687,11 +800,12 @@ run_setup() {
                 zh_src=""
             fi
         fi
-        count="$(grep -c . "${WORK_DIR}/generals_candidates")"
-        if [ "${count}" -ge 1 ]; then
-            generals_src="$(head -n 1 "${WORK_DIR}/generals_candidates")"
-            has_base_archive "${generals_src}" || generals_src=""
-        fi
+        while IFS= read -r candidate; do
+            if has_base_archive "${candidate}"; then
+                generals_src="${candidate}"
+                break
+            fi
+        done < "${WORK_DIR}/generals_candidates"
         if [ -z "${zh_src}" ] && [ -z "${generals_src}" ]; then
             print_no_source_help
             exit 2
@@ -765,6 +879,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "${DEST_ROOT}" ] || die 2 "--dest must not be empty."
+check_safe_path "--dest" "${DEST_ROOT}"
+[ -z "${FROM_PATH}" ] || check_safe_path "--from" "${FROM_PATH}"
+[ -z "${FROM_GENERALS}" ] || check_safe_path "--generals-from" "${FROM_GENERALS}"
 case "${DEST_ROOT}" in
     /*) ;;
     *) DEST_ROOT="$(pwd)/${DEST_ROOT}" ;;
