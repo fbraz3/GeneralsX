@@ -143,43 +143,68 @@ resolve_file() {
     printf '%s/%s\n' "${dir%/}" "$(basename "${path}")"
 }
 
-# True when directory $1 and every intermediate path component resolves
-# within root $2 (or is an ancestor on the way to $2), ending inside $2.
+# True when directory $1 and every intermediate symlink/component resolves
+# hop-by-hop inside resolved root $2 without leaving $2.
 dir_stays_inside() {
-    local dir_path="$1" root_real="$2" prefix="" part cur_real
-    local old_ifs="${IFS}"
-    case "${dir_path}" in
-        /*) prefix="/" ;;
-        *) return 1 ;;
-    esac
-    IFS="/"
-    for part in ${dir_path#/}; do
-        IFS="${old_ifs}"
-        [ -n "${part}" ] || continue
-        if [ "${prefix}" = "/" ]; then
-            prefix="/${part}"
+    local cur_path="$1" root_real="$2" dest_norm="${DEST_ROOT%/}"
+    local prefix rest part target next_path restarted hops=0
+
+    while :; do
+        if [ "${cur_path}" = "${root_real}" ]; then
+            prefix="${root_real}"
+            rest=""
+        elif [ "${#cur_path}" -gt "${#root_real}" ] && [ "${cur_path:0:$((${#root_real} + 1))}" = "${root_real}/" ]; then
+            prefix="${root_real}"
+            rest="${cur_path:$((${#root_real} + 1))}"
+        elif [ -n "${dest_norm}" ] && [ "${cur_path}" = "${dest_norm}" ]; then
+            prefix="${root_real}"
+            rest=""
+        elif [ -n "${dest_norm}" ] && [ "${#cur_path}" -gt "${#dest_norm}" ] && [ "${cur_path:0:$((${#dest_norm} + 1))}" = "${dest_norm}/" ]; then
+            prefix="${root_real}"
+            rest="${cur_path:$((${#dest_norm} + 1))}"
         else
-            prefix="${prefix}/${part}"
+            return 1
         fi
-        cur_real="$(real_dir "${prefix}")"
-        [ -n "${cur_real}" ] || return 1
-        case "${cur_real}/" in
-            "${root_real}/"*) ;;
-            *)
-                case "${root_real}/" in
-                    "${cur_real}/"*) ;;
-                    *) return 1 ;;
+
+        restarted=0
+        while [ -n "${rest}" ]; do
+            case "${rest}" in
+                */*) part="${rest%%/*}"; rest="${rest#*/}" ;;
+                *) part="${rest}"; rest="" ;;
+            esac
+            [ -n "${part}" ] && [ "${part}" != "." ] || continue
+            if [ "${part}" = ".." ]; then
+                [ "${prefix}" != "${root_real}" ] || return 1
+                prefix="${prefix%/*}"
+                [ -n "${prefix}" ] || return 1
+                continue
+            fi
+            prefix="${prefix}/${part}"
+            if [ -L "${prefix}" ]; then
+                hops=$((hops + 1))
+                [ "${hops}" -le 40 ] || return 1
+                target="$(readlink "${prefix}")" || return 1
+                case "${target}" in
+                    /*) next_path="${target}" ;;
+                    *) next_path="${prefix%/*}/${target}" ;;
                 esac
-                ;;
-        esac
+                if [ -n "${rest}" ]; then
+                    cur_path="${next_path%/}/${rest}"
+                else
+                    cur_path="${next_path%/}"
+                fi
+                restarted=1
+                break
+            fi
+        done
+        [ "${restarted}" -eq 1 ] || break
     done
-    IFS="${old_ifs}"
-    cur_real="$(real_dir "${dir_path}")"
-    [ -n "${cur_real}" ] || return 1
-    case "${cur_real}/" in
-        "${root_real}/"*) return 0 ;;
-        *) return 1 ;;
-    esac
+
+    [ -d "${prefix}" ] || return 1
+    if [ "${prefix}" = "${root_real}" ] || { [ "${#prefix}" -gt "${#root_real}" ] && [ "${prefix:0:$((${#root_real} + 1))}" = "${root_real}/" ]; }; then
+        return 0
+    fi
+    return 1
 }
 
 # True when symlink $1 and every intermediate hop (and parent directory)
@@ -683,10 +708,9 @@ validate_layout() {
     fi
 
     if [ -n "${zh}" ]; then
-        case "$(real_dir "${zh}")/" in
-            "${root_real}/"*) ;;
-            *) fail "${zh} is a link outside ${DEST_ROOT}. The Flatpak build cannot read it." ;;
-        esac
+        if ! dir_stays_inside "${zh}" "${root_real}"; then
+            fail "${zh} is a link outside ${DEST_ROOT}. The Flatpak build cannot read it."
+        fi
     fi
     if has_base_archive "${generals_dir}"; then
         base="${generals_dir}"
@@ -697,10 +721,9 @@ validate_layout() {
         fi
     fi
     if [ -n "${base}" ]; then
-        case "$(real_dir "${base}")/" in
-            "${root_real}/"*) ;;
-            *) fail "${base} is a link outside ${DEST_ROOT}. The Flatpak build cannot read it." ;;
-        esac
+        if ! dir_stays_inside "${base}" "${root_real}"; then
+            fail "${base} is a link outside ${DEST_ROOT}. The Flatpak build cannot read it."
+        fi
     fi
     VALID_ZH="${zh}"
     VALID_BASE="${base}"

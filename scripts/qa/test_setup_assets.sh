@@ -461,6 +461,40 @@ run_setup "$HOME34" --validate
 assert_equals "Intermediate parent alias outside dest: exit code" "1" "$STATUS"
 assert_output "Intermediate parent alias outside dest: reported" "INIZH.big is a link to a file outside"
 
+# Test 35: glob characters in --dest do not break internal link validation
+DEST35="${TEST_DIR}/game[12]/GeneralsX"
+mkdir -p "${TEST_DIR}/game1" "${DEST35}"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${DEST35}/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${DEST35}/Generals"
+mv "${DEST35}/GeneralsZH/INIZH.big" "${DEST35}/GeneralsZH/real_ini.big"
+ln -s "real_ini.big" "${DEST35}/GeneralsZH/INIZH.big"
+( cd "$TEST_DIR" && HOME="$HOME5" bash "$SETUP_SCRIPT" --validate --dest "$DEST35" ) > "${TEST_DIR}/out35" 2>&1
+assert_equals "Glob chars in --dest internal link: exit code" "0" "$?"
+
+# Test 36: multi-hop directory alias leaving and returning to destination is rejected
+HOME36="${TEST_DIR}/home36"
+mkdir -p "${HOME36}/GeneralsX/Store" "${HOME36}/outside36"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME36}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME36}/GeneralsX/Generals"
+mv "${HOME36}/GeneralsX/GeneralsZH/INIZH.big" "${HOME36}/GeneralsX/Store/real_ini.big"
+ln -s "${HOME36}/GeneralsX/Store" "${HOME36}/outside36/relay"
+ln -s "${HOME36}/outside36/relay" "${HOME36}/GeneralsX/Alias"
+ln -s "../Alias/real_ini.big" "${HOME36}/GeneralsX/GeneralsZH/INIZH.big"
+run_setup "$HOME36" --validate
+assert_equals "Multi-hop dir alias outside dest: exit code" "1" "$STATUS"
+assert_output "Multi-hop dir alias outside dest: reported" "INIZH.big is a link to a file outside"
+
+# Test 37: --dest via an external symlink allows valid internal archive links
+HOME37="${TEST_DIR}/home37"
+mkdir -p "${HOME37}/physical/root" "${HOME37}/alias-side"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME37}/physical/root/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME37}/physical/root/Generals"
+mv "${HOME37}/physical/root/GeneralsZH/INIZH.big" "${HOME37}/physical/root/GeneralsZH/real_ini.big"
+ln -s "real_ini.big" "${HOME37}/physical/root/GeneralsZH/INIZH.big"
+ln -s "${HOME37}/physical/root" "${HOME37}/alias-side/assets"
+run_setup "$HOME5" --validate --dest "${HOME37}/alias-side/assets"
+assert_equals "Symlinked --dest internal link: exit code" "0" "$STATUS"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then
