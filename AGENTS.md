@@ -84,10 +84,15 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
     ```bash
     ./scripts/build/linux/docker-build-linux-generals.sh linux64-deploy
     ```
+*   **Build WorldBuilderX**:
+    ```bash
+    ./scripts/build/linux/docker-build-linux-worldbuilder.sh linux64-deploy
+    ```
 *   **Flatpak Bundle Packaging**:
     ```bash
-    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy Generals    # Base game
-    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy GeneralsMD  # Zero Hour
+    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy Generals       # Base game
+    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy GeneralsMD     # Zero Hour
+    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy WorldBuilderX  # Map editor
     ```
 *   **Optional MinGW Windows Cross-build**:
     ```bash
@@ -124,8 +129,9 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
     ```
 *   **App Bundle Packaging**:
     ```bash
-    ./scripts/build/macos/bundle-macos-generals.sh  # Generals Mac app bundle
-    ./scripts/build/macos/bundle-macos-zh.sh        # Generals Zero Hour Mac app bundle
+    ./scripts/build/macos/bundle-macos-generals.sh      # Generals Mac app bundle
+    ./scripts/build/macos/bundle-macos-zh.sh            # Generals Zero Hour Mac app bundle
+    ./scripts/build/macos/bundle-macos-worldbuilder.sh  # WorldBuilderX Mac app bundle
     ```
 
 ### WebAssembly (Emscripten / Docker)
@@ -285,7 +291,8 @@ printf "%s" "$body" | rg '\\n' && echo "HAS_LITERAL_BACKSLASH_N=YES" || echo "HA
 ## Directories
 - `GeneralsMD/`: Zero Hour.
 - `Generals/`: base game.
-- `Core/`: shared libraries.
+- `Core/`: shared libraries and tools (including `Core/Tools/MapEditor/` for `WorldBuilderX` + `MapEditorEngine`).
+- `flatpak/`: Linux Flatpak manifests and launcher wrappers (`GeneralsX`, `GeneralsXZH`, `WorldBuilderX`).
 - `references/`: workspace reference directory (`../references/` with GameClient, GameServer).
 - `docs/WORKDIR/`: current work docs.
 - `docs/HOWTO/`: redirection stubs pointing to the GitHub Wiki (user tutorials, SagePatch config, etc.)

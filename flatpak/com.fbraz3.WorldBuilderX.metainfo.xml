@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.fbraz3.WorldBuilderX</id>
+  <name>GeneralsX WorldBuilder</name>
+  <summary>Cross-platform map editor for Command &amp; Conquer: Generals and Zero Hour</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <description>
+    <p>
+      WorldBuilderX is the Qt 6 cross-platform map editor for GeneralsX, supporting 2D and 3D
+      editing, terrain sculpting, roads, scripts, particles, and lighting for Command &amp; Conquer:
+      Generals and Zero Hour.
+    </p>
+    <p>
+      This Flatpak package expects original game data files to be available in your user folders.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.fbraz3.WorldBuilderX.desktop</launchable>
+  <url type="homepage">https://github.com/fbraz3/GeneralsX</url>
+  <project_license>GPL-3.0-or-later</project_license>
+</component>

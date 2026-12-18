@@ -35,6 +35,7 @@
 #include <SDL3/SDL_metal.h>
 #endif
 
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -498,6 +499,7 @@ struct MetalBackend::Impl
 #ifdef SAGE_USE_SDL3
 	SDL_MetalView metalView = nullptr;
 #endif
+	NSView *embeddedMetalView = nil;
 	CAMetalLayer *metalLayer = nil;
 	id<MTLDevice> device = nil;
 	id<MTLCommandQueue> commandQueue = nil;
@@ -655,11 +657,32 @@ struct MetalBackend::Impl
 	void refreshDrawableSize()
 	{
 #ifdef SAGE_USE_SDL3
-		if (window)
+		if (embeddedMetalView || window)
 		{
 			int pixW = 0;
 			int pixH = 0;
-			SDL_GetWindowSizeInPixels(window, &pixW, &pixH);
+			float scale = 0.0f;
+			if (embeddedMetalView)
+			{
+				if (embeddedMetalView.superview)
+				{
+					embeddedMetalView.frame = embeddedMetalView.superview.bounds;
+				}
+				const NSRect backingBounds = [embeddedMetalView convertRectToBacking:embeddedMetalView.bounds];
+				pixW = static_cast<int>(backingBounds.size.width + 0.5);
+				pixH = static_cast<int>(backingBounds.size.height + 0.5);
+				if (pixW <= 0 || pixH <= 0)
+				{
+					pixW = static_cast<int>(swapchain.width);
+					pixH = static_cast<int>(swapchain.height);
+				}
+				scale = embeddedMetalView.window ? static_cast<float>(embeddedMetalView.window.backingScaleFactor) : 1.0f;
+			}
+			else
+			{
+				SDL_GetWindowSizeInPixels(window, &pixW, &pixH);
+				scale = SDL_GetWindowDisplayScale(window);
+			}
 			if (pixW > 0 && pixH > 0)
 			{
 				const uint32_t newW = static_cast<uint32_t>(pixW);
@@ -672,7 +695,6 @@ struct MetalBackend::Impl
 					if (metalLayer)
 					{
 						metalLayer.drawableSize = CGSizeMake(drawablePixW, drawablePixH);
-						const float scale = SDL_GetWindowDisplayScale(window);
 						if (scale > 0.0f)
 						{
 							metalLayer.contentsScale = static_cast<CGFloat>(scale);
@@ -1468,18 +1490,39 @@ bool MetalBackend::canSubmitFrameActive()
 bool MetalBackend::canSubmitFrame() const
 {
 #ifdef SAGE_USE_SDL3
-	if (!m_impl->deviceReady || !m_impl->window)
+	if (!m_impl->deviceReady || (!m_impl->window && !m_impl->embeddedMetalView))
 	{
 		return false;
 	}
-	const SDL_WindowFlags flags = SDL_GetWindowFlags(m_impl->window);
-	if ((flags & SDL_WINDOW_MINIMIZED) != 0)
+	if (m_impl->window)
+	{
+		const SDL_WindowFlags flags = SDL_GetWindowFlags(m_impl->window);
+		if ((flags & SDL_WINDOW_MINIMIZED) != 0)
+		{
+			return false;
+		}
+	}
+	else if (m_impl->embeddedMetalView.window && m_impl->embeddedMetalView.window.isMiniaturized)
 	{
 		return false;
 	}
 	int pixW = 0;
 	int pixH = 0;
-	SDL_GetWindowSizeInPixels(m_impl->window, &pixW, &pixH);
+	if (m_impl->embeddedMetalView)
+	{
+		const NSRect backingBounds = [m_impl->embeddedMetalView convertRectToBacking:m_impl->embeddedMetalView.bounds];
+		pixW = static_cast<int>(backingBounds.size.width + 0.5);
+		pixH = static_cast<int>(backingBounds.size.height + 0.5);
+		if (pixW <= 0 || pixH <= 0)
+		{
+			pixW = static_cast<int>(m_impl->swapchain.width);
+			pixH = static_cast<int>(m_impl->swapchain.height);
+		}
+	}
+	else if (m_impl->window)
+	{
+		SDL_GetWindowSizeInPixels(m_impl->window, &pixW, &pixH);
+	}
 	if (pixW <= 0 || pixH <= 0)
 	{
 		return false;
@@ -1643,32 +1686,76 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		}
 
 #ifdef SAGE_USE_SDL3
-		m_impl->window = static_cast<SDL_Window *>(GeneralsX::Graphics::getSDLWindow());
-		if (!m_impl->window && desc.nativeWindow)
+		// GeneralsX @bugfix fbraz 14/12/2026 Support rendering directly into an embedded NSView* (e.g. Qt Viewport3D) without wrapping it in an SDL_Window.
+		SDL_Window *sdlWin = static_cast<SDL_Window *>(GeneralsX::Graphics::getSDLWindow());
+		if (!sdlWin && desc.nativeWindow)
 		{
-			m_impl->window = static_cast<SDL_Window *>(desc.nativeWindow);
-		}
-		if (!m_impl->window)
-		{
-			m_impl->setError("No active SDL_Window available for Metal layer creation");
-			fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
-			return false;
+			bool isSdlWindow = false;
+			if (SDL_WasInit(SDL_INIT_VIDEO))
+			{
+				int winCount = 0;
+				SDL_Window **wins = SDL_GetWindows(&winCount);
+				if (wins)
+				{
+					for (int i = 0; i < winCount; ++i)
+					{
+						if (wins[i] == desc.nativeWindow)
+						{
+							isSdlWindow = true;
+							break;
+						}
+					}
+					SDL_free(wins);
+				}
+			}
+			if (isSdlWindow)
+			{
+				sdlWin = static_cast<SDL_Window *>(desc.nativeWindow);
+			}
+			else
+			{
+				id nativeObj = (__bridge id)desc.nativeWindow;
+				if ([nativeObj isKindOfClass:[NSView class]])
+				{
+					NSView *cocoaView = static_cast<NSView *>(nativeObj);
+					CAMetalLayer *layer = [CAMetalLayer layer];
+					NSView *subview = [[NSView alloc] initWithFrame:cocoaView.bounds];
+					subview.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+					subview.wantsLayer = YES;
+					subview.layer = layer;
+					[cocoaView addSubview:subview];
+					m_impl->embeddedMetalView = subview;
+					m_impl->metalLayer = layer;
+					m_impl->window = nullptr;
+				}
+			}
 		}
 
-		m_impl->metalView = SDL_Metal_CreateView(m_impl->window);
-		if (!m_impl->metalView)
+		if (sdlWin)
 		{
-			m_impl->setError(std::string("SDL_Metal_CreateView failed: ") + SDL_GetError());
-			fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
-			return false;
+			m_impl->window = sdlWin;
+			m_impl->metalView = SDL_Metal_CreateView(m_impl->window);
+			if (!m_impl->metalView)
+			{
+				m_impl->setError(std::string("SDL_Metal_CreateView failed: ") + SDL_GetError());
+				fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
+				return false;
+			}
+
+			m_impl->metalLayer = (__bridge CAMetalLayer *)SDL_Metal_GetLayer(m_impl->metalView);
+			if (!m_impl->metalLayer)
+			{
+				m_impl->setError("SDL_Metal_GetLayer returned null CAMetalLayer");
+				fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
+				destroyDevice();
+				return false;
+			}
 		}
 
-		m_impl->metalLayer = (__bridge CAMetalLayer *)SDL_Metal_GetLayer(m_impl->metalView);
 		if (!m_impl->metalLayer)
 		{
-			m_impl->setError("SDL_Metal_GetLayer returned null CAMetalLayer");
+			m_impl->setError("No active SDL_Window or embedded NSView available for Metal layer creation");
 			fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
-			destroyDevice();
 			return false;
 		}
 
@@ -1867,6 +1954,11 @@ void MetalBackend::destroyDevice()
 		m_impl->metalLayer = nil;
 
 #ifdef SAGE_USE_SDL3
+		if (m_impl->embeddedMetalView)
+		{
+			[m_impl->embeddedMetalView removeFromSuperview];
+			m_impl->embeddedMetalView = nil;
+		}
 		if (m_impl->metalView)
 		{
 			SDL_Metal_DestroyView(m_impl->metalView);

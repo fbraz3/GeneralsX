@@ -3251,7 +3251,8 @@ void MemoryPoolFactory::debugMemoryReport(Int flags, Int startCheckpoint, Int en
 // GLOBAL FUNCTIONS
 //-----------------------------------------------------------------------------
 
-#ifdef DEBUG_CRASHING
+// GeneralsX @bugfix fbraz 14/12/2026 Use system malloc/free for global operator new/delete when GAMEMEMORY_SYSTEM_NEW_OPERATORS is defined (e.g. MapEditorEngine shared library loaded by Qt on macOS/Linux).
+#if defined(DEBUG_CRASHING) && !defined(GAMEMEMORY_SYSTEM_NEW_OPERATORS)
 static int theLinkTester = 0;
 void verifyLinkTester()
 {
@@ -3309,6 +3310,43 @@ void STLSpecialAlloc::deallocate(void* __p, size_t)
 	TheDynamicMemoryAllocator->freeBytes(__p);
 }
 
+#ifdef GAMEMEMORY_SYSTEM_NEW_OPERATORS
+void *operator new(size_t size)
+{
+	void *p = ::calloc(1, size ? size : 1);
+	if (!p)
+		throw std::bad_alloc();
+	return p;
+}
+
+void *operator new[](size_t size)
+{
+	void *p = ::calloc(1, size ? size : 1);
+	if (!p)
+		throw std::bad_alloc();
+	return p;
+}
+
+void operator delete(void *p) noexcept
+{
+	::free(p);
+}
+
+void operator delete(void *p, size_t) noexcept
+{
+	::free(p);
+}
+
+void operator delete[](void *p) noexcept
+{
+	::free(p);
+}
+
+void operator delete[](void *p, size_t) noexcept
+{
+	::free(p);
+}
+#else // !GAMEMEMORY_SYSTEM_NEW_OPERATORS
 //-----------------------------------------------------------------------------
 /**
 	overload for global operator new; send requests to TheDynamicMemoryAllocator.
@@ -3376,6 +3414,7 @@ void operator delete[](void *p, size_t)
 	DEBUG_ASSERTCRASH(TheDynamicMemoryAllocator != nullptr, ("must init memory manager before calling global operator delete"));
 	TheDynamicMemoryAllocator->freeBytes(p);
 }
+#endif // GAMEMEMORY_SYSTEM_NEW_OPERATORS
 
 //-----------------------------------------------------------------------------
 /**
@@ -3383,6 +3422,10 @@ void operator delete[](void *p, size_t)
 */
 void* operator new(size_t size, const char * fname, int)
 {
+#ifdef GAMEMEMORY_SYSTEM_NEW_OPERATORS
+	(void)fname;
+	return ::operator new(size);
+#else
 	LINK_TESTER_INCREMENT();
 	preMainInitMemoryManager();
 	DEBUG_ASSERTCRASH(TheDynamicMemoryAllocator != nullptr, ("must init memory manager before calling global operator new"));
@@ -3390,6 +3433,7 @@ void* operator new(size_t size, const char * fname, int)
 	return TheDynamicMemoryAllocator->allocateBytesImplementation(size, fname);
 #else
 	return TheDynamicMemoryAllocator->allocateBytesImplementation(size);
+#endif
 #endif
 }
 
@@ -3399,11 +3443,15 @@ void* operator new(size_t size, const char * fname, int)
 */
 void operator delete(void * p, const char *, int)
 {
+#ifdef GAMEMEMORY_SYSTEM_NEW_OPERATORS
+	::operator delete(p);
+#else
 	LINK_TESTER_INCREMENT();
 	if (p == nullptr)
 		return;
 	DEBUG_ASSERTCRASH(TheDynamicMemoryAllocator != nullptr, ("must init memory manager before calling global operator delete"));
 	TheDynamicMemoryAllocator->freeBytes(p);
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -3412,6 +3460,10 @@ void operator delete(void * p, const char *, int)
 */
 void* operator new[](size_t size, const char * fname, int)
 {
+#ifdef GAMEMEMORY_SYSTEM_NEW_OPERATORS
+	(void)fname;
+	return ::operator new[](size);
+#else
 	LINK_TESTER_INCREMENT();
 	preMainInitMemoryManager();
 	DEBUG_ASSERTCRASH(TheDynamicMemoryAllocator != nullptr, ("must init memory manager before calling global operator new"));
@@ -3419,6 +3471,7 @@ void* operator new[](size_t size, const char * fname, int)
 	return TheDynamicMemoryAllocator->allocateBytesImplementation(size, fname);
 #else
 	return TheDynamicMemoryAllocator->allocateBytesImplementation(size);
+#endif
 #endif
 }
 
@@ -3428,11 +3481,15 @@ void* operator new[](size_t size, const char * fname, int)
 */
 void operator delete[](void * p, const char *, int)
 {
+#ifdef GAMEMEMORY_SYSTEM_NEW_OPERATORS
+	::operator delete[](p);
+#else
 	LINK_TESTER_INCREMENT();
 	if (p == nullptr)
 		return;
 	DEBUG_ASSERTCRASH(TheDynamicMemoryAllocator != nullptr, ("must init memory manager before calling global operator delete"));
 	TheDynamicMemoryAllocator->freeBytes(p);
+#endif
 }
 
 //-----------------------------------------------------------------------------

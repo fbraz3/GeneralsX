@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=GeneralsX WorldBuilder
+Comment=Cross-platform map editor for Command & Conquer: Generals and Zero Hour
+Icon=com.fbraz3.WorldBuilderX
+Exec=worldbuilderx-wrapper.sh %f
+Type=Application
+Categories=Development;Game;
+StartupNotify=true
+Terminal=false

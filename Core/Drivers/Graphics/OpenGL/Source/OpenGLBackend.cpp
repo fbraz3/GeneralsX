@@ -465,6 +465,11 @@ bool OpenGLBackend::canSubmitFrame() const
 		return false;
 	}
 	const SDL_WindowFlags flags = SDL_GetWindowFlags(m_window);
+	// GeneralsX @bugfix Mr. Meeseeks 18/12/2026 External host windows do not pump SDL resize/minimize events, so validate m_swapchain dimensions instead.
+	if ((flags & SDL_WINDOW_EXTERNAL) != 0)
+	{
+		return m_swapchain.width > 0u && m_swapchain.height > 0u;
+	}
 	if ((flags & SDL_WINDOW_MINIMIZED) != 0)
 	{
 		return false;
@@ -1909,6 +1914,15 @@ void OpenGLBackend::refreshFramebufferPixelSize()
 #ifdef SAGE_USE_SDL3
 	if (m_window)
 	{
+		if ((SDL_GetWindowFlags(m_window) & SDL_WINDOW_EXTERNAL) != 0)
+		{
+			if (m_swapchain.width > 0u && m_swapchain.height > 0u)
+			{
+				m_cachedFbWidth = static_cast<int>(m_swapchain.width);
+				m_cachedFbHeight = static_cast<int>(m_swapchain.height);
+			}
+			return;
+		}
 		int pixW = 0;
 		int pixH = 0;
 		SDL_GetWindowSizeInPixels(m_window, &pixW, &pixH);

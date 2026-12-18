@@ -306,7 +306,7 @@ Int CompressionManager::decompressData( void *srcVoid, Int srcLen, void *destVoi
 	if (compType == COMPRESSION_REFPACK)
 	{
 		Int slen = srcLen - 8;
-		Int ret = REF_decode(dest, src+8, &slen);
+		Int ret = REF_decode_bounded(dest, destLen, src+8, slen, &slen);
 		if (ret)
 			return ret;
 		else

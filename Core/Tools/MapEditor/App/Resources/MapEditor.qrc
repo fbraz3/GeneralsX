@@ -1,0 +1,9 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+	<qresource prefix="/mapeditor">
+		<file alias="help/en.html">Help/en.html</file>
+		<!-- The game's detail levels, so the 3D view draws a map as the game does at each level. -->
+		<file alias="GameLODOverride.ini">GameLODOverride.ini</file>
+		<file alias="worldbuilder_icon.png">worldbuilder_icon.png</file>
+	</qresource>
+</RCC>

@@ -66,6 +66,14 @@ inline constexpr size_t kMaxDynamicPoolEntries = 6u;
 
 std::atomic<VulkanBackend *> g_activeVulkanBackend{ nullptr };
 
+#ifdef SAGE_USE_SDL3
+// GeneralsX @bugfix Mr. Meeseeks 18/12/2026 External host windows (e.g. Qt Viewport3D) do not pump SDL X11 ConfigureNotify events, so rely on swapchainDesc dimensions instead of stale SDL_GetWindowSizeInPixels.
+bool isExternalWindow(SDL_Window *window)
+{
+	return window != nullptr && (SDL_GetWindowFlags(window) & SDL_WINDOW_EXTERNAL) != 0;
+}
+#endif
+
 #ifndef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
 #define VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME "VK_KHR_portability_enumeration"
 #endif
@@ -1402,7 +1410,7 @@ struct VulkanBackend::Impl
 		else
 		{
 #ifdef SAGE_USE_SDL3
-			if (window)
+			if (window && !isExternalWindow(window))
 			{
 				int pixW = 0;
 				int pixH = 0;
@@ -2693,6 +2701,10 @@ bool VulkanBackend::canSubmitFrame() const
 	if (!m_impl->deviceReady || !m_impl->window)
 	{
 		return false;
+	}
+	if (isExternalWindow(m_impl->window))
+	{
+		return m_impl->swapchainDesc.width > 0u && m_impl->swapchainDesc.height > 0u;
 	}
 	const SDL_WindowFlags flags = SDL_GetWindowFlags(m_impl->window);
 	if ((flags & SDL_WINDOW_MINIMIZED) != 0)
@@ -4472,7 +4484,7 @@ bool VulkanBackend::beginPass(
 	m_impl->pendingReopenTarget = false;
 
 #ifdef SAGE_USE_SDL3
-	if (target.colorTexture == RHI::kInvalidTexture && m_impl->window)
+	if (target.colorTexture == RHI::kInvalidTexture && m_impl->window && !isExternalWindow(m_impl->window))
 	{
 		int pixW = 0;
 		int pixH = 0;

@@ -12,6 +12,7 @@ Scripts for Linux native and Docker-based builds:
 - `docker-configure-linux.sh` - Configure CMake for Linux build
 - `docker-build-linux-zh.sh` - Build GeneralsXZH (Zero Hour) for Linux
 - `docker-build-linux-generals.sh` - Build GeneralsX (base game) for Linux
+- `docker-build-linux-worldbuilder.sh` - Build WorldBuilderX (MapEditor + MapEditorEngine) for Linux
 - `docker-build-mingw-zh.sh` - Cross-compile Windows .exe via MinGW in Docker
 - `build-linux-appimage-zh.sh` - Package GeneralsXZH as AppImage (portable single-file Linux distribution)
 - `bundle-linux-zh.sh` - Bundle compiled binaries
@@ -23,6 +24,7 @@ Scripts for Linux native and Docker-based builds:
 - `build-macos-generals.sh` - Configure + build GeneralsX
 - `bundle-macos-zh.sh` - Bundle app
 - `bundle-macos-generals.sh` - Bundle app
+- `bundle-macos-worldbuilder.sh` - Bundle self-signed WorldBuilderX.app into `macos-arm64-WorldBuilderX.zip`
 - `deploy-macos-zh.sh` - Deploy binaries
 - `deploy-macos-generals.sh` - Deploy binaries
 - `run-macos-zh.sh` - Launch the game

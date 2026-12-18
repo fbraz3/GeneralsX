@@ -39,8 +39,10 @@ bool        GCALL REF_is(const void *compresseddata);
 int        GCALL REF_size(const void *compresseddata);
 #ifdef __cplusplus
 int        GCALL REF_decode(void *dest, const void *compresseddata, int *compressedsize=0);
+int        GCALL REF_decode_bounded(void *dest, int destLen, const void *compresseddata, int srcLen, int *compressedsize=0);
 #else
 int        GCALL REF_decode(void *dest, const void *compresseddata, int *compressedsize);
+int        GCALL REF_decode_bounded(void *dest, int destLen, const void *compresseddata, int srcLen, int *compressedsize);
 #endif
 
 /* Encode Functions */

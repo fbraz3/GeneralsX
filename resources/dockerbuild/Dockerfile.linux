@@ -74,6 +74,8 @@ RUN apt-get update -qq && \
         libwayland-dev \
         libdecor-0-dev \
         liburing-dev \
+        qt6-base-dev \
+        libqt6svg6-dev \
         && \
     rm -rf /var/lib/apt/lists/*
 

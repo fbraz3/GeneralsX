@@ -106,6 +106,7 @@ public:
 
 	virtual void					On_Frame_Update() override;
 	virtual void					Notify_Added(SceneClass * scene) override;
+	virtual void					Notify_Removed(SceneClass * scene) override;
 
   // Other VIRTUAL methods. [3/20/2003]
 
