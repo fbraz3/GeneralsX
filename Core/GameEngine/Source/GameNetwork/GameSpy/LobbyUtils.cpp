@@ -58,6 +58,7 @@
 #include "GameNetwork/GameSpy/LobbyUtils.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/PeerThread.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameNetwork/GameSpy/PersistentStorageDefs.h"
 #include "GameNetwork/GameSpy/GSConfig.h"
 
@@ -364,9 +365,12 @@ static void gameTooltip(GameWindow *window,
 				tooltip.concat(L'\n');
 				tooltip.concat(TheGameText->fetch("GUI:HardAI"));
 				break;
-			case SLOT_MAVERICK_AI:
-				tooltip.concat(L'\n');
-				tooltip.concat(UnicodeString(L"Maverick Army"));
+			default:
+				if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
+				{
+					tooltip.concat(L'\n');
+					tooltip.concat(UnicodeString(desc->displayName));
+				}
 				break;
 			}
 		}

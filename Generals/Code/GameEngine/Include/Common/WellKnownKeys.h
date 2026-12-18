@@ -811,6 +811,13 @@ DEFINE_KEY(skirmishMaverickAI)
 
 /**
 	Which: Player Properties
+	Type: Int
+	Usage: (optional) if present, selects modular GeneralsX::AI::AIStrategyType for skirmish AI
+*/
+DEFINE_KEY(skirmishAIStrategy)
+
+/**
+	Which: Player Properties
 	Type: Bool
 	Usage: (optional) if present, signifies if the player is the local player
 */

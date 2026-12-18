@@ -63,6 +63,7 @@
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameNetwork/NAT.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/GSConfig.h"
 #include "GameNetwork/GeneralsOnline/NGMP_interfaces.h"
@@ -1523,8 +1524,7 @@ void InitWOLGameGadgets()
 			GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:HardAI"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
 			GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
-			GadgetComboBoxAddEntry(comboBoxPlayer[i],UnicodeString(L"Maverick Army"),GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
-			GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
+			GeneralsX::AI::populateAIStrategyComboBox(comboBoxPlayer[i], GameSpyColor[GSCOLOR_PLAYER_NORMAL], GeneralsX::AI::AIGameMode::Online);
 			GadgetComboBoxSetSelectedPos(comboBoxPlayer[i],0);
 		}
 		else
@@ -2060,8 +2060,7 @@ void WOLGameSetupMenuUpdate( WindowLayout * layout, void *userData)
 							GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
 							GadgetComboBoxAddEntry(comboBoxPlayer[i], TheGameText->fetch("GUI:HardAI"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
 							GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
-							GadgetComboBoxAddEntry(comboBoxPlayer[i], UnicodeString(L"Maverick Army"), GameSpyColor[GSCOLOR_PLAYER_NORMAL]);
-							GadgetComboBoxSetItemData(comboBoxPlayer[i], 5, (void *)SLOT_MAVERICK_AI);
+							GeneralsX::AI::populateAIStrategyComboBox(comboBoxPlayer[i], GameSpyColor[GSCOLOR_PLAYER_NORMAL], GeneralsX::AI::AIGameMode::Online);
 							GadgetComboBoxSetSelectedPos(comboBoxPlayer[i], 0);
 							comboBoxPlayer[i]->winEnable(TRUE);
 						} else if (TheNGMPGame) {

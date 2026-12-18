@@ -33,6 +33,7 @@
 #include "Common/GameType.h"
 #include "Common/INI.h"
 #include "Common/Overridable.h"
+#include "GeneralsX/AI/IAIStrategy.h"
 
 // DEFINES ////////////////////////////////////////////////////////////////////////////////////////
 //static const Int NUM_GENERALS = 12;  // ChallengeMenu.wnd dependent
@@ -128,8 +129,8 @@ private:
 	/*const*/ GeneralPersona m_position[ NUM_GENERALS ];
 	Int m_PlayerTemplateNum;		// the template number as ThePlayerTemplateStore has it
 	GameDifficulty m_currentDifficulty; // the last selected game difficulty for the challenge generals
-	// GeneralsX @feature fbraz3 12/05/2026 Track whether Maverick AI difficulty is active in General's Challenge
-	Bool m_isMaverickMode;
+	// GeneralsX @feature fbraz3 12/05/2026 Track active modular AI strategy in General's Challenge
+	GeneralsX::AI::AIStrategyType m_aiStrategyType;
 
 	static void parseGeneralPersona( INI* ini, void *instance, void *store, const void *userData );
 
@@ -150,9 +151,11 @@ public:
 	void setCurrentDifficulty( GameDifficulty diff ) { m_currentDifficulty = diff; }
 	GameDifficulty getCurrentDifficulty() { return m_currentDifficulty; }
 
-	// GeneralsX @feature fbraz3 12/05/2026 Maverick AI difficulty flag for General's Challenge
-	void setMaverickMode( Bool isMaverick ) { m_isMaverickMode = isMaverick; }
-	Bool isMaverickMode() const { return m_isMaverickMode; }
+	// GeneralsX @feature fbraz3 12/05/2026 Modular AI strategy selection for General's Challenge
+	void setAIStrategyType( GeneralsX::AI::AIStrategyType type ) { m_aiStrategyType = type; }
+	GeneralsX::AI::AIStrategyType getAIStrategyType() const { return m_aiStrategyType; }
+	void setMaverickMode( Bool isMaverick ) { m_aiStrategyType = isMaverick ? GeneralsX::AI::AIStrategyType::Maverick : GeneralsX::AI::AIStrategyType::Retail; }
+	Bool isMaverickMode() const { return m_aiStrategyType == GeneralsX::AI::AIStrategyType::Maverick; }
 protected:
 	static const FieldParse s_fieldParseTable[];
 
