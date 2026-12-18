@@ -47,6 +47,7 @@
 #include "part_ldr.h"
 #include "predlod.h"
 #include "dx8wrapper.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #ifdef SAGE_USE_SDL3
 #include <SDL3/SDL.h>
 #endif
@@ -220,6 +221,146 @@ struct Tile
 Tile s_tile;
 // The game data's value, restored when the three-way blends are no longer highlighted.
 Int s_gameThreeWayBlends = -1;
+std::string s_capturePath;
+
+std::string wideToUtf8(const wchar_t *text)
+{
+	if (!text)
+		return {};
+#ifdef _WIN32
+	const int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+	std::string out(n > 0 ? static_cast<size_t>(n - 1) : 0u, '\0');
+	if (n > 1)
+		WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), n, nullptr, nullptr);
+	return out;
+#else
+	std::string out;
+	for (const wchar_t *p = text; *p; ++p)
+	{
+		const uint32_t cp = static_cast<uint32_t>(*p);
+		if (cp < 0x80)
+		{
+			out.push_back(static_cast<char>(cp));
+		}
+		else if (cp < 0x800)
+		{
+			out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		}
+		else if (cp < 0x10000)
+		{
+			out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+			out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		}
+		else
+		{
+			out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+			out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+			out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		}
+	}
+	return out;
+#endif
+}
+
+bool captureBackBufferToBmp(const std::string &path)
+{
+	if (path.empty())
+		return false;
+	IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
+	if (!dev)
+		return false;
+	IDirect3DSurface8 *bb = nullptr;
+	if (FAILED(dev->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
+		return false;
+	D3DSURFACE_DESC desc{};
+	bool ok = false;
+	if (SUCCEEDED(bb->GetDesc(&desc)) && desc.Width > 0 && desc.Height > 0)
+	{
+		IDirect3DSurface8 *cpu = nullptr;
+		if (SUCCEEDED(dev->CreateImageSurface(desc.Width, desc.Height, desc.Format, &cpu)) && cpu)
+		{
+			if (SUCCEEDED(dev->CopyRects(bb, nullptr, 0, cpu, nullptr)))
+			{
+				D3DLOCKED_RECT locked{};
+				if (SUCCEEDED(cpu->LockRect(&locked, nullptr, D3DLOCK_READONLY)) && locked.pBits)
+				{
+					const uint32_t w = desc.Width;
+					const uint32_t h = desc.Height;
+					const uint32_t dstStride = ((w * 3u) + 3u) & ~3u;
+					const uint32_t pixelBytes = dstStride * h;
+					const uint32_t fileSize = 54u + pixelBytes;
+					uint8_t header[54] = {};
+					auto put16 = [&header](size_t off, uint16_t val) {
+						header[off] = static_cast<uint8_t>(val & 0xFFu);
+						header[off + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+					};
+					auto put32 = [&header](size_t off, uint32_t val) {
+						header[off] = static_cast<uint8_t>(val & 0xFFu);
+						header[off + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
+						header[off + 2] = static_cast<uint8_t>((val >> 16) & 0xFFu);
+						header[off + 3] = static_cast<uint8_t>((val >> 24) & 0xFFu);
+					};
+					header[0] = 'B';
+					header[1] = 'M';
+					put32(2, fileSize);
+					put32(10, 54u);
+					put32(14, 40u);
+					put32(18, w);
+					put32(22, h);
+					put16(26, 1u);
+					put16(28, 24u);
+					put32(34, pixelBytes);
+
+					FILE *fp = std::fopen(path.c_str(), "wb");
+					if (fp)
+					{
+						bool wrote = std::fwrite(header, 1, sizeof(header), fp) == sizeof(header);
+						std::vector<uint8_t> rowBuf(dstStride, 0u);
+						const uint8_t *bits = static_cast<const uint8_t *>(locked.pBits);
+						for (uint32_t y = 0; y < h && wrote; ++y)
+						{
+							const uint32_t srcY = h - 1u - y;
+							const uint8_t *src = bits + static_cast<size_t>(srcY) * static_cast<size_t>(locked.Pitch);
+							if (desc.Format == D3DFMT_R8G8B8)
+							{
+								std::memcpy(rowBuf.data(), src, static_cast<size_t>(w) * 3u);
+							}
+							else if (desc.Format == D3DFMT_R5G6B5)
+							{
+								for (uint32_t x = 0; x < w; ++x)
+								{
+									const uint16_t px = static_cast<uint16_t>(src[x * 2u] | (src[x * 2u + 1u] << 8));
+									rowBuf[x * 3u + 0] = static_cast<uint8_t>((px & 0x1Fu) << 3);
+									rowBuf[x * 3u + 1] = static_cast<uint8_t>(((px >> 5) & 0x3Fu) << 2);
+									rowBuf[x * 3u + 2] = static_cast<uint8_t>(((px >> 11) & 0x1Fu) << 3);
+								}
+							}
+							else
+							{
+								for (uint32_t x = 0; x < w; ++x)
+								{
+									rowBuf[x * 3u + 0] = src[x * 4u + 0];
+									rowBuf[x * 3u + 1] = src[x * 4u + 1];
+									rowBuf[x * 3u + 2] = src[x * 4u + 2];
+								}
+							}
+							wrote = std::fwrite(rowBuf.data(), 1, dstStride, fp) == dstStride;
+						}
+						std::fclose(fp);
+						ok = wrote;
+					}
+					cpu->UnlockRect();
+				}
+			}
+			cpu->Release();
+		}
+	}
+	bb->Release();
+	return ok;
+}
 
 // The graphics of a detail level, as GameLODManager::applyStaticLODLevel and W3DDisplay::draw set them
 // in the game. Values a list leaves out keep the game's defaults.
@@ -457,6 +598,7 @@ void shutdownView()
 	if (TheTacticalView == &v.tacticalView)
 		TheTacticalView = nullptr;
 #ifdef SAGE_USE_SDL3
+	GeneralsX::Graphics::setSDLWindow(nullptr);
 	if (s_sdlWindow)
 	{
 		if (TheSDL3Window == s_sdlWindow)
@@ -494,15 +636,27 @@ MEAPI int32_t meViewAttach(void *hwnd, int32_t width, int32_t height, char *erro
 	v.tacticalView.setHeight(v.height);
 	v.tacticalView.setOrigin(0, 0);
 
+	// GeneralsX @bugfix Mr. Meeseeks 18/12/2026 Pre-initialize the active modular graphics driver before SDL window creation / WW3D::Init.
+	GeneralsX::Graphics::preInitGraphicsDriver();
+
 #if defined(SAGE_USE_SDL3) && !defined(__APPLE__)
 	if (!SDL_WasInit(SDL_INIT_VIDEO))
 		SDL_InitSubSystem(SDL_INIT_VIDEO);
+#if defined(__linux__)
+	// GeneralsX @bugfix Mr. Meeseeks 18/12/2026 Prevent SDL3 from calling XSelectInput on Qt's Viewport3D X11 window so mouse/keyboard/wheel events stay routed to Qt.
+	SDL_SetHint(SDL_HINT_VIDEO_X11_EXTERNAL_WINDOW_INPUT, "0");
+#endif
 	SDL_PropertiesID props = SDL_CreateProperties();
 #if defined(_WIN32)
 	SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WIN32_HWND_POINTER, hwnd);
 #else
 	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER, reinterpret_cast<Sint64>(hwnd));
 #endif
+	const uint32_t drvFlags = GeneralsX::Graphics::getActiveGraphicsWindowFlags();
+	if ((drvFlags & SDL_WINDOW_VULKAN) != 0u)
+		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
+	if ((drvFlags & SDL_WINDOW_OPENGL) != 0u)
+		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
 	s_sdlWindow = SDL_CreateWindowWithProperties(props);
 	SDL_DestroyProperties(props);
 	if (!s_sdlWindow)
@@ -512,6 +666,7 @@ MEAPI int32_t meViewAttach(void *hwnd, int32_t width, int32_t height, char *erro
 		return 0;
 	}
 	TheSDL3Window = s_sdlWindow;
+	GeneralsX::Graphics::setSDLWindow(s_sdlWindow);
 	ApplicationHWnd = reinterpret_cast<HWND>(s_sdlWindow);
 #else
 	// GeneralsX @bugfix fbraz 14/12/2026 On macOS, SDL_CreateWindowWithProperties with COCOA_VIEW replaces NSWindow.contentView; pass the Qt NSView* directly.
@@ -905,13 +1060,24 @@ MEAPI void meViewRender(void)
 		if (s_display.letterbox)
 			MapEditorEngine::renderLetterbox(v.width, v.height);
 		MapEditorEngine::renderMarquee(v.width, v.height);
-		WW3D::End_Render();
+		if (!s_capturePath.empty())
+		{
+			WW3D::End_Render(false);
+			captureBackBufferToBmp(s_capturePath);
+			s_capturePath.clear();
+			if (IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8())
+				dev->Present(nullptr, nullptr, nullptr, nullptr);
+		}
+		else
+		{
+			WW3D::End_Render();
+		}
 	}
 }
 
 MEAPI void meViewCapture(const wchar_t *bmpPath)
 {
-	(void)bmpPath;
+	s_capturePath = wideToUtf8(bmpPath);
 }
 
 MEAPI void meViewSetHeights(int32_t x0, int32_t y0, int32_t x1, int32_t y1, const uint8_t *heights, int32_t width)

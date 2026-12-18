@@ -9,7 +9,7 @@
 //   MapEditor [file.map]
 //   MapEditor --selftest <folder> [file.map] [--data <game data folder>]
 //
-// The self test draws every page in both themes and languages into PNG files without showing a
+// The self test draws every page in both themes (English) into PNG files without showing a
 // window and without touching the user's settings, then exits: 0 if everything was drawn. A GUI
 // program has no console on Windows, so the output also goes to selftest.log in the folder. With
 // --data it also starts the engine (Zero Hour) and saves the 3D view of the map (map3d_*.png).
@@ -33,6 +33,10 @@
 #include <clocale>
 #include <cmath>
 #include <cstdio>
+#if defined(__linux__)
+#include <cstdlib>
+#include <cstring>
+#endif
 
 using namespace MapEditorApp;
 
@@ -114,15 +118,14 @@ int selfTest(QApplication &app, const QString &folder, const QString &mapFile, c
 		say(QStringLiteral("%1 %2").arg(image.isNull() ? QStringLiteral("FAIL") : QStringLiteral("ok  "), file));
 	};
 
-	for (Language language : {Language::German, Language::English})
+	// GeneralsX @tweak Mr. Meeseeks 18/12/2026 Run selftest in English only across Dark and Light themes.
+	state.language = Language::English;
+	for (ThemeKind theme : {ThemeKind::Dark, ThemeKind::Light})
 	{
-		for (ThemeKind theme : {ThemeKind::Dark, ThemeKind::Light})
 		{
-			state.language = language;
 			state.theme = theme;
 			state.map.reset();
-			const QString suffix = QStringLiteral("_%1_%2").arg(theme == ThemeKind::Dark ? QStringLiteral("dark") : QStringLiteral("light"),
-				language == Language::German ? QStringLiteral("de") : QStringLiteral("en"));
+			const QString suffix = QStringLiteral("_%1_en").arg(theme == ThemeKind::Dark ? QStringLiteral("dark") : QStringLiteral("light"));
 			MainWindow window(state, app);
 			window.setAttribute(Qt::WA_DontShowOnScreen);
 			window.resize(1440, 900);
@@ -147,7 +150,7 @@ int selfTest(QApplication &app, const QString &folder, const QString &mapFile, c
 			}
 			shoot(window, QStringLiteral("map") + suffix);
 			// The engine starts once per process; the 3D view is tested in the first round.
-			if (!dataFolder.isEmpty() && language == Language::German && theme == ThemeKind::Dark)
+			if (!dataFolder.isEmpty() && theme == ThemeKind::Dark)
 			{
 				state.setDataFolder(Game::ZeroHour, dataFolder);
 				window.setEngineLog(QDir(folder).filePath(QStringLiteral("engine.log")));
@@ -227,7 +230,6 @@ int selfTest(QApplication &app, const QString &folder, const QString &mapFile, c
 			window.close();
 		}
 	}
-	say(QStringLiteral("German texts: %1").arg(germanEntryCount()));
 	say(QStringLiteral("%1 images, %2 failed").arg(written).arg(failed));
 	return failed == 0 && written > 0 ? 0 : 1;
 }
@@ -236,10 +238,33 @@ int selfTest(QApplication &app, const QString &folder, const QString &mapFile, c
 
 int main(int argc, char **argv)
 {
+#if defined(__linux__)
+	// GeneralsX @bugfix Mr. Meeseeks 18/12/2026 Default Qt to XCB/X11 on Linux Wayland sessions when DISPLAY is available so Viewport3D::winId() provides an X11 Window ID for SDL3.
+	bool hasPlatformArg = false;
+	for (int i = 1; i < argc; ++i)
+	{
+		if (argv[i] && (std::strcmp(argv[i], "-platform") == 0 || std::strncmp(argv[i], "-platform=", 10) == 0))
+		{
+			hasPlatformArg = true;
+			break;
+		}
+	}
+	const char *qtPlatform = std::getenv("QT_QPA_PLATFORM");
+	const char *display = std::getenv("DISPLAY");
+	if (!hasPlatformArg && (!qtPlatform || !qtPlatform[0]) && display && display[0])
+	{
+		setenv("QT_QPA_PLATFORM", "xcb", 0);
+		qtPlatform = std::getenv("QT_QPA_PLATFORM");
+	}
+	const char *sdlDriver = std::getenv("SDL_VIDEODRIVER");
+	if ((!sdlDriver || !sdlDriver[0]) && !hasPlatformArg && qtPlatform && std::strncmp(qtPlatform, "xcb", 3) == 0)
+	{
+		setenv("SDL_VIDEODRIVER", "x11", 0);
+	}
+#endif
 	QApplication app(argc, argv);
 	// GeneralsX @bugfix fbraz 14/12/2026 QApplication calls setlocale(LC_ALL, "") on Unix, which breaks '.' decimal parsing in INI files under non-English locales.
 	std::setlocale(LC_NUMERIC, "C");
-	setTranslationFile(QStringLiteral(":/mapeditor/de.lang"));
 	QApplication::setApplicationName(QStringLiteral("GeneralsX WorldBuilder"));
 	QApplication::setOrganizationName(QStringLiteral("GeneralsX"));
 	// GeneralsX @feature Meeseeks 15/12/2026 Use original WorldBuilder globe icon for Qt application/window chrome.

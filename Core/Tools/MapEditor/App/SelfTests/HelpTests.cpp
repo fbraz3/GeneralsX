@@ -18,9 +18,9 @@ namespace MapEditorApp
 bool MainWindow::selfTestHelp(QStringList &report)
 {
 	TestSteps step(report, "help");
+	// GeneralsX @tweak Mr. Meeseeks 18/12/2026 Check English help topics only.
 	const QStringList english = HelpWindow::topics(Language::English);
-	const QStringList german = HelpWindow::topics(Language::German);
-	step(english.size() >= 20 && english == german, QStringLiteral("both languages have the same %1 topics").arg(english.size()));
+	step(english.size() >= 20, QStringLiteral("English help has %1 topics").arg(english.size()));
 	// Every topic F1 can ask for exists.
 	const QStringList asked = {QStringLiteral("start"), QStringLiteral("view"), QStringLiteral("objects"), QStringLiteral("waypoints"), QStringLiteral("areas"),
 		QStringLiteral("roads"), QStringLiteral("placement"), QStringLiteral("buildlist"), QStringLiteral("settings"), QStringLiteral("terrain-height"),

@@ -114,11 +114,6 @@ std::vector<MainWindow::PaletteEntry> MainWindow::paletteEntries()
 		m_state.save();
 		QTimer::singleShot(0, this, [this] { applySettings(); });
 	}});
-	entries.push_back({m_state.language == Language::German ? QStringLiteral("Switch to English") : QStringLiteral("Auf Deutsch umschalten"), QString(), [this] {
-		m_state.language = m_state.language == Language::German ? Language::English : Language::German;
-		m_state.save();
-		QTimer::singleShot(0, this, [this] { applySettings(); });
-	}});
 	if (!m_state.map)
 		return entries;
 

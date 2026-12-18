@@ -161,7 +161,7 @@ QWidget *MainWindow::buildSettingsPage()
 	editKeys->setObjectName(QStringLiteral("EditShortcuts"));
 	editKeys->setCursor(Qt::PointingHandCursor);
 	connect(editKeys, &QPushButton::clicked, this, [this] { showShortcuts(); });
-	settingRow(keys, T("Shortcuts"), T("Give menu commands your own keys; they stay when the language changes."), editKeys);
+	settingRow(keys, T("Shortcuts"), T("Give menu commands your own keys."), editKeys);
 	QVBoxLayout *gameData = card(T("Game data for the 3D view"));
 	for (Game g : {Game::Generals, Game::ZeroHour})
 	{

@@ -267,10 +267,18 @@ if(RTS_BUILD_MAPEDITOR_APP)
 		OUTPUT_NAME "WorldBuilderX"
 		AUTORCC ON
 		AUTOMOC ON
+		AUTOMOC_PATH_PREFIX ON
 		CXX_STANDARD 20
 		CXX_STANDARD_REQUIRED ON
 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Core"
 	)
+	if(UNIX AND NOT APPLE)
+		# GeneralsX @build Mr. Meeseeks 18/12/2026 Resolve colocated shared libraries via $ORIGIN on Linux even when built inside Docker (/work).
+		set_target_properties(MapEditor PROPERTIES
+			BUILD_RPATH "$ORIGIN"
+			INSTALL_RPATH "$ORIGIN"
+		)
+	endif()
 	target_link_libraries(MapEditor PRIVATE MapEditorCore EditorCommon Qt6::Widgets Qt6::Svg $<$<PLATFORM_ID:Windows>:dwmapi>)
 	target_compile_options(MapEditor PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
@@ -295,7 +303,7 @@ endif()
 
 option(RTS_BUILD_MAPEDITOR_ENGINE "Build MapEditorEngine 3D shared library" ON)
 if(RTS_BUILD_MAPEDITOR_ENGINE AND TARGET z_gameenginedevice)
-	find_package(Stb REQUIRED)
+	# GeneralsX @build Mr. Meeseeks 18/12/2026 Use the shared stb target from cmake/stb.cmake (vcpkg or FetchContent) for Flatpak compatibility.
 	add_library(MapEditorEngine SHARED
 		Engine/EditorAudio.h
 		Engine/EngineApi.h
@@ -326,7 +334,6 @@ if(RTS_BUILD_MAPEDITOR_ENGINE AND TARGET z_gameenginedevice)
 		${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWMath
 		${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WWLib
 		${CMAKE_SOURCE_DIR}/Core/GameEngine/Include/Precompiled
-		${Stb_INCLUDE_DIR}
 	)
 	set_target_properties(MapEditorEngine PROPERTIES
 		CXX_STANDARD 20
@@ -334,12 +341,21 @@ if(RTS_BUILD_MAPEDITOR_ENGINE AND TARGET z_gameenginedevice)
 		LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Core"
 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Core"
 	)
+	if(UNIX AND NOT APPLE)
+		# GeneralsX @build Mr. Meeseeks 18/12/2026 Allow libMapEditorEngine.so to locate SDL3/DXVK/GameSpy dependencies relative to $ORIGIN, bind internal static library symbols symbolically (-Bsymbolic), and hide static symbols from Qt 6 runtime libs.
+		set_target_properties(MapEditorEngine PROPERTIES
+			BUILD_RPATH "$ORIGIN:$ORIGIN/..:$ORIGIN/../_deps/sdl3-build:$ORIGIN/../_deps/sdl3_image-build:$ORIGIN/../_deps/dxvk-src/lib"
+			INSTALL_RPATH "$ORIGIN"
+		)
+		target_link_options(MapEditorEngine PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
+	endif()
 	target_link_libraries(MapEditorEngine PRIVATE
 		core_profile_legacy
 		d3dx8
 		z_gameengine
 		z_gameenginedevice
 		zi_always
+		stb
 	)
 	if(SAGE_USE_SDL3)
 		target_link_libraries(MapEditorEngine PRIVATE sdl3lib)

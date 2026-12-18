@@ -26,7 +26,8 @@ HelpWindow::HelpWindow(QWidget *parent) : QDialog(parent), m_browser(new QTextBr
 
 QString HelpWindow::text(Language language)
 {
-	QFile file(language == Language::German ? QStringLiteral(":/mapeditor/help/de.html") : QStringLiteral(":/mapeditor/help/en.html"));
+	(void)language;
+	QFile file(QStringLiteral(":/mapeditor/help/en.html"));
 	return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
 }
 

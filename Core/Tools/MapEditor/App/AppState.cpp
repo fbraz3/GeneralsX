@@ -121,7 +121,7 @@ void AppState::save() const
 {
 	const auto s = openSettings(m_iniPath);
 	s->setValue(QStringLiteral("appearance/theme"), theme == ThemeKind::Light ? QStringLiteral("light") : QStringLiteral("dark"));
-	s->setValue(QStringLiteral("appearance/language"), language == Language::German ? QStringLiteral("de") : QStringLiteral("en"));
+	s->setValue(QStringLiteral("appearance/language"), QStringLiteral("en"));
 	s->setValue(QStringLiteral("game/selected"), gameKey(game));
 	s->setValue(QStringLiteral("data/generals"), m_dataGenerals);
 	s->setValue(QStringLiteral("data/zh"), m_dataZeroHour);
@@ -210,10 +210,17 @@ QString AppState::userMapFolder(Game forGame) const
 			<< QDir(docs).filePath(QStringLiteral("Command & Conquer Generals Zero Hour Data/Maps"));
 	}
 #else
+	// GeneralsX @bugfix Mr. Meeseeks 18/12/2026 Avoid Flatpak's private XDG_DATA_HOME sandbox path so host and Flatpak game map folders are discovered.
+	const bool inFlatpak = !qEnvironmentVariable("FLATPAK_ID").isEmpty();
+	const QString home = QDir::homePath();
+	const QString localShare = QDir(home).filePath(QStringLiteral(".local/share"));
 	const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME");
-	const QString dataBase = !xdgData.isEmpty() ? xdgData : QDir(QDir::homePath()).filePath(QStringLiteral(".local/share"));
-	candidates << QDir(dataBase).filePath(QStringLiteral("GeneralsX/") + gameDir + QStringLiteral("/Maps"))
-		<< QDir(QDir::homePath()).filePath(QStringLiteral("GeneralsX/") + gameDir + QStringLiteral("/Maps"));
+	if (!inFlatpak && !xdgData.isEmpty() && QDir::cleanPath(xdgData) != QDir::cleanPath(localShare))
+		candidates << QDir(xdgData).filePath(QStringLiteral("GeneralsX/") + gameDir + QStringLiteral("/Maps"));
+	candidates << QDir(localShare).filePath(QStringLiteral("GeneralsX/") + gameDir + QStringLiteral("/Maps"));
+	const QString gameFlatpakId = forGame == Game::Generals ? QStringLiteral("com.fbraz3.GeneralsX") : QStringLiteral("com.fbraz3.GeneralsXZH");
+	candidates << QDir(home).filePath(QStringLiteral(".var/app/") + gameFlatpakId + QStringLiteral("/data/GeneralsX/") + gameDir + QStringLiteral("/Maps"))
+		<< QDir(home).filePath(QStringLiteral("GeneralsX/") + gameDir + QStringLiteral("/Maps"));
 	const QString docs = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
 	const QString docsLeaf = forGame == Game::Generals
 		? QStringLiteral("Command and Conquer Generals Data/Maps")
@@ -253,9 +260,12 @@ QString AppState::dataFolder(Game forGame) const
 		candidates << QDir(home).filePath(QStringLiteral("Library/Application Support/GeneralsX/Generals"))
 			<< QStringLiteral("/Applications/GeneralsX.app/Contents/Resources");
 #elif !defined(_WIN32)
+		const bool inFlatpak = !qEnvironmentVariable("FLATPAK_ID").isEmpty();
+		const QString localShare = QDir(home).filePath(QStringLiteral(".local/share"));
 		const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME");
-		const QString dataBase = !xdgData.isEmpty() ? xdgData : QDir(home).filePath(QStringLiteral(".local/share"));
-		candidates << QDir(dataBase).filePath(QStringLiteral("GeneralsX/Generals"))
+		if (!inFlatpak && !xdgData.isEmpty() && QDir::cleanPath(xdgData) != QDir::cleanPath(localShare))
+			candidates << QDir(xdgData).filePath(QStringLiteral("GeneralsX/Generals"));
+		candidates << QDir(localShare).filePath(QStringLiteral("GeneralsX/Generals"))
 			<< QStringLiteral("/opt/GeneralsX/Generals");
 #endif
 	}
@@ -268,9 +278,12 @@ QString AppState::dataFolder(Game forGame) const
 		candidates << QDir(home).filePath(QStringLiteral("Library/Application Support/GeneralsX/GeneralsZH"))
 			<< QStringLiteral("/Applications/GeneralsXZH.app/Contents/Resources");
 #elif !defined(_WIN32)
+		const bool inFlatpak = !qEnvironmentVariable("FLATPAK_ID").isEmpty();
+		const QString localShare = QDir(home).filePath(QStringLiteral(".local/share"));
 		const QString xdgData = qEnvironmentVariable("XDG_DATA_HOME");
-		const QString dataBase = !xdgData.isEmpty() ? xdgData : QDir(home).filePath(QStringLiteral(".local/share"));
-		candidates << QDir(dataBase).filePath(QStringLiteral("GeneralsX/GeneralsZH"))
+		if (!inFlatpak && !xdgData.isEmpty() && QDir::cleanPath(xdgData) != QDir::cleanPath(localShare))
+			candidates << QDir(xdgData).filePath(QStringLiteral("GeneralsX/GeneralsZH"));
+		candidates << QDir(localShare).filePath(QStringLiteral("GeneralsX/GeneralsZH"))
 			<< QStringLiteral("/opt/GeneralsX/GeneralsZH");
 #endif
 	}
