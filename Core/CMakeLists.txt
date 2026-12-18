@@ -43,6 +43,9 @@ target_link_libraries(corei_always_no_pch INTERFACE
 # Set where the build results will end up
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+# Modular GeneralsX Extensions (linked publicly by GameEngine)
+add_subdirectory(GeneralsX)
+
 # Base GameEngine library
 add_subdirectory(GameEngine)
 

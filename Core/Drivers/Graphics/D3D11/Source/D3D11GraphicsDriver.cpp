@@ -101,7 +101,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		true,
 		{
 			true,  // supportsNativeMSAA
-			true,  // preferImmediatePresent
+			false, // preferImmediatePresent
 			false, // needsHighPixelDensity
 			true,  // allowsWindowResize
 			true,  // supportsWindowPositioning

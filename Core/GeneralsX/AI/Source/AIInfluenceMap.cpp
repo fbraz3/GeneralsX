@@ -17,12 +17,13 @@
 */
 
 // GeneralsX @feature fbraz3 27/11/2026 Per-AI tactical influence grid (adapted from CnCGeneralsZH-Reforged)
+// GeneralsX @refactor fbraz3 17/12/2026 Moved into Core/GeneralsX/AI/ for modular AI strategies
 
 #include "PreRTS.h"
 
 #include <cmath>
 #include "Common/Xfer.h"
-#include "GameLogic/AIInfluenceMap.h"
+#include "GeneralsX/AI/AIInfluenceMap.h"
 
 AIInfluenceMap::AIInfluenceMap() :
 	m_originX( 0.0f ), m_originY( 0.0f ), m_cellSize( 1.0f ), m_cols( 0 ), m_rows( 0 ),

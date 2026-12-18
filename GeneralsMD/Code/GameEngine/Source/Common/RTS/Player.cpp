@@ -889,11 +889,21 @@ void Player::initFromDict(const Dict* d)
 		if (m_ai)
 		{
 			m_ai->setAIDifficulty(difficulty);
-			Bool maverickExists = false;
-			Bool isMaverick = d->getBool(TheKey_skirmishMaverickAI, &maverickExists);
-			if (maverickExists && isMaverick)
+			// GeneralsX @refactor fbraz3 17/12/2026 Select modular AI strategy ID with precedence over legacy skirmishMaverickAI flag
+			Bool strategyExists = false;
+			Int strategyInt = d->getInt(TheKey_skirmishAIStrategy, &strategyExists);
+			if (strategyExists)
 			{
-				m_ai->setMaverickAI(true);
+				m_ai->setAIStrategy((GeneralsX::AI::AIStrategyType)strategyInt);
+			}
+			else
+			{
+				Bool maverickExists = false;
+				Bool isMaverick = d->getBool(TheKey_skirmishMaverickAI, &maverickExists);
+				if (maverickExists && isMaverick)
+				{
+					m_ai->setMaverickAI(true);
+				}
 			}
 		}
 
@@ -1170,6 +1180,12 @@ void Player::setMaverickAIPlayer(Bool isMaverick)
 {
 	if (m_ai)
 		m_ai->setMaverickAI(isMaverick);
+}
+
+void Player::setAIStrategyType(GeneralsX::AI::AIStrategyType type)
+{
+	if (m_ai)
+		m_ai->setAIStrategy(type);
 }
 
 

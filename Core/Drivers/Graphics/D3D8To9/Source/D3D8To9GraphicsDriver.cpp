@@ -98,7 +98,7 @@ const GraphicsDriverDescriptor &getDriverDescriptor()
 		true,
 		{
 			false, // supportsNativeMSAA (d3d8to9 renders without MSAA)
-			true,  // preferImmediatePresent
+			false, // preferImmediatePresent
 			false, // needsHighPixelDensity
 			true,  // allowsWindowResize
 			true,  // supportsWindowPositioning

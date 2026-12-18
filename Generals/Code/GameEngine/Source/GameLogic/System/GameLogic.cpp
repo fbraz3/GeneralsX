@@ -43,6 +43,7 @@
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "Common/GameLOD.h"
 #include "Common/GameState.h"
 
@@ -1371,11 +1372,13 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					case SLOT_EASY_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_EASY); break;
 					case SLOT_MED_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_NORMAL); break;
 					case SLOT_BRUTAL_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD); break;
-					case SLOT_MAVERICK_AI :
-						d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
-						d.setBool(TheKey_skirmishMaverickAI, true);
+					default:
+						if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
+						{
+							d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
+							d.setInt(TheKey_skirmishAIStrategy, (Int)desc->type);
+						}
 						break;
-					default: break;	 // no setting.
 				}
 			}
 

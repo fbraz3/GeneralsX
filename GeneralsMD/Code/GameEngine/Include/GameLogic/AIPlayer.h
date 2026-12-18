@@ -29,8 +29,16 @@
 #pragma once
 
 #include "Common/GameMemory.h"
-#include "GameLogic/AIInfluenceMap.h"
 #include "Common/Snapshot.h"
+#include "GeneralsX/AI/IAIStrategy.h"
+
+namespace GeneralsX
+{
+namespace AI
+{
+class MaverickAIStrategy;
+}
+}
 
 enum { INVALID_SKILLSET_SELECTION = -1 };
 
@@ -155,6 +163,8 @@ public:
 
 	AIPlayer( Player *p );							///< constructor
 
+	friend class GeneralsX::AI::MaverickAIStrategy;
+
 	virtual Bool computeSuperweaponTarget(const SpecialPowerTemplate *power, Coord3D *pos, Int playerNdx, Real weaponRadius); ///< Calculates best pos for weapon given radius.
 
 public: // AIPlayer interface, may be overridden by AISkirmishPlayer.  jba.
@@ -192,8 +202,10 @@ public:
 	/// Difficulty level for this player.
 	GameDifficulty getAIDifficulty() const;
 	void setAIDifficulty(GameDifficulty difficulty) {m_difficulty = difficulty;}
-	Bool isMaverickAI() const { return m_isMaverickAI; }
-	void setMaverickAI(Bool isMaverick) { m_isMaverickAI = isMaverick; }
+	Bool isMaverickAI() const { return m_aiStrategy != nullptr && m_aiStrategy->getType() == GeneralsX::AI::AIStrategyType::Maverick; }
+	void setMaverickAI(Bool isMaverick) { setAIStrategy(isMaverick ? GeneralsX::AI::AIStrategyType::Maverick : GeneralsX::AI::AIStrategyType::Retail); }
+	Bool setAIStrategy(GeneralsX::AI::AIStrategyType type);
+	GeneralsX::AI::IAIStrategy *getAIStrategy() const { return m_aiStrategy; }
 	void buildBySupplies(Int minimumCash, const AsciiString &thingName ); ///< Builds a building by supplies.
 	void buildSpecificBuildingNearestTeam( const AsciiString &thingName, const Team *team );
 	Bool buildUpgrade(const AsciiString &upgrade ); ///< Builds an upgrade.
@@ -249,9 +261,6 @@ protected:
 	void clearTeamsInQueue();			///< Delete all teams in the build queue.
 	void computeCenterAndRadiusOfBase(Coord3D *center, Real *radius);
 	Object *findFactory(const ThingTemplate *thing, Bool busyOK); ///< Find a factory to build a unit.  If force is true, may return a busy factory.
-	Object *findMaverickUnitFactory(const ThingTemplate *thing);
-	const ThingTemplate *cheapestCapturerTemplate();
-	Bool queueMaverickDefaultTeamUnit(const ThingTemplate *tmpl);
 	void queueUnits();						///< Check the team build list, & queue up units at any idle factories.
 	void checkForSupplyCenter( BuildListInfo *info, Object *bldg);
  	void queueSupplyTruck();
@@ -259,20 +268,6 @@ protected:
 	Bool dozerInQueue();
 	Object *findSupplyCenter(Int minSupplies);
 	static void getPlayerStructureBounds(Region2D *bounds, Int playerNdx, Bool conservative = FALSE );
-	void doScouting();
-	void updateStartIntel();
-	void countStartIntel( Int *enemies, Int *occupied, Int *unchecked ) const;
-	Bool nextScoutTarget( Int slot, const Coord3D *from, Coord3D *pos );
-	Object *findScout();
-	Bool scoutInQueue();
-	void queueScout();
-	const ThingTemplate *cheapestScoutTemplate();
-	void doAdaptiveEconomy();
-	void rebuildInfluence();
-	void doTactics();
-	void doRetreats();
-	void doCapture();
-	void doHijack();
 
 protected:
 
@@ -290,28 +285,7 @@ protected:
 	Int			m_frameLastBuildingBuilt;	///< When we built the last building.
 
 	GameDifficulty m_difficulty;
-	Bool m_isMaverickAI;
-
-	enum { MAX_AI_SCOUTS = 2 };
-	ObjectID	m_scoutID[MAX_AI_SCOUTS];
-	Int				m_scoutTargetFor[MAX_AI_SCOUTS];
-	Int				m_scoutTimer;
-	UnsignedInt m_scoutSeenFrame[MAX_PLAYER_COUNT];
-	UnsignedInt m_startIntelFrame;
-	Coord3D			m_maverickLastEnemyPos;
-	UnsignedInt m_maverickLastEnemyFrame;
-	UnsignedInt m_maverickLastRushFrame;
-	Bool			m_startChecked[MAX_PLAYER_COUNT];
-	Bool			m_startOccupied[MAX_PLAYER_COUNT];
-	Int				m_playerStartNdx[MAX_PLAYER_COUNT];
-	Int				m_expansionTimer;
-	AIInfluenceMap m_influence;
-	ObjectID	m_capturerID;
-	ObjectID	m_hijackerID;
-	Int				m_tacticsTimer;
-	Int				m_retreatTimer;
-	Int				m_captureTimer;
-	Int				m_hijackTimer;
+	GeneralsX::AI::IAIStrategy *m_aiStrategy;
 
 	Int			m_skillsetSelector;
 

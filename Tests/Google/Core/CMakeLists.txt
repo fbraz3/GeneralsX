@@ -17,6 +17,7 @@ set(COREI_GOOGLETEST_SRC
     GameEngine/Common/FileSystemTestFixture.h
     GameEngine/Common/AuthoredGameplayTimingTest.cpp
     GameEngine/Common/FixedSimulationProfileTest.cpp
+    GameEngine/Common/FrameRateLimitTest.cpp
     GameEngine/Common/INITest.cpp
     GameEngine/Common/ReplayChecksumTimingTest.cpp
     GameEngine/Common/SimulationTimingTest.cpp

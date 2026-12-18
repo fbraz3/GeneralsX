@@ -44,7 +44,7 @@ ChallengeGenerals *createChallengeGenerals()
 ChallengeGenerals::ChallengeGenerals() :
 	m_PlayerTemplateNum(0),
 	m_currentDifficulty(DIFFICULTY_NORMAL),
-	m_isMaverickMode(FALSE)
+	m_aiStrategyType(GeneralsX::AI::AIStrategyType::Retail)
 {
 	//ctor
 }
