@@ -18,11 +18,11 @@
 
 #include "PreRTS.h"
 #include "Common/FrameRateLimit.h"
+#include "PlatformClock.h"
 
 // GeneralsX @build BenderAI 12/02/2026 Platform-specific high-resolution timing
 #ifndef _WIN32
-#include <time.h>    // clock_gettime, nanosleep
-#include <unistd.h>  // usleep (fallback)
+#include <time.h>    // nanosleep
 #endif
 
 FrameRateLimit::FrameRateLimit()
@@ -35,11 +35,9 @@ FrameRateLimit::FrameRateLimit()
 	m_freq = freq.QuadPart;
 	m_start = start.QuadPart;
 #else
-	// Linux: Use CLOCK_MONOTONIC for high-resolution timing
-	struct timespec start;
-	clock_gettime(CLOCK_MONOTONIC, &start);
+	// GeneralsX @refactor felipebraz 18/12/2026 Use platform layer monotonic nanosecond helper
 	m_freq = 1000000000; // nanoseconds per second
-	m_start = static_cast<Int64>(start.tv_sec) * 1000000000 + start.tv_nsec;
+	m_start = Platform::GetMonotonicNanoseconds();
 #endif
 }
 
@@ -59,9 +57,7 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 		m_start = tick.QuadPart;
 		return (Real)elapsedSeconds;
 #else
-		struct timespec tick;
-		clock_gettime(CLOCK_MONOTONIC, &tick);
-		Int64 tickValue = static_cast<Int64>(tick.tv_sec) * 1000000000 + tick.tv_nsec;
+		const Int64 tickValue = Platform::GetMonotonicNanoseconds();
 		double elapsedSeconds = static_cast<double>(tickValue - m_start) / static_cast<double>(m_freq);
 		m_start = tickValue;
 		return static_cast<Real>(elapsedSeconds);
@@ -93,10 +89,7 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	m_start = tick.QuadPart;
 	return (Real)elapsedSeconds;
 #else
-	// Linux: Use CLOCK_MONOTONIC for high-resolution timing
-	struct timespec tick;
-	clock_gettime(CLOCK_MONOTONIC, &tick);
-	Int64 tickValue = static_cast<Int64>(tick.tv_sec) * 1000000000 + tick.tv_nsec;
+	Int64 tickValue = Platform::GetMonotonicNanoseconds();
 	double elapsedSeconds = static_cast<double>(tickValue - m_start) / static_cast<double>(m_freq);
 	const double targetSeconds = 1.0 / maxFps;
 	const double sleepSeconds = targetSeconds - elapsedSeconds - 0.002; // leave ~2ms for spin wait
@@ -113,8 +106,7 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	// Busy wait for remaining time
 	do
 	{
-		clock_gettime(CLOCK_MONOTONIC, &tick);
-		tickValue = static_cast<Int64>(tick.tv_sec) * 1000000000 + tick.tv_nsec;
+		tickValue = Platform::GetMonotonicNanoseconds();
 		elapsedSeconds = static_cast<double>(tickValue - m_start) / static_cast<double>(m_freq);
 	}
 	while (elapsedSeconds < targetSeconds);
@@ -126,9 +118,14 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 
 void FrameRateLimit::reset()
 {
+#ifdef _WIN32
 	LARGE_INTEGER tick;
 	QueryPerformanceCounter(&tick);
 	m_start = tick.QuadPart;
+#else
+	// GeneralsX @bugfix fullhead 18/12/2026 Anchor in nanoseconds like wait(), the QueryPerformanceCounter shim counts 100 ns units.
+	m_start = Platform::GetMonotonicNanoseconds();
+#endif
 }
 
 

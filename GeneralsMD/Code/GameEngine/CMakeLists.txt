@@ -829,7 +829,6 @@ set(GAMEENGINE_SRC
     Source/GameLogic/AI/AISkirmishPlayer.cpp
     Source/GameLogic/AI/AIStates.cpp
     Source/GameLogic/AI/AITNGuard.cpp
-    Source/GameLogic/AI/AIInfluenceMap.cpp
     Source/GameLogic/AI/Squad.cpp
     Source/GameLogic/AI/TurretAI.cpp
 #    Source/GameLogic/Map/PolygonTrigger.cpp
@@ -1183,6 +1182,7 @@ target_include_directories(z_gameengine PRIVATE
 
 target_link_libraries(z_gameengine PRIVATE
     corei_gameengine_private
+    corei_generalsx_ai_private
     zi_always
 )
 
@@ -1190,6 +1190,7 @@ target_link_libraries(z_gameengine PRIVATE
 
 target_link_libraries(z_gameengine PUBLIC
     corei_gameengine_public
+    corei_generalsx_ai_public
     z_wwvegas
     d3d8lib  # Ensure DirectX8 headers available (Windows SDK or DXVK)
 )

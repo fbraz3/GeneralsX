@@ -43,6 +43,7 @@
 #include "Common/PlayerTemplate.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/LANAPI.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 
 
 static GameWindow *parent = nullptr;
@@ -162,13 +163,14 @@ void RefreshGameInfoWindow(GameInfo *gameInfo, UnicodeString gameName)
 					addedRow = GadgetListBoxAddEntryText(listBoxPlayers,TheGameText->fetch("GUI:HardAI"),playerColor,-1, 1);
 					break;
 				}
-				case SLOT_MAVERICK_AI:
+				default:
 				{
-					addedRow = GadgetListBoxAddEntryText(listBoxPlayers,UnicodeString(L"Maverick Army"),playerColor,-1, 1);
+					if (const GeneralsX::AI::AIStrategyDescriptor *desc = GeneralsX::AI::findAIStrategyBySlotState(slot->getState()))
+					{
+						addedRow = GadgetListBoxAddEntryText(listBoxPlayers, UnicodeString(desc->displayName), playerColor, -1, 1);
+					}
 					break;
 				}
-				default:
-					break;
 			}
 		}
 		else if(slot->isHuman())

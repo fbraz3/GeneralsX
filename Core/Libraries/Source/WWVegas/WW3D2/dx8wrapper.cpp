@@ -1418,9 +1418,17 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	_PresentParameters.Flags=0;											// We're not going to lock the backbuffer
 
 	_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_DEFAULT;
-	// GeneralsX @feature fbraz 25/11/2026 Backends like d3d8to9 present immediately without vsync throttling
+	// GeneralsX @feature fbraz 25/11/2026 Allow backends to opt into immediate presentation without vsync throttling
 	if (GeneralsX::Graphics::getActiveGraphicsDriverCaps().preferImmediatePresent)
+	{
 		_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+	}
+	else if (strcmp(GeneralsX::Graphics::getActiveGraphicsDriverName(), "d3d8to9") == 0)
+	{
+		// GeneralsX @bugfix fbraz3 17/12/2026 d3d8to9 requires an explicit non-default interval when Windowed=TRUE to enable VSync.
+		// Native DXVK D3D8 rejects Windowed=TRUE with D3DPRESENT_INTERVAL_ONE and uses dxvk.conf (d3d9.presentInterval = 1) instead.
+		_PresentParameters.FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+	}
 	_PresentParameters.FullScreen_RefreshRateInHz = D3DPRESENT_RATE_DEFAULT;
 
 	/*

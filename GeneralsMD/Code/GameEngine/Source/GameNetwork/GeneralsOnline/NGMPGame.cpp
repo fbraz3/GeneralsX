@@ -1,4 +1,5 @@
 #include "GameNetwork/GeneralsOnline/NGMPGame.h"
+#include "GeneralsX/AI/AIStrategyRegistry.h"
 #include "GameNetwork/GeneralsOnline/NGMP_interfaces.h"
 #include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 #include "GameNetwork/GeneralsOnline/NextGenTransport.h"
@@ -134,7 +135,7 @@ void NGMPGame::UpdateSlotsFromCurrentLobby()
 
 		if (pLobbyMember.m_SlotState != SlotState::SLOT_OPEN && pLobbyMember.m_SlotState != SlotState::SLOT_CLOSED)
 		{
-			bool bIsAI = (pLobbyMember.m_SlotState == SlotState::SLOT_EASY_AI || pLobbyMember.m_SlotState == SlotState::SLOT_MED_AI || pLobbyMember.m_SlotState == SlotState::SLOT_BRUTAL_AI || pLobbyMember.m_SlotState == SlotState::SLOT_MAVERICK_AI);
+			bool bIsAI = (pLobbyMember.m_SlotState == SlotState::SLOT_EASY_AI || pLobbyMember.m_SlotState == SlotState::SLOT_MED_AI || pLobbyMember.m_SlotState == SlotState::SLOT_BRUTAL_AI || GeneralsX::AI::isCustomAISlotState(pLobbyMember.m_SlotState));
 
 			if (pLobbyMember.m_SlotIndex >= MAX_SLOTS)
 			{
