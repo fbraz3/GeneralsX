@@ -339,6 +339,30 @@ assert_equals "Files with temporary names: probe name kept" "mine" "$(cat "${HOM
 assert_equals "Files with temporary names: partial name kept" "mine" "$(cat "${HOME23}/GeneralsX/GeneralsZH/INIZH.big.setup-assets.partial")"
 assert_equals "Copied files keep the permissions of the source" "$(stat -c %a "${SRC15}/INIZH.big" 2>/dev/null || stat -f %Lp "${SRC15}/INIZH.big")" "$(stat -c %a "${HOME23}/GeneralsX/GeneralsZH/INIZH.big" 2>/dev/null || stat -f %Lp "${HOME23}/GeneralsX/GeneralsZH/INIZH.big")"
 
+# Test 24: linked source directories that enter the destination are rejected
+SRC24="${TEST_DIR}/source24"
+DEST24="${TEST_DIR}/dest24"
+make_zh_folder "$SRC24"
+mkdir -p "$DEST24"
+printf 'seed' > "${DEST24}/seed"
+ln -s "$DEST24" "${SRC24}/Data"
+run_setup "$HOME5" --from "$SRC24" --dest "$DEST24"
+assert_equals "Linked source dir into dest: exit code" "2" "$STATUS"
+assert_output "Linked source dir into dest: reported" "leads into the target"
+assert_missing "Linked source dir into dest: nothing copied" "${DEST24}/GeneralsZH/Data/seed"
+
+# Test 25: linked source directories outside the destination are still copied
+HOME25="${TEST_DIR}/home25"
+SRC25="${TEST_DIR}/source25"
+OUTSIDE25="${TEST_DIR}/outside25"
+mkdir -p "$HOME25" "$OUTSIDE25"
+make_zh_folder "$SRC25"
+printf 'outside map' > "${OUTSIDE25}/extra.map"
+ln -s "$OUTSIDE25" "${SRC25}/Data/Extra"
+run_setup "$HOME25" --from "$SRC25"
+assert_equals "Linked source dir outside dest: exit code" "0" "$STATUS"
+assert_equals "Linked source dir outside dest: copied" "outside map" "$(cat "${HOME25}/GeneralsX/GeneralsZH/Data/Extra/extra.map")"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then

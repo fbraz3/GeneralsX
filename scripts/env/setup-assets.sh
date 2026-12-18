@@ -242,10 +242,72 @@ See "Getting the Game Files" in the project wiki for every option.
 HELP
 }
 
+# Rejects linked directories in source $1 that resolve inside (or contain) the
+# destination, before find -L descends into them. Skips top-level $2 if set.
+# GeneralsX @bugfix felipebraz 18/12/2026 Reject linked source directories that enter destination
+check_source_dirs() {
+    local src_root="$1" exclude="$2" dest_real="" dest_check=""
+    local queue_file="${WORK_DIR}/dir_queue"
+    local next_file="${WORK_DIR}/dir_queue.next"
+    local entries_file="${WORK_DIR}/dir_entries"
+    local seen="|"
+    local cur entry entry_real is_root=1
+
+    if [ -d "${DEST_ROOT}" ]; then
+        dest_real="$(real_dir "${DEST_ROOT}")"
+        dest_check="${dest_real}"
+    else
+        local parent suffix="" probe="${DEST_ROOT}"
+        while [ ! -d "${probe}" ] && [ "${probe}" != "/" ]; do
+            suffix="/$(basename "${probe}")${suffix}"
+            probe="$(dirname "${probe}")"
+        done
+        parent="$(real_dir "${probe}")"
+        dest_check="${parent%/}${suffix}"
+    fi
+
+    printf '%s\n' "${src_root}" > "${queue_file}"
+    while [ -s "${queue_file}" ]; do
+        : > "${next_file}"
+        while IFS= read -r cur; do
+            find "${cur}" -mindepth 1 -maxdepth 1 2>/dev/null > "${entries_file}"
+            while IFS= read -r entry; do
+                [ -d "${entry}" ] || continue
+                if [ "${is_root}" -eq 1 ] && [ -n "${exclude}" ] && [ "$(basename "${entry}")" = "${exclude}" ]; then
+                    continue
+                fi
+                entry_real="$(real_dir "${entry}")"
+                [ -n "${entry_real}" ] || continue
+                if [ -n "${dest_real}" ]; then
+                    case "${entry_real}/" in
+                        "${dest_real}/"*)
+                            die 2 "${entry} leads into the target ${dest_real} through a link. Remove the link and run the setup again."
+                            ;;
+                    esac
+                fi
+                case "${dest_check}/" in
+                    "${entry_real}/"*)
+                        die 2 "${entry} leads to ${entry_real}, which contains the target ${DEST_ROOT}. Remove the link and run the setup again."
+                        ;;
+                esac
+                case "${seen}" in
+                    *"|${entry_real}|"*) continue ;;
+                esac
+                seen="${seen}${entry_real}|"
+                printf '%s\n' "${entry}" >> "${next_file}"
+            done < "${entries_file}"
+            is_root=0
+        done < "${queue_file}"
+        mv "${next_file}" "${queue_file}"
+    done
+    rm -f "${queue_file}" "${next_file}" "${entries_file}"
+}
+
 # Adds one line per source file to the plan: action, size and relative path.
 #   $1 source dir   $2 target dir   $3 top-level folder to leave out, or empty
 plan_tree() {
     local src="$1" dst="$2" exclude="$3" rel size target
+    check_source_dirs "${src}" "${exclude}"
     # -L: a linked file or folder in the source is copied as what it leads to,
     # the same way the source folder was recognized.
     ( cd "${src}" && find -L . -type f -print ) > "${WORK_DIR}/files" || return 1
