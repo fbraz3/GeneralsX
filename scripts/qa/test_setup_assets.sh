@@ -495,6 +495,24 @@ ln -s "${HOME37}/physical/root" "${HOME37}/alias-side/assets"
 run_setup "$HOME5" --validate --dest "${HOME37}/alias-side/assets"
 assert_equals "Symlinked --dest internal link: exit code" "0" "$STATUS"
 
+# Test 38: relative --dest ../GeneralsX from inside GeneralsX validates cleanly
+HOME38="${TEST_DIR}/home38"
+mkdir -p "${HOME38}/GeneralsX"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME38}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME38}/GeneralsX/Generals"
+( cd "${HOME38}/GeneralsX" && HOME="$HOME5" bash "$SETUP_SCRIPT" --validate --dest "../GeneralsX" ) > "${TEST_DIR}/out38" 2>&1
+assert_equals "Relative --dest ../GeneralsX: exit code" "0" "$?"
+
+# Test 39: redundant / and . in internal archive link target are accepted
+HOME39="${TEST_DIR}/home39"
+mkdir -p "${HOME39}/assets"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME39}/assets/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME39}/assets/Generals"
+mv "${HOME39}/assets/GeneralsZH/INIZH.big" "${HOME39}/assets/GeneralsZH/real_ini.big"
+ln -s "${HOME39}/./assets//GeneralsZH/real_ini.big" "${HOME39}/assets/GeneralsZH/INIZH.big"
+run_setup "$HOME5" --validate --dest "${HOME39}/assets"
+assert_equals "Dot/slash in internal link: exit code" "0" "$STATUS"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then

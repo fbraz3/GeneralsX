@@ -143,25 +143,43 @@ resolve_file() {
     printf '%s/%s\n' "${dir%/}" "$(basename "${path}")"
 }
 
+# Strips redundant slashes and '.' components from absolute path $1 without
+# collapsing '..' across potential symlinks.
+norm_dots() {
+    local rest="${1#/}" out="" part
+    while [ -n "${rest}" ]; do
+        case "${rest}" in
+            */*) part="${rest%%/*}"; rest="${rest#*/}" ;;
+            *) part="${rest}"; rest="" ;;
+        esac
+        [ -n "${part}" ] && [ "${part}" != "." ] || continue
+        out="${out}/${part}"
+    done
+    [ -n "${out}" ] || out="/"
+    printf '%s\n' "${out}"
+}
+
 # True when directory $1 and every intermediate symlink/component resolves
 # hop-by-hop inside resolved root $2 without leaving $2.
 dir_stays_inside() {
-    local cur_path="$1" root_real="$2" dest_norm="${DEST_ROOT%/}"
+    local cur_path root_real="$2" dest_norm
     local prefix rest part target next_path restarted hops=0
+    cur_path="$(norm_dots "$1")"
+    dest_norm="$(norm_dots "${DEST_ROOT%/}")"
 
     while :; do
-        if [ "${cur_path}" = "${root_real}" ]; then
-            prefix="${root_real}"
-            rest=""
-        elif [ "${#cur_path}" -gt "${#root_real}" ] && [ "${cur_path:0:$((${#root_real} + 1))}" = "${root_real}/" ]; then
-            prefix="${root_real}"
-            rest="${cur_path:$((${#root_real} + 1))}"
-        elif [ -n "${dest_norm}" ] && [ "${cur_path}" = "${dest_norm}" ]; then
+        if [ -n "${dest_norm}" ] && [ "${cur_path}" = "${dest_norm}" ]; then
             prefix="${root_real}"
             rest=""
         elif [ -n "${dest_norm}" ] && [ "${#cur_path}" -gt "${#dest_norm}" ] && [ "${cur_path:0:$((${#dest_norm} + 1))}" = "${dest_norm}/" ]; then
             prefix="${root_real}"
             rest="${cur_path:$((${#dest_norm} + 1))}"
+        elif [ "${cur_path}" = "${root_real}" ]; then
+            prefix="${root_real}"
+            rest=""
+        elif [ "${#cur_path}" -gt "${#root_real}" ] && [ "${cur_path:0:$((${#root_real} + 1))}" = "${root_real}/" ]; then
+            prefix="${root_real}"
+            rest="${cur_path:$((${#root_real} + 1))}"
         else
             return 1
         fi
@@ -189,9 +207,9 @@ dir_stays_inside() {
                     *) next_path="${prefix%/*}/${target}" ;;
                 esac
                 if [ -n "${rest}" ]; then
-                    cur_path="${next_path%/}/${rest}"
+                    cur_path="$(norm_dots "${next_path%/}/${rest}")"
                 else
-                    cur_path="${next_path%/}"
+                    cur_path="$(norm_dots "${next_path%/}")"
                 fi
                 restarted=1
                 break
