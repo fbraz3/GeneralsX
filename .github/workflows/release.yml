@@ -190,6 +190,13 @@ jobs:
           path: artifacts/macos-worldbuilderx
           skip-decompress: true
 
+      - name: Download Linux WorldBuilderX Flatpak artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-x86_64-WorldBuilderX.flatpak
+          path: artifacts/linux-flatpak-worldbuilderx
+          skip-decompress: true
+
       - name: Normalize bundle files for release assets
         id: assets
         env:
@@ -287,6 +294,13 @@ jobs:
             exit 1
           fi
 
+          LINUX_WORLDBUILDERX_FLATPAK=$(find artifacts/linux-flatpak-worldbuilderx -name "*.flatpak" | head -1)
+          if [ -z "$LINUX_WORLDBUILDERX_FLATPAK" ] || [ ! -f "$LINUX_WORLDBUILDERX_FLATPAK" ]; then
+            echo "ERROR: Linux WorldBuilderX Flatpak bundle not found in artifacts/linux-flatpak-worldbuilderx"
+            find artifacts/linux-flatpak-worldbuilderx -maxdepth 3 -type f || true
+            exit 1
+          fi
+
           if [ "$RELEASE_MODE" = "Dry Run" ]; then
             echo "Dry run enabled: skipping zip normalization to avoid large preview artifacts."
             echo "linux_generals_asset=" >> "$GITHUB_OUTPUT"
@@ -296,6 +310,7 @@ jobs:
             echo "windows_generals_asset=" >> "$GITHUB_OUTPUT"
             echo "windows_asset=" >> "$GITHUB_OUTPUT"
             echo "macos_worldbuilderx_asset=" >> "$GITHUB_OUTPUT"
+            echo "linux_worldbuilderx_asset=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -335,6 +350,7 @@ jobs:
           fi
 
           cp "$MAC_WORLDBUILDERX_ZIP" release-assets/macOS-WorldBuilderX.zip
+          cp "$LINUX_WORLDBUILDERX_FLATPAK" release-assets/Linux-WorldBuilderX.flatpak
 
           echo "linux_generals_asset=$GITHUB_WORKSPACE/release-assets/Linux-GeneralsX.flatpak" >> "$GITHUB_OUTPUT"
           echo "linux_asset=$GITHUB_WORKSPACE/release-assets/Linux-GeneralsXZH.flatpak" >> "$GITHUB_OUTPUT"
@@ -343,6 +359,7 @@ jobs:
           echo "windows_generals_asset=$GITHUB_WORKSPACE/release-assets/Windows-GeneralsX.zip" >> "$GITHUB_OUTPUT"
           echo "windows_asset=$GITHUB_WORKSPACE/release-assets/Windows-GeneralsXZH.zip" >> "$GITHUB_OUTPUT"
           echo "macos_worldbuilderx_asset=$GITHUB_WORKSPACE/release-assets/macOS-WorldBuilderX.zip" >> "$GITHUB_OUTPUT"
+          echo "linux_worldbuilderx_asset=$GITHUB_WORKSPACE/release-assets/Linux-WorldBuilderX.flatpak" >> "$GITHUB_OUTPUT"
 
       - name: Build changelog from local PRs only
         id: changelog
@@ -413,7 +430,7 @@ jobs:
             echo "* **macOS (Apple Silicon)**: Download \`macOS-GeneralsXZH.zip\` (Zero Hour) or \`macOS-GeneralsX.zip\` (Generals)."
             echo "* **Linux**: Download \`Linux-GeneralsXZH.flatpak\` (Zero Hour) or \`Linux-GeneralsX.flatpak\` (Generals)."
             echo "* **Windows**: Download \`Windows-GeneralsXZH.zip\` (Zero Hour) or \`Windows-GeneralsX.zip\` (Generals)."
-            echo "* **WorldBuilder (WorldBuilderX)**: Download \`macOS-WorldBuilderX.zip\` (macOS Apple Silicon)."
+            echo "* **WorldBuilder (WorldBuilderX)**: Download \`macOS-WorldBuilderX.zip\` (macOS Apple Silicon) or \`Linux-WorldBuilderX.flatpak\` (Linux)."
             echo "* **Browser (WebAssembly + WebGPU)**: No download needed — play **Zero Hour** single-player directly in your browser at [play.generalsx.org](https://play.generalsx.org/)."
             echo ""
             echo "👉 Follow the [Installation & Setup Guide](https://github.com/fbraz3/GeneralsX/wiki/How-to-Install-GeneralsX) on our Wiki to set up your original game data files."
@@ -499,7 +516,8 @@ jobs:
             "${{ steps.assets.outputs.macos_asset }}" \
             "${{ steps.assets.outputs.windows_generals_asset }}" \
             "${{ steps.assets.outputs.windows_asset }}" \
-            "${{ steps.assets.outputs.macos_worldbuilderx_asset }}"
+            "${{ steps.assets.outputs.macos_worldbuilderx_asset }}" \
+            "${{ steps.assets.outputs.linux_worldbuilderx_asset }}"
 
       - name: Summary
         env:
@@ -516,6 +534,7 @@ jobs:
           echo "- Windows asset (Generals): Windows-GeneralsX.zip" >> "$GITHUB_STEP_SUMMARY"
           echo "- Windows asset: Windows-GeneralsXZH.zip" >> "$GITHUB_STEP_SUMMARY"
           echo "- macOS WorldBuilder: macOS-WorldBuilderX.zip" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Linux WorldBuilder: Linux-WorldBuilderX.flatpak" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
 
           if [ "${{ inputs.release_mode }}" = "Dry Run" ]; then

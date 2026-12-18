@@ -1,0 +1,166 @@
+app-id: com.fbraz3.WorldBuilderX
+runtime: org.kde.Platform
+runtime-version: "6.10"
+sdk: org.kde.Sdk
+command: worldbuilderx-wrapper.sh
+
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --device=dri
+  - --filesystem=home
+  - --filesystem=xdg-data/GeneralsX:create
+
+modules:
+  - name: glm
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DGLM_BUILD_TESTS=OFF
+      - -DCMAKE_BUILD_TYPE=Release
+    sources:
+      - type: git
+        url: https://github.com/g-truc/glm.git
+        tag: 1.0.1
+
+  - name: gli
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DGLI_TEST_ENABLE=OFF
+      - -DCMAKE_BUILD_TYPE=Release
+    post-install:
+      - rm -rf /app/include/gli/CMakeFiles
+    sources:
+      - type: git
+        url: https://github.com/g-truc/gli.git
+        branch: master
+
+  - name: protobuf
+    buildsystem: cmake-ninja
+    config-opts:
+      - -Dprotobuf_BUILD_TESTS=OFF
+      - -Dprotobuf_BUILD_SHARED_LIBS=ON
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_CXX_STANDARD=17
+    sources:
+      - type: git
+        url: https://github.com/protocolbuffers/protobuf.git
+        tag: v25.3
+        submodules: true
+
+  - name: gamenetworkingsockets
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DBUILD_TESTS=OFF
+      - -DBUILD_EXAMPLES=OFF
+      - -DBUILD_TOOLS=OFF
+      - -DENABLE_ICE=ON
+      - -DUSE_CRYPTO=OpenSSL
+      - -DBUILD_SHARED_LIB=ON
+      - -DBUILD_STATIC_LIB=OFF
+    sources:
+      - type: git
+        url: https://github.com/ValveSoftware/GameNetworkingSockets.git
+        tag: v1.6.0
+      - type: patch
+        path: ../cmake/patches/gns_ice_thinker_loop.patch
+
+  - name: worldbuilderx
+    buildsystem: simple
+    build-commands:
+      - |
+        cmake -S . -B build-flatpak -G Ninja \
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DCMAKE_INSTALL_PREFIX=/app \
+          -DRTS_BUILD_ZEROHOUR=ON \
+          -DRTS_BUILD_GENERALS=OFF \
+          -DRTS_BUILD_MAPEDITOR=ON \
+          -DRTS_BUILD_CORE_TOOLS=OFF \
+          -DRTS_BUILD_CORE_EXTRAS=OFF \
+          -DRTS_BUILD_ZEROHOUR_TOOLS=OFF \
+          -DRTS_BUILD_ZEROHOUR_EXTRAS=OFF \
+          -DRTS_BUILD_OPTION_DEBUG=OFF \
+          -DRTS_BUILD_OPTION_PROFILE=OFF \
+          -DRTS_BUILD_OPTION_FFMPEG=ON \
+          -DRTS_CRASHDUMP_ENABLE=OFF \
+          -DSAGE_USE_DX8=OFF \
+          -DSAGE_USE_SDL3=ON \
+          -DSAGE_USE_OPENAL=OFF \
+          -DSAGE_USE_MINIAUDIO=ON \
+          -DSAGE_USE_GLM=ON \
+          -DSAGE_UPDATE_CHECK=OFF \
+          -DRTS_BUILD_OPTION_SAGE_PATCH=OFF \
+          -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+          -DFETCHCONTENT_UPDATES_DISCONNECTED=ON \
+          -DFETCHCONTENT_SOURCE_DIR_DXVK=/run/build/worldbuilderx/dxvk-src \
+          -DFETCHCONTENT_SOURCE_DIR_SDL3=/run/build/worldbuilderx/sdl3-src \
+          -DFETCHCONTENT_SOURCE_DIR_SDL3_IMAGE=/run/build/worldbuilderx/sdl3-image-src \
+          -DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=/run/build/worldbuilderx/miniaudio-src \
+          -DFETCHCONTENT_SOURCE_DIR_GAMESPY=/run/build/worldbuilderx/gamespy-src \
+          -DFETCHCONTENT_SOURCE_DIR_LZHL=/run/build/worldbuilderx/lzhl-src/CompLibHeader \
+          -DFETCHCONTENT_SOURCE_DIR_GAMEMATH=/run/build/worldbuilderx/gamemath-src \
+          -DFETCHCONTENT_SOURCE_DIR_STB=/run/build/worldbuilderx/stb-src
+      - cmake --build build-flatpak --target MapEditorTests MapEditorEngine MapEditor MapTool -j "${FLATPAK_BUILDER_N_JOBS:-4}"
+      - ./build-flatpak/Core/MapEditorTests
+      - install -Dm755 build-flatpak/Core/WorldBuilderX /app/bin/WorldBuilderX
+      - install -Dm755 build-flatpak/Core/libMapEditorEngine.so /app/bin/libMapEditorEngine.so
+      - install -Dm755 build-flatpak/Core/MapTool /app/bin/MapTool
+      - install -Dm755 flatpak/run-flatpak-worldbuilder.sh /app/bin/worldbuilderx-wrapper.sh
+      - install -Dm644 flatpak/com.fbraz3.WorldBuilderX.desktop /app/share/applications/com.fbraz3.WorldBuilderX.desktop
+      - install -Dm644 flatpak/com.fbraz3.WorldBuilderX.metainfo.xml /app/share/metainfo/com.fbraz3.WorldBuilderX.metainfo.xml
+      - install -Dm644 Core/Tools/MapEditor/App/Resources/worldbuilder_icon.png /app/share/icons/hicolor/48x48/apps/com.fbraz3.WorldBuilderX.png
+      - install -Dm644 flatpak/worldbuilderx_icon_512.png /app/share/icons/hicolor/512x512/apps/com.fbraz3.WorldBuilderX.png
+      - install -Dm644 resources/dxvk/dxvk.conf /app/share/worldbuilderx/dxvk.conf
+      - install -d /app/lib
+      - cp -a /run/build/worldbuilderx/dxvk-src/lib/libdxvk_d3d8.so* /app/lib/
+      - cp -a /run/build/worldbuilderx/dxvk-src/lib/libdxvk_d3d9.so* /app/lib/
+      - if [ -d build-flatpak/_deps/sdl3-build ]; then cp -a build-flatpak/_deps/sdl3-build/libSDL3.so* /app/lib/; fi
+      - if [ -d build-flatpak/_deps/sdl3_image-build ]; then cp -a build-flatpak/_deps/sdl3_image-build/libSDL3_image.so* /app/lib/; fi
+      - find build-flatpak -name "libgamespy.so*" -type f -exec cp -a {} /app/lib/ \;
+      - find build-flatpak -name "libgm.so*" -type f -exec cp -a {} /app/lib/ \;
+      - |
+        for f in /app/lib/lib*.so.*; do
+          b="$(basename "$f")"
+          if [[ "$b" =~ ^(lib[^.]+\.so)\.([0-9]+)(\..*)?$ ]]; then
+            if [[ -n "${BASH_REMATCH[3]}" ]]; then
+              ln -sf "$b" "/app/lib/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            fi
+          fi
+        done
+    sources:
+      - type: dir
+        path: ..
+      - type: archive
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.2/SDL3-3.4.2.tar.gz
+        sha256: ef39a2e3f9a8a78296c40da701967dd1b0d0d6e267e483863ce70f8a03b4050c
+        dest: sdl3-src
+        strip-components: 1
+      - type: archive
+        url: https://github.com/libsdl-org/SDL_image/releases/download/release-3.4.0/SDL3_image-3.4.0.tar.gz
+        sha256: 2ceb75eab4235c2c7e93dafc3ef3268ad368ca5de40892bf8cffdd510f29d9d8
+        dest: sdl3-image-src
+        strip-components: 1
+      - type: git
+        url: https://github.com/mackron/miniaudio.git
+        commit: 9634bedb5b5a2ca38c1ee7108a9358a4e233f14d
+        dest: miniaudio-src
+      - type: archive
+        url: https://github.com/doitsujin/dxvk/releases/download/v2.6/dxvk-native-2.6-steamrt-sniper.tar.gz
+        sha256: 9c1a2b2c8a6565e71bde5f18b6c1a7e0ac4d621023bd38004a421a5fef4212ac
+        dest: dxvk-src
+        strip-components: 1
+      - type: git
+        url: https://github.com/TheAssemblyArmada/GamespySDK.git
+        commit: 07e3d15c500415abc281efb74322ab6d9c857eb8
+        dest: gamespy-src
+      - type: git
+        url: https://github.com/TheSuperHackers/lzhl-1.0
+        commit: dfd96e2ca64adaddb35dd4ebadd6add7d5586783
+        dest: lzhl-src/CompLibHeader
+      - type: git
+        url: https://github.com/TheSuperHackers/GameMath.git
+        commit: 59f7ccd494f7e7c916a784ac26ef266f9f09d78d
+        dest: gamemath-src
+      - type: git
+        url: https://github.com/TheSuperHackers/stb.git
+        commit: 5c205738c191bcb0abc65c4febfa9bd25ff35234
+        dest: stb-src
