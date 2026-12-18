@@ -143,6 +143,45 @@ resolve_file() {
     printf '%s/%s\n' "${dir%/}" "$(basename "${path}")"
 }
 
+# True when directory $1 and every intermediate path component resolves
+# within root $2 (or is an ancestor on the way to $2), ending inside $2.
+dir_stays_inside() {
+    local dir_path="$1" root_real="$2" prefix="" part cur_real
+    local old_ifs="${IFS}"
+    case "${dir_path}" in
+        /*) prefix="/" ;;
+        *) return 1 ;;
+    esac
+    IFS="/"
+    for part in ${dir_path#/}; do
+        IFS="${old_ifs}"
+        [ -n "${part}" ] || continue
+        if [ "${prefix}" = "/" ]; then
+            prefix="/${part}"
+        else
+            prefix="${prefix}/${part}"
+        fi
+        cur_real="$(real_dir "${prefix}")"
+        [ -n "${cur_real}" ] || return 1
+        case "${cur_real}/" in
+            "${root_real}/"*) ;;
+            *)
+                case "${root_real}/" in
+                    "${cur_real}/"*) ;;
+                    *) return 1 ;;
+                esac
+                ;;
+        esac
+    done
+    IFS="${old_ifs}"
+    cur_real="$(real_dir "${dir_path}")"
+    [ -n "${cur_real}" ] || return 1
+    case "${cur_real}/" in
+        "${root_real}/"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # True when symlink $1 and every intermediate hop (and parent directory)
 # stays inside resolved root $2, so Flatpak can read it.
 link_stays_inside() {
@@ -150,24 +189,15 @@ link_stays_inside() {
     while [ -L "${path}" ]; do
         hops=$((hops + 1))
         [ "${hops}" -le 40 ] || return 1
-        dir="$(real_dir "$(dirname "${path}")")"
-        [ -n "${dir}" ] || return 1
-        case "${dir}/" in
-            "${root_real}/"*) ;;
-            *) return 1 ;;
-        esac
+        dir="$(dirname "${path}")"
+        dir_stays_inside "${dir}" "${root_real}" || return 1
         target="$(readlink "${path}")" || return 1
         case "${target}" in
             /*) path="${target}" ;;
-            *) path="$(dirname "${path}")/${target}" ;;
+            *) path="${dir}/${target}" ;;
         esac
     done
-    dir="$(real_dir "$(dirname "${path}")")"
-    [ -n "${dir}" ] || return 1
-    case "${dir}/" in
-        "${root_real}/"*) return 0 ;;
-        *) return 1 ;;
-    esac
+    dir_stays_inside "$(dirname "${path}")" "${root_real}"
 }
 
 # Prints $1 escaped for safe use inside POSIX shell double quotes.
@@ -580,8 +610,8 @@ run_copy() {
 # that ends outside the target root, which the Flatpak build cannot read. A
 # linked archive is judged by the file at the end of the chain.
 check_archives() {
-    local dir="$1" root_real="$2" entry resolved
-    find "${dir}" -mindepth 1 -maxdepth 1 -iname '*.big' 2>/dev/null > "${WORK_DIR}/archives"
+    local dir="$1" root_real="$2" entry
+    find -H "${dir}" -mindepth 1 -maxdepth 1 -iname '*.big' 2>/dev/null > "${WORK_DIR}/archives"
     while IFS= read -r entry; do
         if [ -L "${entry}" ] && [ ! -e "${entry}" ]; then
             fail "${entry} is a broken link."
@@ -597,7 +627,7 @@ check_archives() {
             fi
         fi
     done < "${WORK_DIR}/archives"
-    find "${dir}" -type f -name "*${PARTIAL_SUFFIX}.*" 2>/dev/null > "${WORK_DIR}/partials"
+    find -H "${dir}" -type f -name "*${PARTIAL_SUFFIX}.*" 2>/dev/null > "${WORK_DIR}/partials"
     while IFS= read -r entry; do
         warn "${entry} is left over from an interrupted copy. Delete it and run the setup again."
     done < "${WORK_DIR}/partials"

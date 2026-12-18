@@ -438,6 +438,29 @@ run_setup "$HOME32" --validate
 assert_equals "Intermediate external hop: exit code" "1" "$STATUS"
 assert_output "Intermediate external hop: reported" "INIZH.big is a link to a file outside"
 
+# Test 33: in-root directory alias has its archives checked (e.g. empty archive detected)
+HOME33="${TEST_DIR}/home33"
+mkdir -p "${HOME33}/GeneralsX/StoreZH"
+cp -R "${HOME1}/GeneralsX/GeneralsZH"/* "${HOME33}/GeneralsX/StoreZH/"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME33}/GeneralsX/Generals"
+: > "${HOME33}/GeneralsX/StoreZH/INIZH.big"
+ln -s "StoreZH" "${HOME33}/GeneralsX/GeneralsZH"
+run_setup "$HOME33" --validate
+assert_equals "In-root directory alias empty archive: exit code" "1" "$STATUS"
+assert_output "In-root directory alias empty archive: reported" "INIZH.big is empty."
+
+# Test 34: intermediate parent alias leaving destination and returning is rejected
+HOME34="${TEST_DIR}/home34"
+mkdir -p "${HOME34}/GeneralsX" "${HOME34}/outside34/x"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME34}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME34}/GeneralsX/Generals"
+mv "${HOME34}/GeneralsX/GeneralsZH/INIZH.big" "${HOME34}/GeneralsX/GeneralsZH/real_ini.big"
+ln -s "${HOME34}/outside34/x" "${HOME34}/GeneralsX/Alias"
+ln -s "../Alias/../../GeneralsX/GeneralsZH/real_ini.big" "${HOME34}/GeneralsX/GeneralsZH/INIZH.big"
+run_setup "$HOME34" --validate
+assert_equals "Intermediate parent alias outside dest: exit code" "1" "$STATUS"
+assert_output "Intermediate parent alias outside dest: reported" "INIZH.big is a link to a file outside"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then
