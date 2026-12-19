@@ -128,6 +128,26 @@ void XferCRC::xferSnapshot( Snapshot *snapshot )
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix khiziresmars 20/12/2026 x86 SSE produces the default NaN 0xFFC00000 while arm64 produces 0x7FC00000, so the
+// same invalid operation (for example 0/0) on a Windows and a macOS client hashed different bits and
+// reported a mismatch although both games agree the value is NaN. Hash every NaN as the x86 default
+// NaN so Windows CRCs are unchanged.
+//-------------------------------------------------------------------------------------------------
+void XferCRC::xferReal( Real *realData )
+{
+	if (realData != nullptr && *realData != *realData)
+	{
+		const UnsignedInt canonicalNaNBits = 0xFFC00000u;
+		Real canonicalNaN;
+		memcpy(&canonicalNaN, &canonicalNaNBits, sizeof(canonicalNaN));
+		xferImplementation( &canonicalNaN, sizeof( Real ) );
+		return;
+	}
+
+	xferImplementation( realData, sizeof( Real ) );
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Perform a single CRC operation on the data passed in */
 //-------------------------------------------------------------------------------------------------
 void XferCRC::xferImplementation( void *data, Int dataSize )
