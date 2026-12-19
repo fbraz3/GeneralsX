@@ -83,12 +83,21 @@ inline size_t writeBytes(UnsignedByte *dest, const UnsignedByte* src, size_t len
 	return len;
 }
 
+// GeneralsX @bugfix khiziresmars 19/12/2026 Network wide strings use fixed 2-byte code units on every platform.
+// WideChar is wchar_t, which is 4 bytes on macOS/Linux and 2 bytes on Windows, so writing sizeof(WideChar)
+// per character made cross-platform peers misparse chat commands (same approach as WideCharWindows in LANAPI.h).
+typedef uint16_t NetWideChar;
+
 inline size_t writeStringWithoutNull(UnsignedByte *dest, const UnicodeString& value, size_t maxLen)
 {
 	const size_t copyLen = std::min<size_t>(value.getLength(), maxLen);
-	const size_t copyBytes = copyLen * sizeof(WideChar);
-	memcpy(dest, value.str(), copyBytes);
-	return copyBytes;
+	const WideChar *src = value.str();
+	for (size_t i = 0; i < copyLen; ++i)
+	{
+		const NetWideChar c = static_cast<NetWideChar>(src[i]);
+		memcpy(dest + i * sizeof(NetWideChar), &c, sizeof(NetWideChar));
+	}
+	return copyLen * sizeof(NetWideChar);
 }
 
 inline size_t writeStringWithNull(UnsignedByte *dest, const AsciiString& value)
