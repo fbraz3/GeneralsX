@@ -302,7 +302,8 @@ Bool MaverickAIStrategy::isOffenseSuppressed() const
 	if( isGeneralsChallengeMatch() )
 	{
 		const UnsignedInt now = TheGameLogic ? TheGameLogic->getFrame() : 0;
-		if( m_challengeOffenseReadyFrame == 0 || now < m_challengeOffenseReadyFrame )
+		// Treat both uninitialized (0) and pending V2-V4 migration sentinel (1) as suppressed until onUpdate() resolves graceFrames
+		if( m_challengeOffenseReadyFrame == 0 || m_challengeOffenseReadyFrame == 1 || now < m_challengeOffenseReadyFrame )
 			return TRUE;
 	}
 	return FALSE;
