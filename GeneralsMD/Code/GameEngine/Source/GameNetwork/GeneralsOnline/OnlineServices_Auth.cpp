@@ -419,6 +419,10 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
         CURL* curl = curl_easy_init();
         long httpCode = 0;
         NGMP::Internal::CurlResponse response;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Track failures that say nothing about the refresh token
+        // (no connection, timeout, non-error status without a session, rate limit, server error, unreadable reply)
+        // so the saved login is kept for them. Only an explicit 4xx rejection or a parsed reply without a session clears it.
+        bool transientFailure = true;
 
         if (curl) {
             struct curl_slist* headers = nullptr;
@@ -440,6 +444,7 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
             curl_slist_free_all(headers);
             curl_easy_cleanup(curl);
+            transientFailure = (res != CURLE_OK || httpCode < 400 || httpCode == 429 || httpCode >= 500);
 
             // If user clicked cancel while request was in-flight, abort cleanly
             if (!m_waitingBrowserLogin || !m_pollThreadRunning) {
@@ -451,14 +456,26 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
             if (res == CURLE_OK && httpCode == 200 && !response.text.empty()) {
                 try {
                     auto jsonObject = json::parse(response.text);
-                    int pollResult = jsonObject.value("result", 0);
-                    std::string sessionToken = jsonObject.value("session_token", "");
-                    std::string newRefreshToken = jsonObject.value("refresh_token", "");
-                    int64_t userId = jsonObject.value("user_id", (int64_t)0);
-                    std::string displayName = jsonObject.value("display_name", "");
-                    std::string wsUri = jsonObject.value("ws_uri", "");
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Read fields tolerantly (a rejection may carry null tokens) and classify the
+                    // rejection before reading fields that only a successful login needs.
+                    auto readString = [&jsonObject](const char* key) -> std::string {
+                        auto it = jsonObject.find(key);
+                        return (it != jsonObject.end() && it->is_string()) ? it->get<std::string>() : std::string();
+                    };
+                    auto resultIt = jsonObject.find("result");
+                    int pollResult = (resultIt != jsonObject.end() && resultIt->is_number_integer()) ? resultIt->get<int>() : 0;
+                    std::string sessionToken = readString("session_token");
 
+                    if (pollResult != 1 || sessionToken.empty()) {
+                        transientFailure = false;
+                    }
                     if (pollResult == 1 && !sessionToken.empty()) {
+                        std::string newRefreshToken = readString("refresh_token");
+                        auto userIdIt = jsonObject.find("user_id");
+                        int64_t userId = (userIdIt != jsonObject.end() && userIdIt->is_number_integer()) ? userIdIt->get<int64_t>() : (int64_t)0;
+                        std::string displayName = readString("display_name");
+                        std::string wsUri = readString("ws_uri");
+
                         {
                             std::lock_guard<std::mutex> lock(m_authMutex);
                             m_authToken  = sessionToken;
@@ -470,9 +487,16 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
                         m_authTokenVersion++;
                         m_sessionGeneration++;
 
-                        NGMP::SaveAuthToken(sessionToken);
-                        if (!newRefreshToken.empty()) {
-                            NGMP::SaveRefreshToken(newRefreshToken);
+                        // GeneralsX @bugfix khiziresmars 20/12/2026 The session is already committed: a failure to persist the tokens must not
+                        // be treated as a parse error and send the user to the browser fallback.
+                        try {
+                            NGMP::SaveAuthToken(sessionToken);
+                            if (!newRefreshToken.empty()) {
+                                NGMP::SaveRefreshToken(newRefreshToken);
+                            }
+                        } catch (const std::exception& e) {
+                            fprintf(stderr, "[NGMP] Warning: failed to persist auth tokens: %s\n", e.what());
+                            fflush(stderr);
                         }
 
                         m_waitingBrowserLogin = false;
@@ -493,6 +517,7 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
                 } catch (const std::exception& e) {
                     fprintf(stderr, "[NGMP] LoginWithToken JSON parse error: %s\n", e.what());
                     fflush(stderr);
+                    transientFailure = true;
                 }
             } else if (httpCode == 426) {
                 fprintf(stderr, "[NGMP] Silent login rejected: client version is outdated (HTTP 426 Upgrade Required)\n");
@@ -527,10 +552,17 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
             return;
         }
 
-        // Token expired, invalid or server rejected: clear bad token and fall back to browser OAuth flow
-        fprintf(stderr, "[NGMP] Saved refresh token rejected or expired (HTTP %ld); falling back to browser login\n", httpCode);
-        fflush(stderr);
-        NGMP::SaveRefreshToken("");
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Only forget the saved login when the server actually rejected it.
+        // A short outage at game start used to log every user out and force the browser login again.
+        if (transientFailure) {
+            fprintf(stderr, "[NGMP] Silent login failed temporarily (HTTP %ld); keeping saved refresh token, falling back to browser login\n", httpCode);
+            fflush(stderr);
+        } else {
+            // Token expired, invalid or server rejected: clear bad token and fall back to browser OAuth flow
+            fprintf(stderr, "[NGMP] Saved refresh token rejected or expired (HTTP %ld); falling back to browser login\n", httpCode);
+            fflush(stderr);
+            NGMP::SaveRefreshToken("");
+        }
 
         m_waitingBrowserLogin = false;
         m_pollThreadRunning   = false;
