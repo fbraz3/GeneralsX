@@ -663,7 +663,25 @@ Bool MapCache::addMap(
 
 	DEBUG_LOG(("MapCache::addMap(): caching '%s' because '%s' was not found", fname.str(), lowerFname.str()));
 
-	loadMap(fname); // Just load for querying the data, since we aren't playing this map.
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Skip a map file that cannot be parsed instead of letting the
+	// exception escape: one corrupt download in the user Maps folder aborted the cache scan (and its
+	// MapCache.ini write) at startup and crashed the game from GameEngine::update on the main menu.
+	Bool mapLoaded = FALSE;
+	try
+	{
+		mapLoaded = loadMap(fname); // Just load for querying the data, since we aren't playing this map.
+	}
+	catch (ErrorCode)
+	{
+		mapLoaded = FALSE;
+	}
+	if (!mapLoaded)
+	{
+		DEBUG_LOG(("MapCache::addMap(): skipping unreadable map '%s'", fname.str()));
+		fprintf(stderr, "[MapCache] Skipping unreadable map '%s'\n", fname.str());
+		resetMap();
+		return FALSE;
+	}
 
 	// The map is now loaded.  Pick out what we need.
 	MapMetaData md;
