@@ -420,7 +420,8 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
         long httpCode = 0;
         NGMP::Internal::CurlResponse response;
         // GeneralsX @bugfix khiziresmars 20/12/2026 Track failures that say nothing about the refresh token
-        // (no connection, timeout, rate limit, server error, unreadable reply) so the saved login is kept for them.
+        // (no connection, timeout, non-error status without a session, rate limit, server error, unreadable reply)
+        // so the saved login is kept for them. Only an explicit 4xx rejection or a parsed reply without a session clears it.
         bool transientFailure = true;
 
         if (curl) {
@@ -443,7 +444,7 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
             curl_slist_free_all(headers);
             curl_easy_cleanup(curl);
-            transientFailure = (res != CURLE_OK || httpCode == 0 || httpCode == 429 || httpCode >= 500);
+            transientFailure = (res != CURLE_OK || httpCode < 400 || httpCode == 429 || httpCode >= 500);
 
             // If user clicked cancel while request was in-flight, abort cleanly
             if (!m_waitingBrowserLogin || !m_pollThreadRunning) {
