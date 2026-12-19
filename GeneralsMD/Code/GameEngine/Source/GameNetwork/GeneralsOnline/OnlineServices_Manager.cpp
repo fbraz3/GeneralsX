@@ -442,7 +442,9 @@ void NGMP_OnlineServicesManager::requestLobbyListAsync() {
 
         struct curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -453,7 +455,7 @@ void NGMP_OnlineServicesManager::requestLobbyListAsync() {
         curl_easy_setopt(curl, CURLOPT_VERBOSE, NGMP::IsDevelopment() ? 1L : 0L);
 
         if (NGMP::IsDevelopment()) {
-            fprintf(stderr, "[NGMP-DEBUG] requestLobbyListAsync sending Token: %s\n", m_authToken.c_str());
+            fprintf(stderr, "[NGMP-DEBUG] requestLobbyListAsync sending Token: %s\n", getAuthToken().c_str());
             fflush(stderr);
         }
 
@@ -584,7 +586,9 @@ void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const
 
         struct curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -678,7 +682,9 @@ void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::stri
 
         struct curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -747,7 +753,9 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
 
         struct curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -968,7 +976,7 @@ void NGMP_OnlineServicesManager::updateLobbyMap(const std::string& mapName, cons
         {"map_official", isOfficial},
         {"max_players", maxPlayers}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyStartingCash(int startingCash) {
@@ -976,7 +984,7 @@ void NGMP_OnlineServicesManager::updateLobbyStartingCash(int startingCash) {
         {"field", 5}, // LOBBY_STARTING_CASH
         {"startingcash", (uint32_t)startingCash}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyLimitSuperweapons(bool limitSuperweapons) {
@@ -984,7 +992,7 @@ void NGMP_OnlineServicesManager::updateLobbyLimitSuperweapons(bool limitSuperwea
         {"field", 6}, // LOBBY_LIMIT_SUPERWEAPONS
         {"limit_superweapons", limitSuperweapons}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyMySide(int side, int updatedStartPos) {
@@ -993,7 +1001,7 @@ void NGMP_OnlineServicesManager::updateLobbyMySide(int side, int updatedStartPos
         {"side", side},
         {"start_pos", updatedStartPos >= 0 ? updatedStartPos : 0}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyMyColor(int color) {
@@ -1001,7 +1009,7 @@ void NGMP_OnlineServicesManager::updateLobbyMyColor(int color) {
         {"field", 2}, // MY_COLOR
         {"color", color}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyMyStartPos(int startPos) {
@@ -1009,7 +1017,7 @@ void NGMP_OnlineServicesManager::updateLobbyMyStartPos(int startPos) {
         {"field", 3}, // MY_START_POS
         {"startpos", startPos}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyMyTeam(int team) {
@@ -1017,7 +1025,7 @@ void NGMP_OnlineServicesManager::updateLobbyMyTeam(int team) {
         {"field", 4}, // MY_TEAM
         {"team", team}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbySlotState(int slotIndex, int slotState) {
@@ -1026,7 +1034,7 @@ void NGMP_OnlineServicesManager::updateLobbySlotState(int slotIndex, int slotSta
         {"slot_index", slotIndex},
         {"slot_state", slotState}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyAISide(int slotIndex, int side, int updatedStartPos) {
@@ -1036,7 +1044,7 @@ void NGMP_OnlineServicesManager::updateLobbyAISide(int slotIndex, int side, int 
         {"side", side},
         {"start_pos", updatedStartPos}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyAIColor(int slotIndex, int color) {
@@ -1045,7 +1053,7 @@ void NGMP_OnlineServicesManager::updateLobbyAIColor(int slotIndex, int color) {
         {"slot", slotIndex},
         {"color", color}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyAITeam(int slotIndex, int team) {
@@ -1054,7 +1062,7 @@ void NGMP_OnlineServicesManager::updateLobbyAITeam(int slotIndex, int team) {
         {"slot", slotIndex},
         {"team", team}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyAIStartPos(int slotIndex, int startPos) {
@@ -1063,7 +1071,7 @@ void NGMP_OnlineServicesManager::updateLobbyAIStartPos(int slotIndex, int startP
         {"slot", slotIndex},
         {"start_pos", startPos}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyHasMap(bool hasMap) {
@@ -1071,19 +1079,19 @@ void NGMP_OnlineServicesManager::updateLobbyHasMap(bool hasMap) {
         {"field", 8}, // LOCAL_PLAYER_HAS_MAP
         {"has_map", hasMap}
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyForceStart() {
     json payload = {
         {"field", 7} // HOST_ACTION_FORCE_START
     };
-    sendLobbyPostUpdate(m_authToken, m_currentLobbyId, payload);
+    sendLobbyPostUpdate(getAuthToken(), m_currentLobbyId, payload);
 }
 
 void NGMP_OnlineServicesManager::updateLobbyLeave(int64_t lobbyId) {
     int64_t targetId = (lobbyId >= 0) ? lobbyId : m_currentLobbyId;
-    if (targetId < 0 || m_authToken.empty()) return;
+    if (targetId < 0 || getAuthToken().empty()) return;
 
     std::thread([this, targetId]() {
         CURL* curl = curl_easy_init();
@@ -1094,7 +1102,9 @@ void NGMP_OnlineServicesManager::updateLobbyLeave(int64_t lobbyId) {
 
         struct curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1121,7 +1131,7 @@ void NGMP_OnlineServicesManager::updateLobbyLeave(int64_t lobbyId) {
 }
 
 void NGMP_OnlineServicesManager::requestPlaylistsAsync() {
-    if (m_authToken.empty()) {
+    if (getAuthToken().empty()) {
         fprintf(stderr, "[NGMP] Cannot request playlists: not authenticated\n");
         fflush(stderr);
         return;
@@ -1148,7 +1158,9 @@ void NGMP_OnlineServicesManager::requestPlaylistsAsync() {
         NGMP::Internal::CurlResponse response;
 
         struct curl_slist* headers = nullptr;
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1298,7 +1310,9 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
 
         struct curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1338,7 +1352,9 @@ void NGMP_OnlineServicesManager::cancelMatchmakingAsync() {
         NGMP::Internal::CurlResponse response;
 
         struct curl_slist* headers = nullptr;
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1374,7 +1390,9 @@ void NGMP_OnlineServicesManager::widenMatchmakingAsync() {
         NGMP::Internal::CurlResponse response;
 
         struct curl_slist* headers = nullptr;
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Read the session token under m_authMutex; this runs on a worker thread
+        // while refreshSessionTokenSync may replace it.
+        std::string authHeader = "Authorization: Bearer " + getAuthToken();
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1433,7 +1451,7 @@ bool NGMP_OnlineServicesManager::sendChatMessage(const std::string& room, const 
 }
 
 bool NGMP_OnlineServicesManager::ensureWebSocketConnected() {
-    if (!m_isLoggedIn || m_wsUri.empty() || m_authToken.empty()) {
+    if (!m_isLoggedIn || m_wsUri.empty() || getAuthToken().empty()) {
         return false;
     }
     if (m_chatSession && m_chatSession->isConnected()) {
@@ -1450,7 +1468,7 @@ bool NGMP_OnlineServicesManager::ensureWebSocketConnected() {
     }
     fprintf(stderr, "[NGMP] Connecting WebSocket session to %s...\n", m_wsUri.c_str());
     fflush(stderr);
-    return m_chatSession->connect(m_wsUri, m_authToken);
+    return m_chatSession->connect(m_wsUri, getAuthToken());
 }
 
 bool NGMP_OnlineServicesManager::sendRawWebSocketPayload(const std::string& rawPayload) {
