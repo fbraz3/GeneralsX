@@ -62,6 +62,8 @@ struct PlayingAudio
 	// GeneralsX @bugfix elmeriniemela 17/10/2026 Paused by pauseAudio(), not finished.
 	Bool m_paused;
 	Int m_framesFaded;
+	// GeneralsX @bugfix khiziresmars 20/12/2026 File currently loaded into m_sound, so a loop of the same file can rewind instead of re-decoding.
+	AsciiString m_loadedFile;
 
 	PlayingAudio() :
 		m_sound(NULL),
@@ -178,6 +180,9 @@ protected:
 
 	// Looping functions
 	Bool startNextLoop(PlayingAudio *looping);
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Advance a finished sound effect to its next loop or attack/sound/decay portion.
+	Bool handleSoundCompletion(PlayingAudio *playing);
+	Bool playCurrentPortion(PlayingAudio *playing);
 
 	void playStream(AudioEventRTS *event, ma_sound *sound);
 
