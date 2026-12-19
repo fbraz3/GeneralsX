@@ -27,6 +27,8 @@
 #include <unordered_map>
 #include <type_traits>
 
+struct LobbyEntry;
+
 class NGMP_OnlineServices_AuthInterface;
 class NGMP_OnlineServices_LobbyInterface;
 class NGMP_OnlineServices_RoomsInterface;
@@ -362,6 +364,14 @@ private:
 
     mutable std::mutex m_eventMutex;
     std::queue<NGMPEvent> m_eventQueue;
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Lobby data parsed on worker threads waits here (under m_eventMutex)
+    // and is applied on the main thread in update(), so the UI never reads it while a worker rewrites it.
+    std::unique_ptr<LobbyEntry> m_pendingCurrentLobby;
+    std::vector<NGMPLobbyPlayer> m_pendingLobbyPlayers;
+    bool m_hasPendingLobbyPlayers = false;
+    std::vector<NGMPLobby> m_pendingLobbies;
+    bool m_hasPendingLobbies = false;
+    void applyPendingCurrentLobby(const LobbyEntry& details);
     std::queue<NGMPEvent> m_uiEventQueue;
 };
 

@@ -49,11 +49,54 @@ void NGMP_OnlineServicesManager::postEvent(const NGMPEvent& event) {
     m_eventQueue.push(event);
 }
 
+// GeneralsX @bugfix khiziresmars 20/12/2026 Copy lobby details fetched by requestLobbyDetailsAsync into the current lobby (main thread only)
+void NGMP_OnlineServicesManager::applyPendingCurrentLobby(const LobbyEntry& details) {
+    NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
+    if (!pLobbyInterface) {
+        return;
+    }
+    LobbyEntry& curLobby = pLobbyInterface->GetCurrentLobby();
+    curLobby.lobbyID = details.lobbyID;
+    curLobby.match_id = details.match_id;
+    curLobby.owner = details.owner;
+    curLobby.name = details.name;
+    curLobby.map_name = details.map_name;
+    curLobby.map_path = details.map_path;
+    curLobby.map_official = details.map_official;
+    curLobby.starting_cash = details.starting_cash;
+    curLobby.limit_superweapons = details.limit_superweapons;
+    curLobby.track_stats = details.track_stats;
+    curLobby.allow_observers = details.allow_observers;
+    curLobby.rng_seed = details.rng_seed;
+    curLobby.exe_crc = details.exe_crc;
+    curLobby.ini_crc = details.ini_crc;
+    curLobby.max_players = details.max_players;
+    curLobby.current_players = details.current_players;
+    curLobby.members = details.members;
+}
+
 void NGMP_OnlineServicesManager::update() {
     std::queue<NGMPEvent> pendingEvents;
+    std::unique_ptr<LobbyEntry> pendingCurrentLobby;
     {
         std::lock_guard<std::mutex> lock(m_eventMutex);
         std::swap(pendingEvents, m_eventQueue);
+        // GeneralsX @bugfix khiziresmars 20/12/2026 Apply lobby data from worker threads here, on the main thread,
+        // before the events they posted afterwards are handled.
+        pendingCurrentLobby = std::move(m_pendingCurrentLobby);
+        if (m_hasPendingLobbyPlayers) {
+            m_lobbyPlayers = std::move(m_pendingLobbyPlayers);
+            m_pendingLobbyPlayers.clear();
+            m_hasPendingLobbyPlayers = false;
+        }
+        if (m_hasPendingLobbies) {
+            m_lobbies = std::move(m_pendingLobbies);
+            m_pendingLobbies.clear();
+            m_hasPendingLobbies = false;
+        }
+    }
+    if (pendingCurrentLobby) {
+        applyPendingCurrentLobby(*pendingCurrentLobby);
     }
 
     std::vector<NGMPEvent> uiEvents;
@@ -527,7 +570,9 @@ void NGMP_OnlineServicesManager::requestLobbyListAsync() {
                 // Swap into member under the event mutex for safe handoff
                 {
                     std::lock_guard<std::mutex> lock(m_eventMutex);
-                    m_lobbies = lobbies;
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Hand the list to update() instead of replacing m_lobbies while the UI may iterate it
+                    m_pendingLobbies = lobbies;
+                    m_hasPendingLobbies = true;
                 }
 
                 NGMPEvent ev;
@@ -831,10 +876,10 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
 
                 // Update NGMP LobbyInterface current lobby cache and roster under mutex
                 {
-                    std::lock_guard<std::mutex> lock(m_eventMutex);
-                    NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
-                    if (pLobbyInterface) {
-                        LobbyEntry& curLobby = pLobbyInterface->GetCurrentLobby();
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Parse into a copy; update() copies it into the current lobby on the main thread
+                    std::unique_ptr<LobbyEntry> parsedLobby(new LobbyEntry());
+                    {
+                        LobbyEntry& curLobby = *parsedLobby;
                         curLobby.lobbyID = targetId;
                         curLobby.match_id = lobbyIter.value("MatchID", lobbyIter.value("match_id", uint64_t(0)));
                         curLobby.owner = ownerId;
@@ -854,8 +899,11 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
                         curLobby.members = std::move(lobbyMembers);
                     }
 
+                    std::lock_guard<std::mutex> lock(m_eventMutex);
+                    m_pendingCurrentLobby = std::move(parsedLobby);
                     if (!updatedLobbyPlayers.empty()) {
-                        m_lobbyPlayers = std::move(updatedLobbyPlayers);
+                        m_pendingLobbyPlayers = std::move(updatedLobbyPlayers);
+                        m_hasPendingLobbyPlayers = true;
                     }
                 }
 
