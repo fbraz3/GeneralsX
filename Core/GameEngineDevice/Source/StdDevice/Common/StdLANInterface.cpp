@@ -302,6 +302,35 @@ Bool StdLANInterface::isRealLocalInterfaceAddress(UnsignedInt ip)
 	return FALSE;
 }
 
+// GeneralsX @bugfix khiziresmars 20/12/2026 Test if an IPv4 address belongs to a host-route tunnel accepted by getLocalHostAddresses pass 3.
+Bool StdLANInterface::isHostRouteTunnelAddress(UnsignedInt ip)
+{
+	if (ip == 0)
+	{
+		return FALSE;
+	}
+
+	struct ifaddrs *ifaddr = nullptr;
+	if (getifaddrs(&ifaddr) != 0)
+	{
+		return FALSE;
+	}
+
+	Bool found = FALSE;
+	for (struct ifaddrs *ifa = ifaddr; ifa != nullptr && !found; ifa = ifa->ifa_next)
+	{
+		if (!IsHostRouteTunnel(ifa))
+		{
+			continue;
+		}
+		const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+		found = (ntohl(sin->sin_addr.s_addr) == ip);
+	}
+
+	freeifaddrs(ifaddr);
+	return found;
+}
+
 // GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Test if an IPv4 address belongs to any active local interface on this machine.
 Bool StdLANInterface::isLocalHostAddress(UnsignedInt ip)
 {
@@ -441,4 +470,10 @@ Bool LANInterfaceDevice::isLocalHostAddress(UnsignedInt ip)
 Bool LANInterfaceDevice::isRealLocalInterfaceAddress(UnsignedInt ip)
 {
 	return StdLANInterface::isRealLocalInterfaceAddress(ip);
+}
+
+// GeneralsX @bugfix khiziresmars 20/12/2026 Bridge isHostRouteTunnelAddress to StdLANInterface on POSIX.
+Bool LANInterfaceDevice::isHostRouteTunnelAddress(UnsignedInt ip)
+{
+	return StdLANInterface::isHostRouteTunnelAddress(ip);
 }

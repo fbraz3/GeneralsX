@@ -100,3 +100,9 @@ Bool LANInterfaceDevice::isRealLocalInterfaceAddress(UnsignedInt ip)
 {
 	return Win32LANInterface::isRealLocalInterfaceAddress(ip);
 }
+
+// GeneralsX @bugfix khiziresmars 20/12/2026 Windows enumeration does not add host-route tunnels separately; keep its ordering unchanged.
+Bool LANInterfaceDevice::isHostRouteTunnelAddress(UnsignedInt /*ip*/)
+{
+	return FALSE;
+}

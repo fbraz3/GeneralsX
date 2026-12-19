@@ -40,4 +40,6 @@ public:
 	static Bool isLocalHostAddress(UnsignedInt ip);
 	// GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Check if IP matches a real active local network adapter (excluding loopback).
 	static Bool isRealLocalInterfaceAddress(UnsignedInt ip);
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Check if IP belongs to a point-to-point /32 tunnel interface.
+	static Bool isHostRouteTunnelAddress(UnsignedInt ip);
 };
