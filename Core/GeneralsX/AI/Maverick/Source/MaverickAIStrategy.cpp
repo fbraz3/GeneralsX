@@ -322,6 +322,11 @@ void MaverickAIStrategy::onUpdate( AIPlayer &aiPlayer )
 		{
 			m_challengeOffenseReadyFrame = now + graceFrames;
 		}
+		else if( m_challengeOffenseReadyFrame == 1 )
+		{
+			// Legacy V2-V4 save migration: apply opponent-aware grace from map start while preserving completed grace periods
+			m_challengeOffenseReadyFrame = graceFrames;
+		}
 		else if( cutsceneActive && now < m_challengeOffenseReadyFrame )
 		{
 			m_challengeOffenseReadyFrame = now + graceFrames;
@@ -704,7 +709,8 @@ void MaverickAIStrategy::xferPlayerState( Xfer *xfer, XferVersion version )
 	}
 	else if( xfer->getXferMode() == XFER_LOAD )
 	{
-		m_challengeOffenseReadyFrame = kChallengeOffenseGraceFrames;
+		// Sentinel resolved to opponent-aware graceFrames on first onUpdate()
+		m_challengeOffenseReadyFrame = 1;
 	}
 }
 
