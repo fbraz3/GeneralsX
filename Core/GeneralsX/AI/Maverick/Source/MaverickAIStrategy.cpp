@@ -37,6 +37,7 @@
 #include "Common/WellKnownKeys.h"
 #include "Common/Xfer.h"
 #if RTS_ZEROHOUR
+#include "Common/PlayerTemplate.h"
 #include "GameClient/CampaignManager.h"
 #endif
 #include "GameClient/ControlBar.h"
@@ -78,6 +79,23 @@ namespace AI
 //-------------------------------------------------------------------------------------------------
 // GeneralsX @bugfix fbraz3 19/12/2026 Cutscene pause, General's Challenge 2-minute offensive grace timer, and scripted defense/sleep guards
 static const UnsignedInt kChallengeOffenseGraceFrames = 120 * LOGICFRAMES_PER_SECOND;
+// GeneralsX @bugfix fbraz3 19/12/2026 Grant 4 minutes post-cutscene grace specifically against the Boss General
+static const UnsignedInt kBossChallengeOffenseGraceFrames = 240 * LOGICFRAMES_PER_SECOND;
+
+static Bool isBossGeneralPlayer( const Player *player )
+{
+#if RTS_ZEROHOUR
+	if( player == nullptr )
+		return FALSE;
+	if( player->getSide().compareNoCase( "Boss" ) == 0 )
+		return TRUE;
+	const PlayerTemplate *pt = player->getPlayerTemplate();
+	return (pt != nullptr && pt->getName().compareNoCase( "FactionBossGeneral" ) == 0) ? TRUE : FALSE;
+#else
+	(void)player;
+	return FALSE;
+#endif
+}
 
 static Bool isGeneralsChallengeMatch()
 {
@@ -292,18 +310,21 @@ Bool MaverickAIStrategy::isOffenseSuppressed() const
 
 void MaverickAIStrategy::onUpdate( AIPlayer &aiPlayer )
 {
-	// GeneralsX @bugfix fbraz3 19/12/2026 Pause Maverick during cutscenes and grant 2 minutes post-cutscene grace in General's Challenge
+	// GeneralsX @bugfix fbraz3 19/12/2026 Pause Maverick during cutscenes and grant post-cutscene grace in General's Challenge (2m standard, 4m Boss)
 	const Bool cutsceneActive = isCutsceneActive();
 	if( isGeneralsChallengeMatch() && TheGameLogic != nullptr )
 	{
 		const UnsignedInt now = TheGameLogic->getFrame();
+		const UnsignedInt graceFrames = isBossGeneralPlayer( aiPlayer.m_player )
+			? kBossChallengeOffenseGraceFrames
+			: kChallengeOffenseGraceFrames;
 		if( m_challengeOffenseReadyFrame == 0 )
 		{
-			m_challengeOffenseReadyFrame = now + kChallengeOffenseGraceFrames;
+			m_challengeOffenseReadyFrame = now + graceFrames;
 		}
 		else if( cutsceneActive && now < m_challengeOffenseReadyFrame )
 		{
-			m_challengeOffenseReadyFrame = now + kChallengeOffenseGraceFrames;
+			m_challengeOffenseReadyFrame = now + graceFrames;
 		}
 	}
 	if( cutsceneActive )
@@ -344,9 +365,13 @@ ScienceAction MaverickAIStrategy::evaluateSciencePurchase( const Player &player,
 
 void MaverickAIStrategy::adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const
 {
-	// GeneralsX @bugfix fbraz3 19/12/2026 Do not accelerate scripted Challenge team timers while offense is suppressed
+	// GeneralsX @bugfix fbraz3 19/12/2026 Hold scripted Challenge team timer above zero while offense is suppressed so tryToRecruit cannot launch early attack teams
 	if( isOffenseSuppressed() )
+	{
+		if( !isSkirmish && teamTimer < 2 )
+			teamTimer = 2;
 		return;
+	}
 	if( cash >= 3000u )
 	{
 		const Int cap = isSkirmish ? LOGICFRAMES_PER_SECOND : (2 * LOGICFRAMES_PER_SECOND);
@@ -2519,7 +2544,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 				const Bool isPureAASupport = maverickIsPureAASupport( unit );
 
 				// Keep non-combat detectors (e.g. Radar Van) escorting frontline blobs and keep pure AA/support escorted
-				if( isPureAASupport && distHomeSqr <= homeRadiusSqr && !unit->isKindOf( KINDOF_CAN_ATTACK ) &&
+				if( !offenseSuppressed && isPureAASupport && distHomeSqr <= homeRadiusSqr && !unit->isKindOf( KINDOF_CAN_ATTACK ) &&
 					ai->isIdle() && detectorEscortsSent < 1 )
 				{
 					Object *bestFrontBlob = nullptr;
@@ -2554,7 +2579,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 						continue;
 					}
 				}
-				if( isPureAASupport && distHomeSqr > homeRadiusSqr )
+				if( !offenseSuppressed && isPureAASupport && distHomeSqr > homeRadiusSqr )
 				{
 					Bool hasNearbyAlly = FALSE;
 					Object *nearestCombat = nullptr;
@@ -2791,7 +2816,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 				}
 
 				// Position heavy frontline armor ahead of exposed long-range artillery
-				if( !defendingHome && exposedArtillery != nullptr && artilleryEscortsSent < 2 &&
+				if( !offenseSuppressed && !defendingHome && exposedArtillery != nullptr && artilleryEscortsSent < 2 &&
 					maverickIsHeavyFrontliner( unit ) && ai->isIdle() && hpRatio >= 0.55f && enemyThreat == 0.0f )
 				{
 					const Coord3D *artPos = exposedArtillery->getPosition();
@@ -2837,7 +2862,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 							break;
 						}
 					}
-					if( nearbyAllies == 0 )
+					if( !offenseSuppressed && nearbyAllies == 0 )
 					{
 						Object *blobAnchor = nullptr;
 						Real bestAnchorSqr = 0.0f;
