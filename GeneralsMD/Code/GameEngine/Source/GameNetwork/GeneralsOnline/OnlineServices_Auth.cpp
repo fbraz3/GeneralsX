@@ -456,17 +456,26 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
             if (res == CURLE_OK && httpCode == 200 && !response.text.empty()) {
                 try {
                     auto jsonObject = json::parse(response.text);
-                    int pollResult = jsonObject.value("result", 0);
-                    std::string sessionToken = jsonObject.value("session_token", "");
-                    std::string newRefreshToken = jsonObject.value("refresh_token", "");
-                    int64_t userId = jsonObject.value("user_id", (int64_t)0);
-                    std::string displayName = jsonObject.value("display_name", "");
-                    std::string wsUri = jsonObject.value("ws_uri", "");
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Read fields tolerantly (a rejection may carry null tokens) and classify the
+                    // rejection before reading fields that only a successful login needs.
+                    auto readString = [&jsonObject](const char* key) -> std::string {
+                        auto it = jsonObject.find(key);
+                        return (it != jsonObject.end() && it->is_string()) ? it->get<std::string>() : std::string();
+                    };
+                    auto resultIt = jsonObject.find("result");
+                    int pollResult = (resultIt != jsonObject.end() && resultIt->is_number_integer()) ? resultIt->get<int>() : 0;
+                    std::string sessionToken = readString("session_token");
 
                     if (pollResult != 1 || sessionToken.empty()) {
                         transientFailure = false;
                     }
                     if (pollResult == 1 && !sessionToken.empty()) {
+                        std::string newRefreshToken = readString("refresh_token");
+                        auto userIdIt = jsonObject.find("user_id");
+                        int64_t userId = (userIdIt != jsonObject.end() && userIdIt->is_number_integer()) ? userIdIt->get<int64_t>() : (int64_t)0;
+                        std::string displayName = readString("display_name");
+                        std::string wsUri = readString("ws_uri");
+
                         {
                             std::lock_guard<std::mutex> lock(m_authMutex);
                             m_authToken  = sessionToken;
@@ -478,9 +487,16 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
                         m_authTokenVersion++;
                         m_sessionGeneration++;
 
-                        NGMP::SaveAuthToken(sessionToken);
-                        if (!newRefreshToken.empty()) {
-                            NGMP::SaveRefreshToken(newRefreshToken);
+                        // GeneralsX @bugfix khiziresmars 20/12/2026 The session is already committed: a failure to persist the tokens must not
+                        // be treated as a parse error and send the user to the browser fallback.
+                        try {
+                            NGMP::SaveAuthToken(sessionToken);
+                            if (!newRefreshToken.empty()) {
+                                NGMP::SaveRefreshToken(newRefreshToken);
+                            }
+                        } catch (const std::exception& e) {
+                            fprintf(stderr, "[NGMP] Warning: failed to persist auth tokens: %s\n", e.what());
+                            fflush(stderr);
                         }
 
                         m_waitingBrowserLogin = false;
