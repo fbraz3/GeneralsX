@@ -510,10 +510,8 @@ void NGMP_OnlineServicesManager::loginWithRefreshToken(const std::string& refres
                 m_waitingBrowserLogin = false;
                 m_pollThreadRunning   = false;
                 NGMP::SaveRefreshToken("");
-                ClearGSMessageBoxes();
-                GSMessageBoxOk(UnicodeString(L"Account Banned"),
-                               UnicodeString(L"You are banned. You can file an appeal in Discord."),
-                               nullptr);
+                // GeneralsX @bugfix khiziresmars 20/12/2026 Do not create UI from the login thread; the main thread
+                // shows the "Account Banned" box when it handles EVENT_AUTH_FAILURE.
                 NGMPEvent ev;
                 ev.type    = NGMPEvent::EVENT_AUTH_FAILURE;
                 ev.payload = "Account Banned";

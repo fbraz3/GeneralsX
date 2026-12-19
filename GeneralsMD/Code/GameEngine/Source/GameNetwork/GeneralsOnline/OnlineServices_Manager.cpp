@@ -75,7 +75,14 @@ void NGMP_OnlineServicesManager::update() {
             case NGMPEvent::EVENT_AUTH_FAILURE:
                 fprintf(stderr, "[NGMP-MainThread] Event: Auth Failure: %s\n", ev.payload.c_str());
                 ClearGSMessageBoxes();
-                GSMessageBoxOk(UnicodeString(L"Login Failed"), UnicodeString(L"Authentication failed or timed out. Please try again."), nullptr);
+                // GeneralsX @bugfix khiziresmars 20/12/2026 Show the ban notice here, on the main thread, instead of from the login thread
+                if (ev.payload == "Account Banned") {
+                    GSMessageBoxOk(UnicodeString(L"Account Banned"),
+                                   UnicodeString(L"You are banned. You can file an appeal in Discord."),
+                                   nullptr);
+                } else {
+                    GSMessageBoxOk(UnicodeString(L"Login Failed"), UnicodeString(L"Authentication failed or timed out. Please try again."), nullptr);
+                }
                 break;
             case NGMPEvent::EVENT_AUTH_CANCELLED:
                 fprintf(stderr, "[NGMP-MainThread] Event: Auth Cancelled\n");
