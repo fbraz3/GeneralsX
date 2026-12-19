@@ -1,0 +1,109 @@
+name: Announce Release on Discord
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to announce on Discord"
+        required: true
+        type: string
+
+concurrency:
+  group: discord-announce-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post release announcement to Discord and clean up release body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.request
+
+          webhook_url = os.environ.get("DISCORD_RELEASE_WEBHOOK_URL", "").strip()
+          tag = os.environ["RELEASE_TAG"].strip()
+
+          if not webhook_url:
+              print("::warning::DISCORD_RELEASE_WEBHOOK_URL secret is not set; skipping Discord announcement.")
+              sys.exit(0)
+
+          res = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "body", "--jq", ".body"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          body = res.stdout
+
+          pattern = re.compile(
+              r"\n*<!--\s*DISCORD_ANNOUNCEMENT_START\s*\n(.*?)\n\s*DISCORD_ANNOUNCEMENT_END\s*-->\s*",
+              re.DOTALL,
+          )
+          match = pattern.search(body)
+          if not match:
+              print(f"::notice::No DISCORD_ANNOUNCEMENT block found in release {tag}; skipping.")
+              sys.exit(0)
+
+          announcement = match.group(1).strip()
+          if not announcement:
+              print(f"::notice::DISCORD_ANNOUNCEMENT block in release {tag} is empty; skipping.")
+              sys.exit(0)
+
+          # Discord enforces a 2000-character limit per message.
+          chunks = []
+          remaining = announcement
+          while len(remaining) > 2000:
+              split_at = remaining.rfind("\n", 0, 2000)
+              if split_at <= 0:
+                  split_at = 2000
+              chunks.append(remaining[:split_at].rstrip())
+              remaining = remaining[split_at:].lstrip("\n")
+          if remaining:
+              chunks.append(remaining)
+
+          for idx, chunk in enumerate(chunks, start=1):
+              payload = json.dumps({"content": chunk}).encode("utf-8")
+              req = urllib.request.Request(
+                  webhook_url,
+                  data=payload,
+                  headers={
+                      "Content-Type": "application/json",
+                      "User-Agent": "GeneralsX-Release-Bot/1.0",
+                  },
+                  method="POST",
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      print(f"Posted Discord chunk {idx}/{len(chunks)}: HTTP {resp.status}")
+              except urllib.error.HTTPError as err:
+                  err_body = err.read().decode("utf-8", errors="replace")
+                  print(f"::error::Discord webhook failed (HTTP {err.code}): {err_body}", file=sys.stderr)
+                  sys.exit(1)
+
+          cleaned_body = pattern.sub("\n", body).rstrip() + "\n"
+          notes_path = "/tmp/cleaned_release_notes.md"
+          with open(notes_path, "w", encoding="utf-8") as f:
+              f.write(cleaned_body)
+
+          subprocess.run(
+              ["gh", "release", "edit", tag, "--notes-file", notes_path],
+              check=True,
+          )
+          print(f"Removed temporary DISCORD_ANNOUNCEMENT block from release {tag}.")
+          PY
