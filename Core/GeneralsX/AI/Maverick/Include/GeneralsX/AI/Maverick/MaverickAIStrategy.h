@@ -85,6 +85,8 @@ private:
 	void doCapture( AIPlayer &ai );
 	void doHijack( AIPlayer &ai );
 	void doSurrender( AISkirmishPlayer &skirmish );
+	// GeneralsX @bugfix fbraz3 19/12/2026 Suppress Maverick offensive actions during cutscenes and General's Challenge grace period
+	Bool isOffenseSuppressed() const;
 
 	ObjectID	m_scoutID[MAX_AI_SCOUTS];
 	Int			m_scoutTargetFor[MAX_AI_SCOUTS];
@@ -94,6 +96,8 @@ private:
 	Coord3D		m_maverickLastEnemyPos;
 	UnsignedInt m_maverickLastEnemyFrame;
 	UnsignedInt m_maverickLastRushFrame;
+	// GeneralsX @bugfix fbraz3 19/12/2026 Frame when Maverick may begin offensive actions in General's Challenge
+	UnsignedInt m_challengeOffenseReadyFrame;
 	Bool		m_startChecked[MAX_PLAYER_COUNT];
 	Bool		m_startOccupied[MAX_PLAYER_COUNT];
 	Int			m_playerStartNdx[MAX_PLAYER_COUNT];

@@ -3445,6 +3445,7 @@ void AIPlayer::crc( Xfer *xfer )
 	* 2: added m_teamSeconds delay.
 	* 3: Added m_curWarehouseID.
 	* 4: Persist versioned modular AIStrategyType ID.
+	* 5: Persist Maverick General's Challenge offensive grace deadline.
 	* 1: Reset back to 1 with major save file changes.
 */
 // ------------------------------------------------------------------------------------------------
@@ -3452,7 +3453,7 @@ void AIPlayer::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 4;
+	XferVersion currentVersion = 5;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 

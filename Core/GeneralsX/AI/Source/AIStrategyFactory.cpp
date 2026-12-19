@@ -202,6 +202,12 @@ void xferDefaultPlayerState( Xfer *xfer, XferVersion version )
 		xfer->xferUnsignedInt( &lastEnemyFrame );
 		xfer->xferUnsignedInt( &lastRushFrame );
 	}
+	// GeneralsX @bugfix fbraz3 19/12/2026 Keep default xfer layout in lockstep with Maverick V5 state
+	if( version >= 5 )
+	{
+		UnsignedInt challengeOffenseReadyFrame = 0;
+		xfer->xferUnsignedInt( &challengeOffenseReadyFrame );
+	}
 }
 
 void xferDefaultSkirmishState( Xfer *xfer, XferVersion version )

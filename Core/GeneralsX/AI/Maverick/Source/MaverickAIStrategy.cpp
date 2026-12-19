@@ -36,6 +36,9 @@
 #include "Common/Upgrade.h"
 #include "Common/WellKnownKeys.h"
 #include "Common/Xfer.h"
+#if RTS_ZEROHOUR
+#include "GameClient/CampaignManager.h"
+#endif
 #include "GameClient/ControlBar.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/TerrainVisual.h"
@@ -71,6 +74,50 @@ namespace GeneralsX
 {
 namespace AI
 {
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix fbraz3 19/12/2026 Cutscene pause, General's Challenge 2-minute offensive grace timer, and scripted defense/sleep guards
+static const UnsignedInt kChallengeOffenseGraceFrames = 120 * LOGICFRAMES_PER_SECOND;
+
+static Bool isGeneralsChallengeMatch()
+{
+#if RTS_ZEROHOUR
+	return TheGameLogic != nullptr &&
+		TheGameLogic->getGameMode() == GAME_SINGLE_PLAYER &&
+		TheCampaignManager != nullptr &&
+		TheCampaignManager->getCurrentCampaign() != nullptr &&
+		TheCampaignManager->getCurrentCampaign()->m_isChallengeCampaign;
+#else
+	return FALSE;
+#endif
+}
+
+static Bool isCutsceneActive()
+{
+	if( TheScriptEngine != nullptr && TheScriptEngine->isLetterBoxActive() )
+		return TRUE;
+	// Only inspect client input lock in singleplayer General's Challenge so multiplayer/skirmish remain deterministic
+	if( isGeneralsChallengeMatch() && TheInGameUI != nullptr && !TheInGameUI->getInputEnabled() )
+		return TRUE;
+	return FALSE;
+}
+
+static Bool maverickIsProtectedScriptTeam( Team *team )
+{
+	if( team == nullptr )
+		return FALSE;
+	const TeamPrototype *proto = team->getPrototype();
+	const TeamTemplateInfo *info = proto ? proto->getTemplateInfo() : nullptr;
+	return (info != nullptr && (info->m_isBaseDefense || info->m_isPerimeterDefense)) ? TRUE : FALSE;
+}
+
+static Bool maverickIsSleepingUnit( Object *unit )
+{
+	if( unit == nullptr )
+		return FALSE;
+	AIUpdateInterface *ai = unit->getAI();
+	return (ai != nullptr && (ai->getMoodMatrixValue() & MM_Mood_Sleep) != 0) ? TRUE : FALSE;
+}
 
 //-------------------------------------------------------------------------------------------------
 // GeneralsX @feature fbraz3 25/11/2026 Cooperative target selection cost helper for Maverick Army AI (from CnCGeneralsZH-Reforged)
@@ -204,6 +251,7 @@ MaverickAIStrategy::MaverickAIStrategy() :
 	m_startIntelFrame(0),
 	m_maverickLastEnemyFrame(0),
 	m_maverickLastRushFrame(0),
+	m_challengeOffenseReadyFrame(0),
 	m_expansionTimer(60 * LOGICFRAMES_PER_SECOND),
 	m_capturerID(INVALID_ID),
 	m_hijackerID(INVALID_ID),
@@ -229,14 +277,49 @@ MaverickAIStrategy::MaverickAIStrategy() :
 	}
 }
 
+Bool MaverickAIStrategy::isOffenseSuppressed() const
+{
+	if( isCutsceneActive() )
+		return TRUE;
+	if( isGeneralsChallengeMatch() )
+	{
+		const UnsignedInt now = TheGameLogic ? TheGameLogic->getFrame() : 0;
+		if( m_challengeOffenseReadyFrame == 0 || now < m_challengeOffenseReadyFrame )
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void MaverickAIStrategy::onUpdate( AIPlayer &aiPlayer )
 {
-	doScouting( aiPlayer );
+	// GeneralsX @bugfix fbraz3 19/12/2026 Pause Maverick during cutscenes and grant 2 minutes post-cutscene grace in General's Challenge
+	const Bool cutsceneActive = isCutsceneActive();
+	if( isGeneralsChallengeMatch() && TheGameLogic != nullptr )
+	{
+		const UnsignedInt now = TheGameLogic->getFrame();
+		if( m_challengeOffenseReadyFrame == 0 )
+		{
+			m_challengeOffenseReadyFrame = now + kChallengeOffenseGraceFrames;
+		}
+		else if( cutsceneActive && now < m_challengeOffenseReadyFrame )
+		{
+			m_challengeOffenseReadyFrame = now + kChallengeOffenseGraceFrames;
+		}
+	}
+	if( cutsceneActive )
+		return;
+
+	const Bool offenseSuppressed = isOffenseSuppressed();
+	if( !offenseSuppressed )
+		doScouting( aiPlayer );
 	doAdaptiveEconomy( aiPlayer );
 	doTactics( aiPlayer );
 	doRetreats( aiPlayer );
-	doCapture( aiPlayer );
-	doHijack( aiPlayer );
+	if( !offenseSuppressed )
+	{
+		doCapture( aiPlayer );
+		doHijack( aiPlayer );
+	}
 }
 
 void MaverickAIStrategy::onSkirmishUpdate( AISkirmishPlayer &skirmish )
@@ -261,6 +344,9 @@ ScienceAction MaverickAIStrategy::evaluateSciencePurchase( const Player &player,
 
 void MaverickAIStrategy::adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const
 {
+	// GeneralsX @bugfix fbraz3 19/12/2026 Do not accelerate scripted Challenge team timers while offense is suppressed
+	if( isOffenseSuppressed() )
+		return;
 	if( cash >= 3000u )
 	{
 		const Int cap = isSkirmish ? LOGICFRAMES_PER_SECOND : (2 * LOGICFRAMES_PER_SECOND);
@@ -586,6 +672,15 @@ void MaverickAIStrategy::xferPlayerState( Xfer *xfer, XferVersion version )
 		xfer->xferUnsignedInt( &m_maverickLastEnemyFrame );
 		xfer->xferUnsignedInt( &m_maverickLastRushFrame );
 	}
+	// GeneralsX @bugfix fbraz3 19/12/2026 Persist General's Challenge offensive grace deadline (V5)
+	if( version >= 5 )
+	{
+		xfer->xferUnsignedInt( &m_challengeOffenseReadyFrame );
+	}
+	else if( xfer->getXferMode() == XFER_LOAD )
+	{
+		m_challengeOffenseReadyFrame = kChallengeOffenseGraceFrames;
+	}
 }
 
 void MaverickAIStrategy::xferSkirmishState( Xfer *xfer, XferVersion version )
@@ -778,6 +873,8 @@ Object *MaverickAIStrategy::findScout( AIPlayer &aiPlayer )
 		if( obj->isKindOf( KINDOF_DOZER ) || obj->isKindOf( KINDOF_HARVESTER ) || obj->isKindOf( KINDOF_AIRCRAFT ) )
 			continue;
 		if( obj->getAI() == nullptr )
+			continue;
+		if( maverickIsSleepingUnit( obj ) )
 			continue;
 
 		Bool alreadyScouting = FALSE;
@@ -2087,6 +2184,8 @@ static void maverickBuildCombatAllies( const Player *player, std::vector<Maveric
 			continue;
 		if( maverickIsPureAASupport( ally ) )
 			continue;
+		if( maverickIsSleepingUnit( ally ) )
+			continue;
 		MaverickCombatAllyInfo info;
 		info.obj = ally;
 		info.x = ally->getPosition()->x;
@@ -2122,6 +2221,11 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 {
 	if( aiPlayer.m_player == nullptr || !aiPlayer.m_player->isPlayableSide() || !aiPlayer.m_baseCenterSet )
 		return;
+	// GeneralsX @bugfix fbraz3 19/12/2026 Skip tactics during cutscenes and gate offensive actions during Challenge grace period
+	if( isCutsceneActive() )
+		return;
+	const Bool challengeMatch = isGeneralsChallengeMatch();
+	const Bool offenseSuppressed = isOffenseSuppressed();
 
 	const UnsignedInt now = TheGameLogic->getFrame();
 	if( !m_influence.isBuilt() || now - m_influence.getBuiltFrame() >= (UnsignedInt)LOGICFRAMES_PER_SECOND )
@@ -2312,6 +2416,11 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 
 	for( Player::PlayerTeamList::const_iterator t = aiPlayer.m_player->getPlayerTeams()->begin(); t != aiPlayer.m_player->getPlayerTeams()->end(); ++t )
 	{
+		// GeneralsX @bugfix fbraz3 19/12/2026 Leave map-scripted base/perimeter defense teams guarding their assigned positions
+		const TeamTemplateInfo *teamInfo = (*t)->getTemplateInfo();
+		if( teamInfo && (teamInfo->m_isBaseDefense || teamInfo->m_isPerimeterDefense) )
+			continue;
+
 		for( DLINK_ITERATOR<Team> iter = (*t)->iterate_TeamInstanceList(); !iter.done(); iter.advance() )
 		{
 			Team *team = iter.cur();
@@ -2327,6 +2436,8 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 				if( unit->isKindOf( KINDOF_STRUCTURE ) || unit->isKindOf( KINDOF_DOZER ) || unit->isKindOf( KINDOF_HARVESTER ) || unit->isKindOf( KINDOF_AIRCRAFT ) )
 					continue;
 				if( unit->getID() == m_capturerID || unit->getID() == m_hijackerID || unit->getID() == m_scoutID[0] || unit->getID() == m_scoutID[1] )
+					continue;
+				if( maverickIsSleepingUnit( unit ) )
 					continue;
 				AIUpdateInterface *ai = unit->getAI();
 				if( ai == nullptr )
@@ -2500,6 +2611,8 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 								continue;
 							if( ally->getID() == m_capturerID || ally->getID() == m_hijackerID || ally->getID() == m_scoutID[0] || ally->getID() == m_scoutID[1] )
 								continue;
+							if( maverickIsProtectedScriptTeam( ally->getTeam() ) || maverickIsSleepingUnit( ally ) )
+								continue;
 							AIUpdateInterface *infAI = ally->getAI();
 							if( infAI == nullptr || infAI->isAttacking() )
 								continue;
@@ -2546,7 +2659,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 				const Real range = maverickAttackRange( unit );
 
 				// GeneralsX @feature fbraz3 01/12/2026 Paired or loaded-transport flank harassment only (never solo trickle vehicles)
-				if( !defendingHome && flankHarvester != nullptr && flankersSent < 2 && ai->isIdle() && hpRatio >= 0.75f &&
+				if( !offenseSuppressed && !defendingHome && flankHarvester != nullptr && flankersSent < 2 && ai->isIdle() && hpRatio >= 0.75f &&
 					!isPureAASupport && unit->isKindOf( KINDOF_VEHICLE ) && unit->isKindOf( KINDOF_CAN_ATTACK ) && range < 300.0f &&
 					unit->isAbleToAttack() && unit->getAbleToAttackSpecificObject( ATTACK_NEW_TARGET, flankHarvester, CMD_FROM_AI ) >= ATTACKRESULT_POSSIBLE_AFTER_MOVING )
 				{
@@ -2560,6 +2673,8 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 							if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != aiPlayer.m_player )
 								continue;
 							if( maverickInTeamArray( ally->getTeam(), assemblingTeams, numAssembling ) )
+								continue;
+							if( maverickIsProtectedScriptTeam( ally->getTeam() ) || maverickIsSleepingUnit( ally ) )
 								continue;
 							if( !ally->isKindOf( KINDOF_VEHICLE ) || !ally->isKindOf( KINDOF_CAN_ATTACK ) || ally->isKindOf( KINDOF_AIRCRAFT ) ||
 								ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) || maverickIsPureAASupport( ally ) )
@@ -2744,10 +2859,10 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 						continue;
 					}
 
-					if( !defendingHome && (nearbyAllies >= 2 || friendPower >= 1200.0f) && unit->isAbleToAttack() )
+					if( !offenseSuppressed && !defendingHome && (nearbyAllies >= 2 || friendPower >= 1200.0f) && unit->isAbleToAttack() )
 					{
 						Object *knownStruct = nullptr;
-						Real bestStructSqr = sqr( 2500.0f );
+						Real bestStructSqr = challengeMatch ? sqr( 900.0f ) : sqr( 2500.0f );
 						for( Object *enemy = TheGameLogic->getFirstObject(); enemy; enemy = enemy->getNextObject() )
 						{
 							if( enemy->isEffectivelyDead() || !enemy->isKindOf( KINDOF_STRUCTURE ) ||
@@ -2791,6 +2906,8 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 								if( ally == unit || ally->isEffectivelyDead() || ally->isContained() || ally->getControllingPlayer() != aiPlayer.m_player )
 									continue;
 								if( maverickInTeamArray( ally->getTeam(), assemblingTeams, numAssembling ) )
+									continue;
+								if( maverickIsProtectedScriptTeam( ally->getTeam() ) || maverickIsSleepingUnit( ally ) )
 									continue;
 								if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) || maverickIsPureAASupport( ally ) )
 									continue;
@@ -2852,7 +2969,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 	}
 
 	// GeneralsX @feature fbraz3 01/12/2026 Coordinated early rush & 70/30 balanced attack waves keeping home defense reserve
-	if( !defendingHome && now >= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
+	if( !offenseSuppressed && !defendingHome && now >= (UnsignedInt)(90 * LOGICFRAMES_PER_SECOND) &&
 		(m_maverickLastRushFrame == 0 || now - m_maverickLastRushFrame >= (UnsignedInt)(75 * LOGICFRAMES_PER_SECOND)) )
 	{
 		Coord3D rushTarget;
@@ -2923,6 +3040,8 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 					continue;
 				if( maverickInTeamArray( ally->getTeam(), assemblingTeams, numAssembling ) )
 					continue;
+				if( maverickIsProtectedScriptTeam( ally->getTeam() ) || maverickIsSleepingUnit( ally ) )
+					continue;
 				if( ally->isKindOf( KINDOF_STRUCTURE ) || ally->isKindOf( KINDOF_AIRCRAFT ) || ally->isKindOf( KINDOF_DOZER ) || ally->isKindOf( KINDOF_HARVESTER ) )
 					continue;
 				if( maverickIsPureAASupport( ally ) || !ally->isKindOf( KINDOF_CAN_ATTACK ) )
@@ -2954,7 +3073,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 				++numAvail;
 			}
 
-			const Bool earlyRush = (now < (UnsignedInt)(300 * LOGICFRAMES_PER_SECOND));
+			const Bool earlyRush = !challengeMatch && (now < (UnsignedInt)(300 * LOGICFRAMES_PER_SECOND));
 			const Int minWave = earlyRush ? 3 : 5;
 			const Int reserveCount = earlyRush ? ((numAvail >= 4) ? 1 : 0) : max<Int>( 2, (numAvail * 3) / 10 );
 			if( numAvail - reserveCount >= minWave )
@@ -2973,13 +3092,21 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 					availUnits[ j + 1 ] = keyObj;
 					availDistHomeSqr[ j + 1 ] = keyDist;
 				}
+				// GeneralsX @bugfix fbraz3 19/12/2026 Cap Challenge wave size so Boss Generals do not throw entire pre-placed army at once
+				Int launchStart = reserveCount;
+				if( challengeMatch )
+				{
+					const Int maxChallengeWave = (now < m_challengeOffenseReadyFrame + (UnsignedInt)(180 * LOGICFRAMES_PER_SECOND)) ? 8 : 16;
+					if( numAvail - launchStart > maxChallengeWave )
+						launchStart = numAvail - maxChallengeWave;
+				}
 				Coord3D waveMoveTarget = rushTarget;
 				const Real directDx = rushTarget.x - aiPlayer.m_baseCenter.x;
 				const Real directDy = rushTarget.y - aiPlayer.m_baseCenter.y;
 				const Real directDist = WWMath::Sqrtf( directDx * directDx + directDy * directDy );
-				const Int launchCount = numAvail - reserveCount;
+				const Int launchCount = numAvail - launchStart;
 				Real sumWaveDistSqr = 0.0f;
-				for( Int i = reserveCount; i < numAvail; ++i )
+				for( Int i = launchStart; i < numAvail; ++i )
 				{
 					const Coord3D *uPos = availUnits[ i ]->getPosition();
 					sumWaveDistSqr += sqr( uPos->x - rushTarget.x ) + sqr( uPos->y - rushTarget.y );
@@ -3021,7 +3148,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 				}
 
 				Coord3D waveSiegePos = maverickComputeOffsetToward( waveMoveTarget, aiPlayer.m_baseCenter, 260.0f );
-				for( Int i = reserveCount; i < numAvail; ++i )
+				for( Int i = launchStart; i < numAvail; ++i )
 				{
 					const Coord3D *dest = maverickIsLongRangeSiege( availUnits[ i ] ) ? &waveSiegePos : &waveMoveTarget;
 					availUnits[ i ]->getAI()->aiAttackMoveToPosition( dest, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI );
@@ -3112,6 +3239,8 @@ void MaverickAIStrategy::doRetreats( AIPlayer &aiPlayer )
 				AIUpdateInterface *ai = unit->getAI();
 				BodyModuleInterface *body = unit->getBodyModule();
 				if( ai == nullptr || body == nullptr )
+					continue;
+				if( (ai->getMoodMatrixValue() & MM_Mood_Sleep) != 0 )
 					continue;
 
 				const Real maxHp = body->getMaxHealth();
@@ -3296,6 +3425,8 @@ void MaverickAIStrategy::doCapture( AIPlayer &aiPlayer )
 				if( obj && !obj->isEffectivelyDead() && obj->getAI() &&
 					obj->findSpecialPowerModuleInterface( SPECIAL_INFANTRY_CAPTURE_BUILDING ) != nullptr )
 				{
+					if( maverickIsSleepingUnit( obj ) )
+						continue;
 					capturer = obj;
 					m_capturerID = obj->getID();
 					break;
@@ -3386,6 +3517,8 @@ void MaverickAIStrategy::doHijack( AIPlayer &aiPlayer )
 				if( obj && !obj->isEffectivelyDead() && obj->getAI() && obj->isKindOf( KINDOF_INFANTRY ) &&
 					strstr( obj->getTemplate()->getName().str(), "Hijacker" ) != nullptr )
 				{
+					if( maverickIsSleepingUnit( obj ) )
+						continue;
 					thief = obj;
 					m_hijackerID = obj->getID();
 					break;
