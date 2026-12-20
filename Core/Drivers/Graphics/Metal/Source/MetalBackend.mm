@@ -3137,7 +3137,11 @@ bool MetalBackend::beginPass(
 				if (resolveTex)
 				{
 					rpd.colorAttachments[0].resolveTexture = resolveTex;
-					rpd.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+					// GeneralsX @bugfix khiziresmars 20/12/2026 Keep the multisample contents as well as resolving them.
+					// The frame's pass is closed and reopened with MTLLoadActionLoad around in-frame uploads, blits and
+					// target switches; with resolve-only the reopened pass loaded undefined MSAA contents and its resolve
+					// overwrote everything drawn earlier in the frame.
+					rpd.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
 				}
 				else
 				{
