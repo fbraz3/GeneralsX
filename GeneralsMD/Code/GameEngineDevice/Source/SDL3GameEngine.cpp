@@ -42,6 +42,7 @@
 #include "GameClient/Gadget.h"
 #include "GameClient/Shell.h"
 #include "W3DDevice/GameLogic/W3DGameLogic.h"
+#include "GameLogic/GameLogic.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/Common/W3DModuleFactory.h"
 #include "W3DDevice/Common/W3DThingFactory.h"
@@ -447,6 +448,40 @@ void SDL3GameEngine::update(void)
 {
 	pollSDL3Events();
 	GameEngine::update();
+
+#if !defined(__EMSCRIPTEN__)
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Idle while the window is not visible, as Win32GameEngine::update()
+	// does for an iconic window. Without this the loop kept simulating and drawing at full speed. macOS reports a
+	// window sent to the Dock as occluded rather than minimized, so check all three flags.
+	// Network games keep running their logic so peers do not stall; W3DDisplay::draw() skips the frame.
+	const SDL_WindowFlags notVisibleFlags = SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED;
+	Bool idled = FALSE;
+	while (m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) != 0)
+	{
+		if (!idled)
+		{
+			fprintf(stderr, "INFO: SDL3GameEngine - window not visible, idling\n");
+			idled = TRUE;
+		}
+		SDL_Delay(5);
+		pollSDL3Events();
+
+		if (TheLAN != nullptr)
+		{
+			TheLAN->setIsActive(isActive());
+			TheLAN->update();
+		}
+
+		if (getQuitting() || TheGameLogic->isInInternetGame() || TheGameLogic->isInLanGame())
+		{
+			break;
+		}
+	}
+	if (idled && m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) == 0)
+	{
+		fprintf(stderr, "INFO: SDL3GameEngine - window visible again, resuming\n");
+	}
+#endif
 }
 
 /**
