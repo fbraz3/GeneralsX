@@ -88,7 +88,9 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 		fillInLANMessage( &reply );
 		reply.messageType = LANMessage::MSG_LOBBY_ANNOUNCE;
 
-		sendMessage(&reply);
+		// GeneralsX @feature sam27697 20/12/2026 Answer the requester directly as well as by broadcast, so a player
+		// who reaches us through a tunnel without broadcast (WireGuard, Tailscale) still gets the answer (issue #432).
+		sendMessage(&reply, senderIP);
 		m_lastResendTime = timeGetTime();
 	}
 	else
@@ -108,7 +110,8 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 				reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
 				reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
-				sendMessage(&reply);
+				// GeneralsX @feature sam27697 20/12/2026 Answer the requester directly as well as by broadcast (issue #432).
+				sendMessage(&reply, senderIP);
 			}
 		}
 		else

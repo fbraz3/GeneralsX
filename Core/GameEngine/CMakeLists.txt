@@ -551,6 +551,7 @@ set(GAMEENGINE_SRC
     Include/GameNetwork/IPEnumeration.h
     Include/GameNetwork/LANAPI.h
     Include/GameNetwork/LANAPICallbacks.h
+    Include/GameNetwork/LANDiscoveryPeers.h
     Include/GameNetwork/LANGameInfo.h
     Include/GameNetwork/LANInterfaceDevice.h
     Include/GameNetwork/LANPlayer.h
@@ -1159,6 +1160,7 @@ set(GAMEENGINE_SRC
     Source/GameNetwork/LANAPI.cpp
     Source/GameNetwork/LANAPICallbacks.cpp
     Source/GameNetwork/LANAPIhandlers.cpp
+    Source/GameNetwork/LANDiscoveryPeers.cpp
     Source/GameNetwork/LANGameInfo.cpp
     Source/GameNetwork/NAT.cpp
     Source/GameNetwork/NetCommandList.cpp

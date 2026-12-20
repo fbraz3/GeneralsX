@@ -69,6 +69,24 @@ GENERALSX_ULTRAWIDE_HORPLUS=1 GENERALSX_ULTRAWIDE_MAX_HFOV=120 ./GeneralsXZH -wi
 ```
 Runs 32:9 with Hor+ and without an effective limit (86 degree horizontal field of view).
 
+## LAN Lobby over VPN Tunnels (WireGuard, Tailscale)
+
+The LAN lobby finds players and hosted games with UDP broadcasts. Layer 3 tunnels such as WireGuard and Tailscale carry unicast packets only, so a player reached through such a tunnel does not show up in the lobby, although Direct Connect by IP works. List the tunnel addresses of the other players as discovery peers and the game also sends its lobby packets to each of them directly. This is a setting, not a command-line flag:
+
+| `Options.ini` key | Environment override | Default | Description |
+|-------------------|----------------------|---------|-------------|
+| `LANDiscoveryPeers = <ip> <ip> ...` | `GENERALSX_LAN_PEERS="<ip> <ip> ..."` | empty | Up to 16 IPv4 addresses separated by spaces, commas or semicolons. Read every time the LAN lobby or the Direct Connect menu opens. Host names, ports and CIDR ranges are not accepted. |
+
+```bash
+GENERALSX_LAN_PEERS="10.8.0.2 10.8.0.3" ./GeneralsXZH -win
+```
+Shows the lobby players and hosted games at `10.8.0.2` and `10.8.0.3` in the LAN lobby.
+
+- Every player selects the tunnel address as the LAN IP in the options menu, as for Direct Connect. That is the address the others join at.
+- A hosted game and the lobby player list show up as soon as one of the two players lists the other, and the game can be joined. Lobby chat only reaches the players on the sender's own list, so both sides list each other to chat both ways.
+- List only players who are not on the same local network. A peer that also receives the broadcasts gets every lobby packet twice and sees lobby chat lines twice.
+- The tunnel has to pass UDP port 8086 (lobby) and the game ports between the players, as for Direct Connect.
+
 ## Platform-Specific Notes
 
 ### Windows

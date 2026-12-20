@@ -33,6 +33,7 @@
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/LANPlayer.h"
 #include "GameNetwork/LANGameInfo.h"
+#include "GameNetwork/LANDiscoveryPeers.h"
 
 //static const Int g_lanPlayerNameLength = 20;
 static const Int g_lanPlayerNameLength = 12; // reduced length because of game option length
@@ -421,8 +422,16 @@ protected:
 
 	Bool								m_isActive;			///< is the game currently active?
 
+	// GeneralsX @feature sam27697 20/12/2026 Peers that receive lobby traffic by unicast, for tunnels without broadcast (issue #432).
+	LANDiscoveryPeers		m_discoveryPeers;			///< Configured unicast destinations for lobby discovery
+	UnsignedInt					m_lastPeerProbeTime;	///< When we last asked the discovery peers for their location, in ms
+
 protected:
 	void sendMessage(LANMessage *msg, UnsignedInt ip = 0); // Convenience function
+	// GeneralsX @feature sam27697 20/12/2026 Unicast delivery of lobby traffic to the configured discovery peers (issue #432).
+	void loadDiscoveryPeers();																	///< Read the discovery peer list from the user options
+	void sendToDiscoveryPeers(LANMessage *msg, UnsignedInt skipIP);	///< Send msg to every discovery peer except skipIP and ourselves
+	void probeDiscoveryPeers();																	///< Ask every discovery peer where it is
 	void removePlayer(LANPlayer *player);
 	void removeGame(LANGameInfo *game);
 	void addPlayer(LANPlayer *player);
