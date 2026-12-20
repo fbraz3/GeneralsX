@@ -1637,6 +1637,18 @@ static Bool isStrategyDefenseTeam( const TeamInQueue *team )
 	return (team != nullptr && team->m_team != nullptr && isStrategyDefenseProto( team->m_team->getPrototype() )) ? TRUE : FALSE;
 }
 
+static Bool isStrategyEconomicTeam( const TeamInQueue *team )
+{
+	if (team == nullptr)
+		return FALSE;
+	for (const WorkOrder *order = team->m_workOrders; order; order = order->m_next)
+	{
+		if (order->m_isResourceGatherer)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 // ------------------------------------------------------------------------------------------------
 Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 {
@@ -2791,11 +2803,15 @@ void AIPlayer::queueUnits()
 	for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 	{
 		TeamInQueue *team = iter.cur();
-		if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team)) {
+		const Bool suppressedTeam = (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team));
+		if (suppressedTeam && !isStrategyEconomicTeam(team)) {
 			continue;
 		}
 		for( WorkOrder *order = team->m_workOrders; order; order = order->m_next )
 		{
+			if (suppressedTeam && !order->m_isResourceGatherer) {
+				continue;
+			}
 			// check if there is a unit on the map that we can steal (recruit) instead of building
 			// @todo: Should this try to alter the home location of the recruiting area to
 			// the center of the team, or to the home area of this player?
@@ -2892,9 +2908,9 @@ void AIPlayer::checkReadyTeams()
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamReadyQueue(); !iter.done(); iter.advance())
 		{
 			TeamInQueue *team = iter.cur();
-			// GeneralsX @bugfix fbraz3 19/12/2026 Hold offensive ready teams during suppression while allowing defense teams to activate
-			if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team)) {
-				if (team) {
+			// GeneralsX @bugfix fbraz3 19/12/2026 Hold offensive ready teams during suppression while allowing defense and economic teams to activate
+			if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
+				if (team && team->m_frameStarted < (Int)TheGameLogic->getFrame()) {
 					++team->m_frameStarted;
 				}
 				continue;
@@ -2981,9 +2997,11 @@ void AIPlayer::checkQueuedTeams()
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 		{
 			TeamInQueue *team = iter.cur();
-			// GeneralsX @bugfix fbraz3 19/12/2026 Pause recruitment deadline while offensive team building is suppressed
-			if (team && m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team)) {
-				++team->m_frameStarted;
+			// GeneralsX @bugfix fbraz3 19/12/2026 Pause recruitment deadline while offensive team building is suppressed (at most once per frame)
+			if (team && m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
+				if (team->m_frameStarted < (Int)TheGameLogic->getFrame()) {
+					++team->m_frameStarted;
+				}
 				continue;
 			}
 			if (team && team->isBuildTimeExpired())	{
