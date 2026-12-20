@@ -1264,9 +1264,8 @@ void GameState::getSaveGameInfoFromFile( AsciiString filename, SaveGameInfo *sav
 		if( token.compareNoCase( SAVE_FILE_EOF ) == 0 )
 		{
 
-			// we should never get here, if we did, we didn't find block of data we needed
-			DEBUG_CRASH(( "GameState::getSaveGameInfoFromFile - Game info not found in file '%s'", filename.str() ));
-			done = TRUE;
+			// GeneralsX @bugfix Captain97r 20/12/2026 Reject a missing clock header before resetting the current game.
+			throw SC_INVALID_DATA;
 
 		}
 		else

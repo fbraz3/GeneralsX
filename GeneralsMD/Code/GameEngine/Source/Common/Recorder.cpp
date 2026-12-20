@@ -736,9 +736,10 @@ void RecorderClass::stopRecording() {
 
 		// GeneralsX @feature fbraz3 04/10/2026 Upload replay to NGMP storage on game end
 #if defined(SAGE_USE_NGMP)
-		if (TheNGMPGame != nullptr)
+		// GeneralsX @bugfix Captain97r 20/12/2026 A previous online lobby can still exist when a skirmish ends.
+		if (m_originalGameMode == GAME_INTERNET && TheNGMPGame != nullptr)
 		{
-			AsciiString absoluteReplayPath = getReplayDir();
+			AsciiString absoluteReplayPath = getRecordingDir();
 			absoluteReplayPath.concat(m_fileName);
 			if (!absoluteReplayPath.endsWith(getReplayExtention())) {
 				absoluteReplayPath.concat(getReplayExtention());

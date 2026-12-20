@@ -41,6 +41,7 @@
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/GameText.h"
 #include "GameClient/KeyDefs.h"
+#include "GameClient/MessageBox.h"
 #include "GameClient/Shell.h"
 #include "GameClient/View.h"
 #include "GameClient/WindowLayout.h"
@@ -405,10 +406,11 @@ static void populateAudioDriverCombo()
 }
 
 //-------------------------------------------------------------------------------------------------
-static void saveOptions()
+// GeneralsX @bugfix Captain97r 20/12/2026 A new game reads its simulation rate from the saved preferences.
+static Bool saveOptions()
 {
 	if (!pref)
-		return;
+		return false;
 
 	if (sliderDrawDistance)
 	{
@@ -528,7 +530,7 @@ static void saveOptions()
 			pref->setNativeSimulationRate(selectedIndex == 1 ? 60 : 30);
 	}
 
-	pref->write();
+	return pref->write();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -901,8 +903,10 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 			}
 			else if (controlID == buttonAcceptID)
 			{
-				saveOptions();
-				TheShell->pop();
+				if (saveOptions())
+					TheShell->pop();
+				else
+					MessageBoxOk(TheGameText->fetch("GUI:Error"), TheGameText->fetch("GUI:ErrorSavingSettings"), nullptr);
 				return MSG_HANDLED;
 			}
 			else if (controlID == buttonDefaultsID)

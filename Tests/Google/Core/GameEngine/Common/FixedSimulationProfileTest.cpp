@@ -3,6 +3,8 @@
 #include <random>
 #include <gtest/gtest.h>
 
+#include "FileSystemTestFixture.h"
+#include "Common/GameState.h"
 #include "Common/ScratchMapFile.h"
 #include "Common/SimulationFileProfile.h"
 #include "Common/SimulationValue.h"
@@ -97,6 +99,24 @@ TEST(FixedSimulationProfile, ScratchMapCleanupFollowsTheLoadedFile)
 	}
 	EXPECT_FALSE(std::filesystem::exists(second.str()));
 	EXPECT_TRUE(std::filesystem::remove(dir));
+}
+
+// GeneralsX @bugfix Captain97r 20/12/2026 A save with no game state cannot supply a valid clock for loading.
+TEST_F(FileSystemTestFixture, RejectSaveWithoutGameState)
+{
+	writeLooseFile("missing-state.sav", "\x06SG_EOF");
+	const AsciiString path(std::filesystem::absolute("missing-state.sav").string().c_str());
+	GameState state;
+	SaveGameInfo info;
+	try
+	{
+		state.getSaveGameInfoFromFile(path, &info);
+		FAIL() << "Missing game state was accepted";
+	}
+	catch (SaveCode error)
+	{
+		EXPECT_EQ(SC_INVALID_DATA, error);
+	}
 }
 
 TEST(FixedSimulationProfile, NetworkNegotiationRespectsTheEffectiveRenderCap)

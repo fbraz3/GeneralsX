@@ -1716,6 +1716,15 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_simulationRate;
 		}
 
+		// GeneralsX @bugfix Captain97r 20/12/2026 Explain why the selected rate could not be saved.
+		if ( stricmp(label, "GUI:ErrorSavingSettings") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_errorSavingSettings(L"Could not save your settings. Check that the game can write to Options.ini and try again.");
+			return s_errorSavingSettings;
+		}
+
 		if ( stricmp(label, "GUI:SimulationRateNote") == 0 )
 		{
 			if ( exists )
