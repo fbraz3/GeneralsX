@@ -94,6 +94,11 @@ void NGMP_OnlineServicesManager::applyPendingLobbyDetails() {
 void NGMP_OnlineServicesManager::invalidatePendingLobbyData() {
     std::lock_guard<std::mutex> lock(m_eventMutex);
     ++m_lobbyDetailsGeneration;
+    // Clear the lobby identity now rather than when the DELETE request completes, so WebSocket updates
+    // arriving in between do not start new details requests for the lobby we are leaving.
+    m_currentLobbyId = -1;
+    m_hostUserId = -1;
+    m_isLobbyOwner = false;
     m_pendingCurrentLobby.reset();
     m_pendingLobbyPlayers.clear();
     m_hasPendingLobbyPlayers = false;
@@ -846,10 +851,8 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
                 bool limitSuperweapons = lobbyIter.value("IsLimitSuperweapons", lobbyIter.value("is_limit_superweapons", false));
                 bool allowObservers = lobbyIter.value("AllowObservers", lobbyIter.value("allow_observers", true));
 
-                bool bHostMigrated = (m_hostUserId > 0 && ownerId != m_hostUserId);
-                m_hostUserId = ownerId;
-                m_currentLobbyId = targetId;
-                m_isLobbyOwner = (ownerId == m_userId);
+                const int64_t previousHostUserId = m_hostUserId.load();
+                bool bHostMigrated = (previousHostUserId > 0 && ownerId != previousHostUserId);
 
                 int localSlotIndex = -1;
                 std::vector<NGMPLobbyPlayer> updatedLobbyPlayers;
@@ -930,6 +933,11 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
                         // The player left the lobby while this request was in flight; do not restore it.
                         return;
                     }
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Set the lobby identity only after the generation check
+                    // (and under the same lock as invalidatePendingLobbyData), so a stale response cannot restore it.
+                    m_hostUserId = ownerId;
+                    m_currentLobbyId = targetId;
+                    m_isLobbyOwner = (ownerId == m_userId);
                     m_pendingCurrentLobby = std::move(parsedLobby);
                     if (!updatedLobbyPlayers.empty()) {
                         m_pendingLobbyPlayers = std::move(updatedLobbyPlayers);
@@ -955,7 +963,7 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
 
                 if (bHostMigrated) {
                     fprintf(stderr, "[NGMP] Host migrated to new owner %lld (previous host=%lld)\n",
-                        (long long)ownerId, (long long)m_hostUserId);
+                        (long long)ownerId, (long long)previousHostUserId);
                     fflush(stderr);
                 }
 
@@ -1193,8 +1201,12 @@ void NGMP_OnlineServicesManager::updateLobbyLeave(int64_t lobbyId) {
             fflush(stderr);
         }
 
-        m_currentLobbyId = -1;
-        m_isLobbyOwner = false;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 The identity was already cleared on leave; only clear it here
+        // if it still names this lobby, so a lobby joined while the DELETE was in flight is kept.
+        int64_t expectedLobbyId = targetId;
+        if (m_currentLobbyId.compare_exchange_strong(expectedLobbyId, -1)) {
+            m_isLobbyOwner = false;
+        }
     }).detach();
 }
 
