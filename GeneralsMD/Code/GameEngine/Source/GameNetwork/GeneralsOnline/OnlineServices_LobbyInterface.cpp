@@ -184,6 +184,9 @@ void NGMP_OnlineServices_LobbyInterface::JoinLobby(LobbyEntry lobby, std::string
 void NGMP_OnlineServices_LobbyInterface::LeaveCurrentLobby()
 {
 	NGMP_OnlineServicesManager::getInstance().updateLobbyLeave();
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Drop lobby details still staged by a worker so they cannot
+	// restore the lobby we just left on the next update().
+	NGMP_OnlineServicesManager::getInstance().invalidatePendingLobbyData();
 	ResetCachedRoomData();
 }
 

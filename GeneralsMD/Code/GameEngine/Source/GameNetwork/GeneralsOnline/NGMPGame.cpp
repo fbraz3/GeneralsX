@@ -264,6 +264,9 @@ void NGMPGame::startGame(Int gameID)
 		NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
 	if (pLobbyInterface != nullptr)
 	{
+		// GeneralsX @bugfix khiziresmars 20/12/2026 Apply lobby details a worker staged after this frame's update(),
+		// so a guest that gets START_GAME in the same frame launches with the latest map/seed/slots.
+		NGMP_OnlineServicesManager::getInstance().applyPendingLobbyDetails();
 		LobbyEntry& currentLobby = pLobbyInterface->GetCurrentLobby();
 		SyncWithLobby(currentLobby);
 		UpdateSlotsFromCurrentLobby();

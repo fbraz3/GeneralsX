@@ -193,6 +193,11 @@ public:
     int64_t getCurrentLobbyId() const { return m_currentLobbyId; }
     void setCurrentLobbyId(int64_t id) { m_currentLobbyId = id; }
     bool isLobbyOwner() const { return m_isLobbyOwner; }
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Main thread only: apply lobby details staged by worker threads now
+    // (also called right before a guest launches, so START_GAME never reads an older snapshot).
+    void applyPendingLobbyDetails();
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Drop staged lobby details/roster when leaving the lobby.
+    void invalidatePendingLobbyData();
 
     void requestLobbyDetailsAsync(int64_t lobbyId = -1);
 
@@ -298,9 +303,10 @@ private:
     std::vector<NGMPLobbyPlayer> m_lobbyPlayers;
 
     // Staging room state
-    int64_t m_currentLobbyId = -1;
-    int64_t m_hostUserId = -1;
-    bool m_isLobbyOwner = false;
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Written by lobby worker threads and read by update() on the main thread
+    std::atomic<int64_t> m_currentLobbyId{-1};
+    std::atomic<int64_t> m_hostUserId{-1};
+    std::atomic<bool> m_isLobbyOwner{false};
     std::string m_turnUsername;
     std::string m_turnToken;
 
@@ -372,6 +378,9 @@ private:
     std::vector<NGMPLobby> m_pendingLobbies;
     bool m_hasPendingLobbies = false;
     void applyPendingCurrentLobby(const LobbyEntry& details);
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Bumped when the player leaves a lobby; details fetched for an
+    // older generation are dropped instead of restoring the departed lobby.
+    uint64_t m_lobbyDetailsGeneration = 0; // guarded by m_eventMutex
     std::queue<NGMPEvent> m_uiEventQueue;
 };
 
