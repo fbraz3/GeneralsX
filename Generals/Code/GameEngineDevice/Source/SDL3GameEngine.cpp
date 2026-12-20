@@ -43,6 +43,7 @@
 #include "W3DDevice/GameLogic/W3DGameLogic.h"
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/LANAPICallbacks.h"
+#include "GameNetwork/NetworkDefs.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/Common/W3DModuleFactory.h"
 #include "W3DDevice/Common/W3DThingFactory.h"
@@ -220,17 +221,34 @@ void SDL3GameEngine::update(void)
 	// GeneralsX @bugfix khiziresmars 20/12/2026 Idle while the window is not visible, as Win32GameEngine::update()
 	// does for an iconic window. Without this the loop kept simulating and drawing at full speed. macOS reports a
 	// window sent to the Dock as occluded rather than minimized, so check all three flags.
-	// Network games keep running their logic so peers do not stall; W3DDisplay::draw() skips the frame.
+	// Anything networked keeps running (W3DDisplay::draw() still skips the frame): a game in progress, a pending
+	// LAN start (TheNetwork exists before GameLogic switches mode) and a logged-in online session.
 	const SDL_WindowFlags notVisibleFlags = SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED;
-	Bool idled = FALSE;
+	static Bool s_windowWasHidden = FALSE;
+	const Bool windowHidden = m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) != 0;
+	if (windowHidden != s_windowWasHidden)
+	{
+		fprintf(stderr, windowHidden ? "INFO: SDL3GameEngine - window not visible, idling\n"
+			: "INFO: SDL3GameEngine - window visible again, resuming\n");
+		s_windowWasHidden = windowHidden;
+	}
+
 	while (m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) != 0)
 	{
-		if (!idled)
+		if (getQuitting() || TheNetwork != nullptr || TheGameLogic->isInInternetGame() || TheGameLogic->isInLanGame())
 		{
-			fprintf(stderr, "INFO: SDL3GameEngine - window not visible, idling\n");
-			idled = TRUE;
+			break;
 		}
+
 		SDL_Delay(5);
+
+		// Leave before consuming a quit request: pollSDL3Events() turns it into a message that only
+		// GameEngine::update() processes.
+		SDL_PumpEvents();
+		if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
+		{
+			break;
+		}
 		pollSDL3Events();
 
 		if (TheLAN != nullptr)
@@ -238,15 +256,6 @@ void SDL3GameEngine::update(void)
 			TheLAN->setIsActive(isActive());
 			TheLAN->update();
 		}
-
-		if (getQuitting() || TheGameLogic->isInInternetGame() || TheGameLogic->isInLanGame())
-		{
-			break;
-		}
-	}
-	if (idled && m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) == 0)
-	{
-		fprintf(stderr, "INFO: SDL3GameEngine - window visible again, resuming\n");
 	}
 #endif
 }
