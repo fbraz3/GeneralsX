@@ -20,7 +20,10 @@ bool isMapLeaf(const std::string &name)
 // GeneralsX @bugfix Captain97r 20/12/2026 Remove only the map named by the owner, never a directory of user maps.
 void releaseSlot(const fs::path &dir, FILE *owner)
 {
-	Platform::releaseScratchOwner(owner, (dir / ownerName).string().c_str());
+	// GeneralsX @bugfix Captain97r 20/12/2026 Another session may have reclaimed this slot while the marker was closing.
+	if (!Platform::releaseScratchOwner(owner, (dir / ownerName).string().c_str()))
+		return;
+
 	std::error_code ec;
 	fs::remove(dir, ec); // Succeeds only for an empty directory.
 }

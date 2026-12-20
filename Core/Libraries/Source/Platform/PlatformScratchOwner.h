@@ -37,15 +37,17 @@ inline FILE *openScratchOwner(const char *path, bool create)
 #endif
 }
 
-inline void releaseScratchOwner(FILE *file, const char *path)
+// GeneralsX @bugfix Captain97r 20/12/2026 Only the session that removes the marker can release the directory.
+inline bool releaseScratchOwner(FILE *file, const char *path)
 {
 #if defined(_WIN32)
 	// The sharing mode blocks deletion while the marker is open.
 	std::fclose(file);
-	std::remove(path);
+	return std::remove(path) == 0;
 #else
-	std::remove(path);
+	const bool removed = std::remove(path) == 0;
 	std::fclose(file);
+	return removed;
 #endif
 }
 

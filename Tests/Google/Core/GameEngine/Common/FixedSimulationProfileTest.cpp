@@ -103,6 +103,26 @@ TEST(FixedSimulationProfile, ScratchMapCleanupFollowsTheLoadedFile)
 	EXPECT_TRUE(std::filesystem::remove(dir));
 }
 
+// GeneralsX @bugfix Captain97r 20/12/2026 A missing owner marker can mean another session already reused the slot.
+TEST_F(FileSystemTestFixture, PreserveReallocatedScratchDirectory)
+{
+	namespace fs = std::filesystem;
+	ScratchMapFile scratch;
+	AsciiString map("mission.map");
+	ASSERT_TRUE(scratch.write(map, AsciiString("."), "map", 3));
+
+	// Redirect the relative path to an empty replacement without racing a second process.
+	const auto slot = fs::path(map.str()).parent_path();
+	ASSERT_TRUE(slot.is_relative());
+	const auto other = m_directory / "other";
+	const auto replacement = other / slot;
+	ASSERT_TRUE(fs::create_directories(replacement));
+	fs::current_path(other);
+	scratch.clear();
+	fs::current_path(m_directory);
+	EXPECT_TRUE(fs::is_directory(replacement));
+}
+
 // GeneralsX @bugfix Captain97r 20/12/2026 Recover an interrupted extraction without deleting unowned or in-use maps.
 TEST_F(FileSystemTestFixture, RecoverAbandonedMapSlot)
 {
