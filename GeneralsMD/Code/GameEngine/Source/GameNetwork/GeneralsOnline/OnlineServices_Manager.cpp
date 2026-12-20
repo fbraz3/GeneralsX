@@ -616,7 +616,9 @@ void NGMP_OnlineServicesManager::requestLobbyListAsync() {
 }
 
 void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const std::string& mapName, const std::string& mapPath, bool isOfficial, int maxPlayers, bool vanillaTeamsOnly, bool trackStats, uint32_t startingCash, bool isPassworded, const std::string& password, bool allowObservers) {
-    std::thread([this, name, mapName, mapPath, isOfficial, maxPlayers, vanillaTeamsOnly, trackStats, startingCash, isPassworded, password, allowObservers]() {
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Bind this create to the lobby generation it started in
+    const uint64_t requestGeneration = currentLobbyGeneration();
+    std::thread([this, name, mapName, mapPath, isOfficial, maxPlayers, vanillaTeamsOnly, trackStats, startingCash, isPassworded, password, allowObservers, requestGeneration]() {
         CURL* curl = curl_easy_init();
         if (!curl) return;
 
@@ -689,9 +691,17 @@ void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const
                 }
             } catch (...) {}
 
-            m_currentLobbyId = createdLobbyId;
-            m_hostUserId = m_userId;
-            m_isLobbyOwner = true;
+            {
+                std::lock_guard<std::mutex> lock(m_eventMutex);
+                if (requestGeneration != m_lobbyDetailsGeneration) {
+                    fprintf(stderr, "[NGMP] Left the lobby screen before lobby %lld was created; not entering it\n", (long long)createdLobbyId);
+                    fflush(stderr);
+                    return;
+                }
+                m_currentLobbyId = createdLobbyId;
+                m_hostUserId = m_userId;
+                m_isLobbyOwner = true;
+            }
             m_turnUsername = turnUsername;
             m_turnToken = turnToken;
 
@@ -700,7 +710,7 @@ void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const
             }
 
             if (createdLobbyId >= 0) {
-                requestLobbyDetailsAsync(createdLobbyId);
+                requestLobbyDetailsForGeneration(createdLobbyId, requestGeneration);
             }
             requestLobbyListAsync();
             NGMPEvent ev;
@@ -717,7 +727,9 @@ void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const
 }
 
 void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::string& password) {
-    std::thread([this, lobbyId, password]() {
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Bind this join to the lobby generation it started in
+    const uint64_t requestGeneration = currentLobbyGeneration();
+    std::thread([this, lobbyId, password, requestGeneration]() {
         CURL* curl = curl_easy_init();
         if (!curl) return;
 
@@ -766,9 +778,17 @@ void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::stri
         curl_easy_cleanup(curl);
 
         if (res == CURLE_OK && (httpCode == 200 || httpCode == 201)) {
-            m_currentLobbyId = lobbyId;
-            m_hostUserId = -1;
-            m_isLobbyOwner = false;
+            {
+                std::lock_guard<std::mutex> lock(m_eventMutex);
+                if (requestGeneration != m_lobbyDetailsGeneration) {
+                    fprintf(stderr, "[NGMP] Left before joining lobby %lld completed; not entering it\n", (long long)lobbyId);
+                    fflush(stderr);
+                    return;
+                }
+                m_currentLobbyId = lobbyId;
+                m_hostUserId = -1;
+                m_isLobbyOwner = false;
+            }
 
             std::string turnUsername, turnToken;
             try {
@@ -788,7 +808,7 @@ void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::stri
                 m_pNetworkMesh->SetTURNCredentials(turnUsername, turnToken);
             }
 
-            requestLobbyDetailsAsync(lobbyId);
+            requestLobbyDetailsForGeneration(lobbyId, requestGeneration);
             requestLobbyListAsync();
             NGMPEvent ev;
             ev.type = NGMPEvent::EVENT_LOBBY_JOINED;
@@ -804,15 +824,25 @@ void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::stri
 }
 
 void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
-    int64_t targetId = (lobbyId >= 0) ? lobbyId : m_currentLobbyId.load();
-    if (targetId < 0) return;
-
-    // GeneralsX @bugfix khiziresmars 20/12/2026 Remember which lobby generation this request belongs to
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Pick the lobby and its generation together, under the lock
+    // that leave uses, so a request can never pair a departed lobby with the post-leave generation.
+    int64_t targetId = -1;
     uint64_t requestGeneration = 0;
     {
         std::lock_guard<std::mutex> lock(m_eventMutex);
+        targetId = (lobbyId >= 0) ? lobbyId : m_currentLobbyId.load();
         requestGeneration = m_lobbyDetailsGeneration;
     }
+    requestLobbyDetailsForGeneration(targetId, requestGeneration);
+}
+
+uint64_t NGMP_OnlineServicesManager::currentLobbyGeneration() {
+    std::lock_guard<std::mutex> lock(m_eventMutex);
+    return m_lobbyDetailsGeneration;
+}
+
+void NGMP_OnlineServicesManager::requestLobbyDetailsForGeneration(int64_t targetId, uint64_t requestGeneration) {
+    if (targetId < 0) return;
 
     std::thread([this, targetId, requestGeneration]() {
         CURL* curl = curl_easy_init();

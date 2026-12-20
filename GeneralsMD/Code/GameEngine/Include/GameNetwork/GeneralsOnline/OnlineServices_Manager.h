@@ -381,6 +381,8 @@ private:
     // GeneralsX @bugfix khiziresmars 20/12/2026 Bumped when the player leaves a lobby; details fetched for an
     // older generation are dropped instead of restoring the departed lobby.
     uint64_t m_lobbyDetailsGeneration = 0; // guarded by m_eventMutex
+    uint64_t currentLobbyGeneration();
+    void requestLobbyDetailsForGeneration(int64_t targetId, uint64_t requestGeneration);
     std::queue<NGMPEvent> m_uiEventQueue;
 };
 
