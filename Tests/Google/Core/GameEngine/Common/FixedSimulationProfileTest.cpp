@@ -91,6 +91,8 @@ TEST(FixedSimulationProfile, ScratchMapCleanupFollowsTheLoadedFile)
 		ASSERT_TRUE(a.write(first, directory, data, sizeof(data)));
 		ASSERT_TRUE(b.write(second, directory, data, sizeof(data)));
 		EXPECT_STRNE(first.str(), second.str());
+		EXPECT_EQ(std::filesystem::path(first.str()).filename(), "same.map");
+		EXPECT_EQ(std::filesystem::path(second.str()).filename(), "same.map");
 		prepareSimulationRateForGame(DefaultSimulationRate == 30 ? 60 : 30);
 		a.clear();
 		prepareSimulationRateForGame(DefaultSimulationRate);
@@ -99,6 +101,32 @@ TEST(FixedSimulationProfile, ScratchMapCleanupFollowsTheLoadedFile)
 	}
 	EXPECT_FALSE(std::filesystem::exists(second.str()));
 	EXPECT_TRUE(std::filesystem::remove(dir));
+}
+
+// GeneralsX @bugfix Captain97r 20/12/2026 Recover an interrupted extraction without deleting unowned or in-use maps.
+TEST_F(FileSystemTestFixture, RecoverAbandonedMapSlot)
+{
+	namespace fs = std::filesystem;
+	writeLooseFile("CHI01.map", "unrelated");
+	writeLooseFile(".gx-map-1/.gx-owner", "../CHI01.map");
+	writeLooseFile(".gx-map-2/.gx-owner", "old.map");
+	writeLooseFile(".gx-map-2/old.map", "partially extracted");
+
+	const AsciiString directory(m_directory.string().c_str());
+	AsciiString map((m_directory / "CHI01.map").string().c_str());
+	ScratchMapFile scratch;
+	ASSERT_TRUE(scratch.write(map, directory, "new", 3));
+	EXPECT_EQ(fs::path(map.str()).filename(), "CHI01.map");
+	EXPECT_EQ(fs::file_size(map.str()), 3u);
+	EXPECT_EQ(fs::file_size("CHI01.map"), 9u);
+	EXPECT_TRUE(fs::exists(".gx-map-1/.gx-owner"));
+#ifndef __EMSCRIPTEN__
+	EXPECT_EQ(fs::path(map.str()).parent_path(), m_directory / ".gx-map-2");
+	EXPECT_FALSE(fs::exists(".gx-map-2/old.map"));
+#endif
+	scratch.clear();
+	EXPECT_FALSE(fs::exists(map.str()));
+	EXPECT_FALSE(fs::exists(fs::path(map.str()).parent_path()));
 }
 
 // GeneralsX @bugfix Captain97r 20/12/2026 A save with no game state cannot supply a valid clock for loading.

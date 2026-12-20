@@ -678,8 +678,12 @@ SaveResult GameState::missionSave()
 }
 
 // GeneralsX @feature Captain97r 12/12/2026 Only fresh offline games use the preference. A restart consumes its inherited rate once.
-Int GameState::takeOfflineSimulationRate()
+// GeneralsX @bugfix Captain97r 20/12/2026 Select one rate for the map and its recording before either starts.
+Int GameState::takeNewGameSimulationRate(GameMode mode)
 {
+	if (mode != GAME_SINGLE_PLAYER && mode != GAME_SKIRMISH)
+		return DefaultSimulationRate;
+
 	const Int rate = m_pendingOfflineRate;
 	m_pendingOfflineRate = 0;
 	return rate ? rate : OptionPreferences().getNativeSimulationRate();
@@ -1262,7 +1266,8 @@ void GameState::getSaveGameInfoFromFile( AsciiString filename, SaveGameInfo *sav
 		if( token.compareNoCase( SAVE_FILE_EOF ) == 0 )
 		{
 
-			// GeneralsX @bugfix Captain97r 20/12/2026 Reject a missing clock header before resetting the current game.
+			// GeneralsX @bugfix Captain97r 20/12/2026 Close the reader before rejecting a missing game state.
+			xferLoad.close();
 			throw SC_INVALID_DATA;
 
 		}

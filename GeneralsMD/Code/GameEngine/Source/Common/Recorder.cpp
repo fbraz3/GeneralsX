@@ -493,7 +493,6 @@ void RecorderClass::updateRecord()
 	while (msg != nullptr) {
 		if (msg->getType() == GameMessage::MSG_NEW_GAME &&
 			 msg->getArgument(0)->integer != GAME_SHELL &&
-			 msg->getArgument(0)->integer != GAME_SINGLE_PLAYER && // Due to the massive amount of scripts that use <local player> in GC and single player, replays have been cut for them.
 			 msg->getArgument(0)->integer != GAME_NONE)
 		{
 			const GameMode originalGameMode = (GameMode)msg->getArgument(0)->integer;
@@ -509,7 +508,11 @@ void RecorderClass::updateRecord()
 			if (msg->getArgumentCount() >= 4)
 				maxFPS = msg->getArgument(3)->integer;
 
-			startRecording(diff, originalGameMode, rankPoints, maxFPS);
+			// GeneralsX @bugfix Captain97r 20/12/2026 Dispatch uses this rate even when the replay cannot be opened.
+			m_recordingSimulationRate = TheGameState->takeNewGameSimulationRate(originalGameMode);
+			// Zero Hour campaign and challenge scripts use <local player>, so these games still skip recording.
+			if (originalGameMode != GAME_SINGLE_PLAYER)
+				startRecording(diff, originalGameMode, rankPoints, maxFPS);
 		} else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) {
 			if (m_file != nullptr) {
 				lastFrame = -1;
@@ -549,8 +552,6 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 	m_mode = RECORDERMODETYPE_RECORD;
 	m_originalGameMode = originalGameMode;
 
-	// GeneralsX @feature Captain97r 12/12/2026 The recorder processes MSG_NEW_GAME before the map starts. Latch one rate for both.
-	m_recordingSimulationRate = originalGameMode == GAME_SKIRMISH ? TheGameState->takeOfflineSimulationRate() : DefaultSimulationRate;
 	AsciiString filepath = getRecordingDir();
 
 	// We have to make sure the replay dir exists.

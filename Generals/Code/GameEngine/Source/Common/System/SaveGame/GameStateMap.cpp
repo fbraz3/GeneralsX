@@ -319,7 +319,8 @@ void GameStateMap::xfer( Xfer *xfer )
 			// that was extracted from the save game file during the last load and embedd
 			// that into the save game file
 			//
-			embedInUseMap( saveGameInfo->saveGameMapName, xfer );
+			// GeneralsX @bugfix Captain97r 20/12/2026 Read the live extraction path, keeping its private directory out of the save.
+			embedInUseMap( TheGlobalData->m_mapName, xfer );
 
 		}
 

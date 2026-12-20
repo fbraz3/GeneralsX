@@ -901,10 +901,9 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 	Int rate = DefaultSimulationRate;
 	if (gameMode == GAME_REPLAY)
 		rate = TheRecorder->getPlaybackSimulationRate();
-	else if (gameMode == GAME_SKIRMISH)
+	// GeneralsX @bugfix Captain97r 20/12/2026 The recorder has already selected the rate for this offline start.
+	else if (gameMode == GAME_SKIRMISH || gameMode == GAME_SINGLE_PLAYER)
 		rate = TheRecorder->getRecordingSimulationRate();
-	else if (gameMode == GAME_SINGLE_PLAYER)
-		rate = TheGameState->takeOfflineSimulationRate();
 	prepareSimulationRateForGame(rate);
 	Int rankPoints = 0;
 	GameDifficulty diff = DIFFICULTY_NORMAL;

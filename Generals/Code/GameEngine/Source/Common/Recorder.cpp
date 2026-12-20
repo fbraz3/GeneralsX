@@ -504,6 +504,8 @@ void RecorderClass::updateRecord()
 			if (msg->getArgumentCount() >= 4)
 				maxFPS = msg->getArgument(3)->integer;
 
+			// GeneralsX @bugfix Captain97r 20/12/2026 Dispatch uses this rate even when the replay cannot be opened.
+			m_recordingSimulationRate = TheGameState->takeNewGameSimulationRate(originalGameMode);
 			startRecording(diff, originalGameMode, rankPoints, maxFPS);
 		} else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) {
 			if (m_file != nullptr) {
@@ -544,8 +546,6 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 	m_mode = RECORDERMODETYPE_RECORD;
 	m_originalGameMode = originalGameMode;
 
-	// GeneralsX @feature Captain97r 12/12/2026 The recorder processes MSG_NEW_GAME before the map starts. Latch one rate for both.
-	m_recordingSimulationRate = originalGameMode == GAME_SKIRMISH ? TheGameState->takeOfflineSimulationRate() : DefaultSimulationRate;
 	AsciiString filepath = getRecordingDir();
 
 	// We have to make sure the replay dir exists.

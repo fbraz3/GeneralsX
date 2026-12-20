@@ -34,6 +34,7 @@
 #include "Common/Snapshot.h"
 #include "Common/SubsystemInterface.h"
 #include "Common/UnicodeString.h"
+#include "GameLogic/GameMode.h"
 #include "GameNetwork/NetworkDefs.h"
 
 // Platform compatibility //////////////////////////////////////////////////////////////////////////
@@ -196,7 +197,7 @@ public:
 	SaveCode loadGame( AvailableGameInfo gameInfo, Bool fromActiveGame = FALSE );
 	// GeneralsX @feature Captain97r 12/12/2026 Carry the current clock across mission transitions and restarts.
 	void queueOfflineSimulationRate(Int rate) { m_pendingOfflineRate = rate; }
-	Int takeOfflineSimulationRate();
+	Int takeNewGameSimulationRate(GameMode mode);
 	void loadQueuedSaveGame();																 ///< load the save file requested on startup
 	SaveGameInfo *getSaveGameInfo() { return &m_gameInfo; }
 
