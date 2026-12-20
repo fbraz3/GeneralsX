@@ -177,6 +177,15 @@ static Bool ParseWorldDictDataChunk(DataChunkInput &file, DataChunkInfo *info, v
 
 static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Reject a chunk too short for its fixed header before reading it:
+	// release builds do not bound readInt() by the chunk, so a short chunk read past it and left a bogus
+	// (unsigned-wrapped) remaining size for the border-count check below.
+	Int headerInts = 2;
+	if (info->version >= K_HEIGHT_MAP_VERSION_3) ++headerInts;
+	if (info->version >= K_HEIGHT_MAP_VERSION_4) ++headerInts;
+	if (info->dataSize < 0 || info->dataSize < headerInts * (Int)sizeof(Int)) {
+		throw ERROR_CORRUPT_FILE_FORMAT;
+	}
 	m_width = file.readInt();
 	m_height = file.readInt();
 	if (info->version >= K_HEIGHT_MAP_VERSION_3) {
