@@ -209,6 +209,11 @@ void SDL3GameEngine::reset(void)
 	GameEngine::reset();
 }
 
+// GeneralsX @bugfix khiziresmars 20/12/2026 Set when pollSDL3Events() turns a quit request into
+// MSG_META_DEMO_INSTANT_QUIT, so the hidden-window idle loop in update() hands control back to
+// GameEngine::update() to process it.
+static Bool s_quitMessageQueued = FALSE;
+
 /**
  * From GameEngine: update() - per-frame update
  */
@@ -241,15 +246,13 @@ void SDL3GameEngine::update(void)
 		}
 
 		SDL_Delay(5);
+		pollSDL3Events();
 
-		// Leave before consuming a quit request: pollSDL3Events() turns it into a message that only
-		// GameEngine::update() processes.
-		SDL_PumpEvents();
-		if (SDL_HasEvent(SDL_EVENT_QUIT) || SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
+		// A quit request became MSG_META_DEMO_INSTANT_QUIT, which only GameEngine::update() processes.
+		if (s_quitMessageQueued)
 		{
 			break;
 		}
-		pollSDL3Events();
 
 		if (TheLAN != nullptr)
 		{
@@ -316,6 +319,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 				if (!m_quitting) {
 					if (TheMessageStream && TheMessageStream->isReadyForMessages()) {
 						TheMessageStream->appendMessage(GameMessage::MSG_META_DEMO_INSTANT_QUIT);
+						s_quitMessageQueued = TRUE;
 					} else {
 						m_quitting = true;
 					}
