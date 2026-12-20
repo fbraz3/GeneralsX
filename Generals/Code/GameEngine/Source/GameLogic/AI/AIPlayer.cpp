@@ -1516,13 +1516,19 @@ static Bool isStrategyDefenseTeam( const TeamInQueue *team )
 	return (team != nullptr && team->m_team != nullptr && isStrategyDefenseProto( team->m_team->getPrototype() )) ? TRUE : FALSE;
 }
 
+// GeneralsX @bugfix fbraz3 20/12/2026 Recognize both harvester and replacement builder orders (without altering m_isResourceGatherer)
+static Bool isStrategyMaintenanceOrder( const WorkOrder *order )
+{
+	return (order != nullptr && (order->m_isResourceGatherer || (order->m_thing && order->m_thing->isKindOf( KINDOF_DOZER )))) ? TRUE : FALSE;
+}
+
 static Bool isStrategyEconomicTeam( const TeamInQueue *team )
 {
 	if (team == nullptr)
 		return FALSE;
 	for (const WorkOrder *order = team->m_workOrders; order; order = order->m_next)
 	{
-		if (order->m_isResourceGatherer)
+		if (isStrategyMaintenanceOrder( order ))
 			return TRUE;
 	}
 	return FALSE;
@@ -2479,7 +2485,7 @@ void AIPlayer::queueUnits()
 		}
 		for( WorkOrder *order = team->m_workOrders; order; order = order->m_next )
 		{
-			if (suppressedTeam && !order->m_isResourceGatherer) {
+			if (suppressedTeam && !isStrategyMaintenanceOrder( order )) {
 				continue;
 			}
 			// check if there is a unit on the map that we can steal (recruit) instead of building
@@ -2572,6 +2578,21 @@ void AIPlayer::doBaseBuilding()
  */
 void AIPlayer::checkReadyTeams()
 {
+	// GeneralsX @bugfix fbraz3 20/12/2026 Pause ready-team deadline in a single non-restarted pass so activations never double-increment m_frameStarted
+	const Bool offenseSuppressed = (m_aiStrategy && m_aiStrategy->isOffenseSuppressed());
+	if (offenseSuppressed)
+	{
+		const Int now = (Int)TheGameLogic->getFrame();
+		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamReadyQueue(); !iter.done(); iter.advance())
+		{
+			TeamInQueue *team = iter.cur();
+			if (team && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team) && team->m_frameStarted < now)
+			{
+				++team->m_frameStarted;
+			}
+		}
+	}
+
 	// See if any ready teams are gathered at their rally point
 	{
 		// needed to scope iter.  silly ms c++.
@@ -2579,10 +2600,7 @@ void AIPlayer::checkReadyTeams()
 		{
 			TeamInQueue *team = iter.cur();
 			// GeneralsX @bugfix fbraz3 19/12/2026 Hold offensive ready teams during suppression while allowing defense and economic teams to activate
-			if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
-				if (team && team->m_frameStarted < (Int)TheGameLogic->getFrame()) {
-					++team->m_frameStarted;
-				}
+			if (offenseSuppressed && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
 				continue;
 			}
 			// If 60 seconds passed, start anyway.
@@ -2768,7 +2786,8 @@ void AIPlayer::doTeamBuilding()
 		m_teamDelay--;
 		if (m_teamDelay<1) {
 			queueUnits(); // update the queues.
-			if (m_readyToBuildTeam) {
+			// GeneralsX @bugfix fbraz3 20/12/2026 Allow defense-only team selection/reinforcement during strategy suppression even while offensive m_teamTimer is held
+			if (m_readyToBuildTeam || (m_aiStrategy && m_aiStrategy->isOffenseSuppressed())) {
 				processTeamBuilding();
 			}
 			m_teamDelay = 5*LOGICFRAMES_PER_SECOND; // check again in 5 seconds.
