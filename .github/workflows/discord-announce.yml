@@ -24,6 +24,7 @@ jobs:
       - name: Post release announcement to Discord and clean up release body
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
           RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
         run: |
@@ -52,7 +53,7 @@ jobs:
           body = res.stdout
 
           pattern = re.compile(
-              r"\n*<!--\s*DISCORD_ANNOUNCEMENT_START\s*\n(.*?)\n\s*DISCORD_ANNOUNCEMENT_END\s*-->\s*",
+              r"\n*<!--\s*DISCORD_ANNOUNCEMENT_START\s*\n(.*?)\n\s*DISCORD_ANNOUNCEMENT_END\s*-->[ \t]*(?:\n|$)",
               re.DOTALL,
           )
           match = pattern.search(body)
@@ -77,10 +78,21 @@ jobs:
           if remaining:
               chunks.append(remaining)
 
+          def update_release_body(new_body: str) -> None:
+              notes_path = "/tmp/cleaned_release_notes.md"
+              with open(notes_path, "w", encoding="utf-8") as f:
+                  f.write(new_body)
+              subprocess.run(
+                  ["gh", "release", "edit", tag, "--notes-file", notes_path],
+                  check=True,
+              )
+
+          send_url = webhook_url + ("&" if "?" in webhook_url else "?") + "wait=true"
+
           for idx, chunk in enumerate(chunks, start=1):
               payload = json.dumps({"content": chunk}).encode("utf-8")
               req = urllib.request.Request(
-                  webhook_url,
+                  send_url,
                   data=payload,
                   headers={
                       "Content-Type": "application/json",
@@ -91,19 +103,34 @@ jobs:
               try:
                   with urllib.request.urlopen(req, timeout=30) as resp:
                       print(f"Posted Discord chunk {idx}/{len(chunks)}: HTTP {resp.status}")
-              except urllib.error.HTTPError as err:
-                  err_body = err.read().decode("utf-8", errors="replace")
-                  print(f"::error::Discord webhook failed (HTTP {err.code}): {err_body}", file=sys.stderr)
+              except (urllib.error.HTTPError, urllib.error.URLError) as err:
+                  if isinstance(err, urllib.error.HTTPError):
+                      err_body = err.read().decode("utf-8", errors="replace")
+                      print(f"::error::Discord webhook failed (HTTP {err.code}): {err_body}", file=sys.stderr)
+                  else:
+                      print(f"::error::Discord webhook transport failed: {err.reason}", file=sys.stderr)
+
+                  if idx > 1:
+                      unsent = "\n\n".join(chunks[idx - 1:])
+                      partial_block = (
+                          "\n\n<!-- DISCORD_ANNOUNCEMENT_START\n"
+                          + unsent
+                          + "\nDISCORD_ANNOUNCEMENT_END -->\n"
+                      )
+                      partial_body = body[:match.start()] + partial_block + body[match.end():]
+                      update_release_body(partial_body)
+                      print(f"Saved remaining {len(chunks) - idx + 1} unsent chunk(s) to release {tag}.")
                   sys.exit(1)
 
-          cleaned_body = pattern.sub("\n", body).rstrip() + "\n"
-          notes_path = "/tmp/cleaned_release_notes.md"
-          with open(notes_path, "w", encoding="utf-8") as f:
-              f.write(cleaned_body)
+          before = body[:match.start()]
+          after = body[match.end():]
+          if before and after:
+              cleaned_body = before + "\n" + after
+          elif before:
+              cleaned_body = before.rstrip() + "\n"
+          else:
+              cleaned_body = after
 
-          subprocess.run(
-              ["gh", "release", "edit", tag, "--notes-file", notes_path],
-              check=True,
-          )
+          update_release_body(cleaned_body)
           print(f"Removed temporary DISCORD_ANNOUNCEMENT block from release {tag}.")
           PY
