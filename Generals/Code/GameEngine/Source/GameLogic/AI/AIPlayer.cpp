@@ -1504,6 +1504,18 @@ Bool AIPlayer::isAGoodIdeaToBuildTeam( TeamPrototype *proto )
 
 // ------------------------------------------------------------------------------------------------
 /** See if any existing teams need reinforcements, and have higher priority. */
+// GeneralsX @bugfix fbraz3 19/12/2026 Team-aware defense helpers for strategy offense suppression
+static Bool isStrategyDefenseProto( const TeamPrototype *proto )
+{
+	const TeamTemplateInfo *info = proto ? proto->getTemplateInfo() : nullptr;
+	return (info != nullptr && (info->m_isBaseDefense || info->m_isPerimeterDefense)) ? TRUE : FALSE;
+}
+
+static Bool isStrategyDefenseTeam( const TeamInQueue *team )
+{
+	return (team != nullptr && team->m_team != nullptr && isStrategyDefenseProto( team->m_team->getPrototype() )) ? TRUE : FALSE;
+}
+
 // ------------------------------------------------------------------------------------------------
 Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 {
@@ -1515,6 +1527,9 @@ Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 	for (t = m_player->getPlayerTeams()->begin(); t != m_player->getPlayerTeams()->end(); ++t)
 	{
 		TeamPrototype *proto = (*t);
+		if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseProto(proto)) {
+			continue;
+		}
 		Bool busy = false;
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 		{
@@ -1633,6 +1648,9 @@ Bool AIPlayer::selectTeamToBuild()
 	Player::PlayerTeamList candidateList1;
 	for (t = m_player->getPlayerTeams()->begin(); t != m_player->getPlayerTeams()->end(); ++t)
 	{
+		if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseProto(*t)) {
+			continue;
+		}
 		if (isAGoodIdeaToBuildTeam(*t))
 		{
 			candidateList1.push_back( (*t) );
@@ -2443,6 +2461,9 @@ void AIPlayer::queueUnits()
 	for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 	{
 		TeamInQueue *team = iter.cur();
+		if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team)) {
+			continue;
+		}
 		for( WorkOrder *order = team->m_workOrders; order; order = order->m_next )
 		{
 			// check if there is a unit on the map that we can steal (recruit) instead of building
@@ -2535,16 +2556,19 @@ void AIPlayer::doBaseBuilding()
  */
 void AIPlayer::checkReadyTeams()
 {
-	// GeneralsX @bugfix fbraz3 19/12/2026 Defer releasing queued attack teams while strategy offense is suppressed
-	if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed()) {
-		return;
-	}
 	// See if any ready teams are gathered at their rally point
 	{
 		// needed to scope iter.  silly ms c++.
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamReadyQueue(); !iter.done(); iter.advance())
 		{
 			TeamInQueue *team = iter.cur();
+			// GeneralsX @bugfix fbraz3 19/12/2026 Hold offensive ready teams during suppression while allowing defense teams to activate
+			if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team)) {
+				if (team) {
+					++team->m_frameStarted;
+				}
+				continue;
+			}
 			// If 60 seconds passed, start anyway.
 			Bool timeExpired = team->m_frameStarted+60*LOGICFRAMES_PER_SECOND < TheGameLogic->getFrame();
 			Bool allIdle=TRUE;
@@ -2627,6 +2651,11 @@ void AIPlayer::checkQueuedTeams()
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 		{
 			TeamInQueue *team = iter.cur();
+			// GeneralsX @bugfix fbraz3 19/12/2026 Pause recruitment deadline while offensive team building is suppressed
+			if (team && m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team)) {
+				++team->m_frameStarted;
+				continue;
+			}
 			if (team && team->isBuildTimeExpired())	{
 				if (team->isMinimumBuilt())
 				{
@@ -2690,10 +2719,6 @@ void AIPlayer::checkQueuedTeams()
  */
 void AIPlayer::doTeamBuilding()
 {
-	// GeneralsX @bugfix fbraz3 19/12/2026 Defer team recruitment and new team selection while strategy offense is suppressed
-	if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed()) {
-		return;
-	}
 	// See if any teams are expired.
 	if (m_player->getCanBuildUnits()) {
 		// See if we are ready to start trying a team.
