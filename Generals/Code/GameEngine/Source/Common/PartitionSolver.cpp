@@ -88,10 +88,15 @@ void PartitionSolver::solve()
 	// we want to attempt to place the largest things first. This allows us to throw
 	// out whole classes of solutions
 
-	std::sort(m_data.begin(), m_data.end(), greater_than);
+	// GeneralsX @bugfix khiziresmars 20/12/2026 greater_than compares sizes only, so ties are common (every infantry unit is 1) and the
+	// tie order decides which unit goes into which transport. std::sort leaves ties in an
+	// implementation-defined order: MSVC insertion-sorts up to 32 elements (stable), while libc++ already
+	// reorders ties from 24 elements, so macOS/Linux could load units differently from Windows and desync.
+	// std::stable_sort keeps input order for ties, which matches MSVC's result for up to 32 elements.
+	std::stable_sort(m_data.begin(), m_data.end(), greater_than);
 
 	// Also make the largest partition first.
-	std::sort(m_spacesForData.begin(), m_spacesForData.end(), greater_than);
+	std::stable_sort(m_spacesForData.begin(), m_spacesForData.end(), greater_than);
 
 	// work in our temporary vector.
 	SpacesVec spacesStillAvailable = m_spacesForData;
