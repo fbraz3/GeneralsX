@@ -2865,6 +2865,10 @@ void AIPlayer::doBaseBuilding()
  */
 void AIPlayer::checkReadyTeams()
 {
+	// GeneralsX @bugfix fbraz3 19/12/2026 Defer releasing queued attack teams while strategy offense is suppressed
+	if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed()) {
+		return;
+	}
 	// See if any ready teams are gathered at their rally point
 	{
 		// needed to scope iter.  silly ms c++.
@@ -3016,6 +3020,10 @@ void AIPlayer::checkQueuedTeams()
  */
 void AIPlayer::doTeamBuilding()
 {
+	// GeneralsX @bugfix fbraz3 19/12/2026 Defer team recruitment and new team selection while strategy offense is suppressed
+	if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed()) {
+		return;
+	}
 	// See if any teams are expired.
 	if (m_player->getCanBuildUnits()) {
 		// See if we are ready to start trying a team.

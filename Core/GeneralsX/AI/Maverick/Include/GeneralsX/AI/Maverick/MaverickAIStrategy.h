@@ -54,6 +54,8 @@ public:
 	virtual Bool shouldCheckCurrentBuildPlan() const override { return TRUE; }
 	virtual ScienceAction evaluateSciencePurchase( const Player &player, ScienceType science ) const override;
 	virtual void adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const override;
+	// GeneralsX @bugfix fbraz3 19/12/2026 Suppress Maverick offensive actions during cutscenes and General's Challenge grace period
+	virtual Bool isOffenseSuppressed() const override;
 	virtual Bool shouldAllowGatheringWorkerFallback() const override { return TRUE; }
 	virtual Bool usesFogFilteredSuperweapons() const override { return TRUE; }
 
@@ -85,8 +87,6 @@ private:
 	void doCapture( AIPlayer &ai );
 	void doHijack( AIPlayer &ai );
 	void doSurrender( AISkirmishPlayer &skirmish );
-	// GeneralsX @bugfix fbraz3 19/12/2026 Suppress Maverick offensive actions during cutscenes and General's Challenge grace period
-	Bool isOffenseSuppressed() const;
 
 	ObjectID	m_scoutID[MAX_AI_SCOUTS];
 	Int			m_scoutTargetFor[MAX_AI_SCOUTS];
