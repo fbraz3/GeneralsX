@@ -446,7 +446,7 @@ void SDL3GameEngine::reset(void)
 
 // GeneralsX @bugfix khiziresmars 20/12/2026 Set when pollSDL3Events() turns a quit request into
 // MSG_META_DEMO_INSTANT_QUIT, so the hidden-window idle loop in update() hands control back to
-// GameEngine::update() to process it.
+// GameEngine::update() to process it. The idle loop resets it before each poll.
 static Bool s_quitMessageQueued = FALSE;
 
 /**
@@ -488,12 +488,20 @@ void SDL3GameEngine::update(void)
 #endif
 
 		SDL_Delay(5);
+		s_quitMessageQueued = FALSE;
 		pollSDL3Events();
 
-		// A quit request became MSG_META_DEMO_INSTANT_QUIT, which only GameEngine::update() processes.
+		// A quit request from this poll became MSG_META_DEMO_INSTANT_QUIT, which only GameEngine::update()
+		// processes. In a game it may only open the quit menu, so the flag is reset before every poll.
 		if (s_quitMessageQueued)
 		{
 			break;
+		}
+
+		// Keep background audio (fades, queued requests) going; GameEngine::update() normally drives it.
+		if (TheAudio != nullptr)
+		{
+			TheAudio->UPDATE();
 		}
 
 		if (TheLAN != nullptr)
