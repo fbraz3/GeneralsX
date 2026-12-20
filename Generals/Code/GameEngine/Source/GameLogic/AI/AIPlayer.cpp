@@ -2661,17 +2661,28 @@ void AIPlayer::checkReadyTeams()
  */
 void AIPlayer::checkQueuedTeams()
 {
+	// GeneralsX @bugfix fbraz3 20/12/2026 Pause recruitment deadline in a single non-restarted pass so queue restarts never double-increment m_frameStarted
+	const Bool offenseSuppressed = (m_aiStrategy && m_aiStrategy->isOffenseSuppressed());
+	if (offenseSuppressed)
+	{
+		const Int now = (Int)TheGameLogic->getFrame();
+		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
+		{
+			TeamInQueue *team = iter.cur();
+			if (team && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team) && team->m_frameStarted < now)
+			{
+				++team->m_frameStarted;
+			}
+		}
+	}
+
 	// See if any teams are expired.
 	{
 		// needed to scope iter.  silly ms c++.
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 		{
 			TeamInQueue *team = iter.cur();
-			// GeneralsX @bugfix fbraz3 19/12/2026 Pause recruitment deadline while offensive team building is suppressed (at most once per frame)
-			if (team && m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
-				if (team->m_frameStarted < (Int)TheGameLogic->getFrame()) {
-					++team->m_frameStarted;
-				}
+			if (team && offenseSuppressed && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
 				continue;
 			}
 			if (team && team->isBuildTimeExpired())	{
