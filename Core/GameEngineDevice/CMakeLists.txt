@@ -253,7 +253,7 @@ if(WIN32)
     endif()
 endif()
 
-# GeneralsX @refactor Mr. Meeseeks 12/06/2026 Audio drivers (OpenAL, MiniAudio, Null) moved to Core/Drivers/Audio/
+# GeneralsX @refactor Mr. Meeseeks 12/06/2026 Audio drivers (OpenAL, MiniAudio, Null) moved to Core/GeneralsX/Drivers/Audio/
 
 if(RTS_BUILD_OPTION_FFMPEG)
     if(WIN32 AND MSVC)
@@ -279,4 +279,4 @@ if(RTS_BUILD_OPTION_FFMPEG)
     endif()
 endif()
 
-# GeneralsX @refactor Mr. Meeseeks 08/12/2026 WebGPU driver migrated to Core/Drivers/Graphics/WebGPU/
+# GeneralsX @refactor Mr. Meeseeks 08/12/2026 WebGPU driver migrated to Core/GeneralsX/Drivers/Graphics/WebGPU/

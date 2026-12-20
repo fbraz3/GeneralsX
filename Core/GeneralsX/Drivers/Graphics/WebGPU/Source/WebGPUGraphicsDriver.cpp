@@ -20,7 +20,7 @@
 //
 //  WebGPUGraphicsDriver.cpp
 //  Emscripten WebGPU graphics backend adapter
-//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Isolate WebGPU backend under Core/Drivers/Graphics/
+//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Isolate WebGPU backend under Core/GeneralsX/Drivers/Graphics/
 //
 ////////////////////////////////////////////////////////////////////////////////
 
