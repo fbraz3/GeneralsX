@@ -187,6 +187,12 @@ static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userD
 
 	if (info->version >= K_HEIGHT_MAP_VERSION_4) {
 		Int numBorders = file.readInt();
+		// GeneralsX @bugfix khiziresmars 20/12/2026 Reject a corrupt border count before resizing: a negative
+		// value threw std::length_error (not an ErrorCode) and a huge one could exhaust memory, so the map
+		// cache scan still aborted instead of skipping the bad map. Each border is two Ints in this chunk.
+		if (numBorders < 0 || (unsigned int)numBorders > file.getChunkDataSizeLeft() / (2 * sizeof(Int))) {
+			throw ERROR_CORRUPT_FILE_FORMAT;
+		}
 		m_boundaries.resize(numBorders);
 		for (int i = 0; i < numBorders; ++i) {
 			m_boundaries[i].x = file.readInt();
@@ -671,8 +677,14 @@ Bool MapCache::addMap(
 	{
 		mapLoaded = loadMap(fname); // Just load for querying the data, since we aren't playing this map.
 	}
-	catch (ErrorCode)
+	catch (ErrorCode errorCode)
 	{
+		// Only a corrupt file is skipped; other engine errors (e.g. ERROR_OUT_OF_MEMORY) keep propagating.
+		if (errorCode != ERROR_CORRUPT_FILE_FORMAT)
+		{
+			resetMap();
+			throw;
+		}
 		mapLoaded = FALSE;
 	}
 	if (!mapLoaded)
