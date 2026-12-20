@@ -175,8 +175,26 @@ static Bool ParseWorldDictDataChunk(DataChunkInput &file, DataChunkInfo *info, v
 	return true;
 }
 
+// GeneralsX @bugfix khiziresmars 21/12/2026 Passed to the height-map parser so it can bound a chunk by the bytes
+// actually left in the file: a chunk's declared size is not checked against the stream before its parser runs.
+struct MapLoadStreamInfo
+{
+	ChunkInputStream *stream;
+	UnsignedInt size;
+};
+
 static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	// GeneralsX @bugfix khiziresmars 21/12/2026 Reject a truncated chunk whose declared size runs past the end of
+	// the file: reads past the end return short counts that readInt() ignores, leaving indeterminate values.
+	const MapLoadStreamInfo *streamInfo = static_cast<const MapLoadStreamInfo *>(userData);
+	if (streamInfo != nullptr && streamInfo->stream != nullptr) {
+		const UnsignedInt pos = streamInfo->stream->tell();
+		const UnsignedInt bytesLeft = pos < streamInfo->size ? streamInfo->size - pos : 0;
+		if (info->dataSize < 0 || (UnsignedInt)info->dataSize > bytesLeft) {
+			throw ERROR_CORRUPT_FILE_FORMAT;
+		}
+	}
 	// GeneralsX @bugfix khiziresmars 20/12/2026 Reject a chunk too short for its fixed header before reading it:
 	// release builds do not bound readInt() by the chunk, so a short chunk read past it and left a bogus
 	// (unsigned-wrapped) remaining size for the border-count check below.
@@ -255,7 +273,15 @@ static Bool loadMap( AsciiString filename )
 	file.registerParser( "HeightMapData", AsciiString::TheEmptyString, ParseSizeOnlyInChunk );
 	file.registerParser( "WorldInfo", AsciiString::TheEmptyString, ParseWorldDictDataChunk );
 	file.registerParser( "ObjectsList", AsciiString::TheEmptyString, ParseObjectsDataChunk );
-	if (!file.parse(nullptr)) {
+	// GeneralsX @bugfix khiziresmars 21/12/2026 Measure the stream (absoluteSeek clamps to its end) so the
+	// height-map parser can reject chunks that claim more bytes than the file holds.
+	MapLoadStreamInfo streamInfo;
+	streamInfo.stream = pStrm;
+	const UnsignedInt startPos = pStrm->tell();
+	pStrm->absoluteSeek(0xFFFFFFFFu);
+	streamInfo.size = pStrm->tell();
+	pStrm->absoluteSeek(startPos);
+	if (!file.parse(&streamInfo)) {
 		throw(ERROR_CORRUPT_FILE_FORMAT);
 	}
 
