@@ -178,6 +178,8 @@ static void restartMissionMenu()
 	destroyQuitMenu();
 
 	GameMode gameMode = TheGameLogic->getGameMode();
+	// GeneralsX @feature Captain97r 12/12/2026 Restart a loaded mission or skirmish at its original simulation rate.
+	const Int simulationRate = getSimulationRate();
 	AsciiString mapName = TheGlobalData->m_mapName;
 
 	// TheSuperHackers @bugfix Caball009 07/02/2026 Reuse the previous seed value for the new skirmish match to prevent mismatches.
@@ -233,7 +235,9 @@ static void restartMissionMenu()
 	}
 	else
 	{
-		// send a message to the logic for a new game
+		// clearGameData resets the one-shot override, so queue it only after that reset.
+		if (gameMode == GAME_SINGLE_PLAYER || gameMode == GAME_SKIRMISH)
+			TheGameState->queueOfflineSimulationRate(simulationRate);
 		TheWritableGlobalData->m_pendingFile = mapName;
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 		msg->appendIntegerArgument((Int)gameMode);

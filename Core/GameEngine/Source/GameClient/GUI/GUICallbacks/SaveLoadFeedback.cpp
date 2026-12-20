@@ -25,7 +25,8 @@
 static UnicodeString getUnicodeSavePath( const AsciiString &filename )
 {
 	UnicodeString path;
-	path.translate( TheGameState->getFilePathInSaveDirectory(filename) );
+	// GeneralsX @feature Captain97r 12/12/2026 Report the selected slot even after a failed load restores the shell clock.
+	path.translate(TheGameState->getSaveGamePathForRead(filename));
 	return path;
 }
 

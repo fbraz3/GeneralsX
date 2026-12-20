@@ -1691,6 +1691,48 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_controlsEmpty;
 		}
 
+		// GeneralsX @feature Captain97r 12/12/2026 Supply labels for the single-player simulation rate selector.
+		if ( stricmp(label, "GUI:GeneralsXTabGameplay") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_tabGameplay(L"GAMEPLAY");
+			return s_tabGameplay;
+		}
+
+		if ( stricmp(label, "GUI:SimulationSettings") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_simulationSettings(L"SIMULATION SETTINGS");
+			return s_simulationSettings;
+		}
+
+		if ( stricmp(label, "GUI:SimulationRate") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_simulationRate(L"SIMULATION RATE");
+			return s_simulationRate;
+		}
+
+		// GeneralsX @bugfix Captain97r 20/12/2026 Explain why the selected rate could not be saved.
+		if ( stricmp(label, "GUI:ErrorSavingSettings") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_errorSavingSettings(L"Could not save your settings. Check that the game can write to Options.ini and try again.");
+			return s_errorSavingSettings;
+		}
+
+		if ( stricmp(label, "GUI:SimulationRateNote") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_simulationRateNote(L"Applies to new single-player games only.");
+			return s_simulationRateNote;
+		}
+
 		// string not found
 		if( exists )
 			*exists = FALSE;

@@ -3405,9 +3405,11 @@ void GameLogic::update()
 #endif
 	// GeneralsX @bugfix Captain97r 26/11/2026 Use the file's interval only during playback, so the next game retains its configured cadence.
 	const bool isPlayback = TheRecorder && TheRecorder->isPlaybackMode();
-	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL);
+	// GeneralsX @feature Captain97r 12/12/2026 Use the same time between checksums in both offline modes.
+	const Int normalInterval = GameInfo::crcIntervalForRate(getSimulationRate());
+	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL, normalInterval);
 #ifdef DEBUG_CRC
-	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % GameInfo::defaultCRCInterval == 0)) ||
+	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % normalInterval == 0)) ||
 		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % soloCRCInterval) == 0)));
 #else
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % soloCRCInterval) == 0);

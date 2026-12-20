@@ -60,6 +60,10 @@ public:
 	void setLogicTimeScaleFps( Int fps ); ///< Set the logic time scale fps and therefore scale the simulation time. Is capped by the max render fps and does not apply to network matches.
 	Int  getLogicTimeScaleFps() const; ///< Get the raw logic time scale fps value.
 	void configureGameLogicRate(Int fps);
+	void configureSkirmishLogicRate(Int gameSpeed);
+	// GeneralsX @bugfix Captain97r 12/12/2026 Preserve native ticks per second across an in-game load.
+	Int getOfflineTickRate() const;
+	void configureOfflineTickRate(Int tickRate);
 	Int takeOfflineLogicFrames(Bool fastMode);
 	void changeOfflineLogicTimeScale(FpsValueChange change);
 	void enableLogicTimeScale( Bool enable ); ///< Enable or disable the logic time scale setup. If disabled, the simulation time scale is bound to the render frame time or network update time.

@@ -144,6 +144,8 @@ public:
 protected:
 	CRCInfo m_crcInfo;
 	Int m_playbackSimulationRate = DefaultSimulationRate;
+	// GeneralsX @feature Captain97r 12/12/2026 Keep the recording directory available through the post-game save dialog.
+	Int m_recordingSimulationRate = DefaultSimulationRate;
 public:
 
 	// read in info relating to a replay, conditionally setting up m_file for playback
@@ -170,13 +172,15 @@ public:
 	Bool readReplayHeader( ReplayHeader& header, const AsciiString& filename, Bool forPlayback );
 
 	RecorderModeType getMode();												///< Returns the current operating mode.
+	Int getRecordingSimulationRate() const { return m_recordingSimulationRate; }
+	AsciiString getRecordingDir() const { return getReplayDir(m_recordingSimulationRate); }
 	Int getPlaybackSimulationRate() const { return m_playbackSimulationRate; }
 	Bool isPlaybackMode() const { return m_mode == RECORDERMODETYPE_PLAYBACK || m_mode == RECORDERMODETYPE_SIMULATION_PLAYBACK; }
 	void initControls();															///< Show or Hide the Replay controls
 
 	static AsciiString getReplayDir(Int rate = DefaultSimulationRate);								///< Returns the directory that holds the replay files.
 	static AsciiString getReplayPathForRead(const AsciiString& filenameOrPath); ///< Returns the path to open for a replay filename or absolute replay path.
-	static AsciiString getReplayArchiveDir();					///< Returns the directory that holds the archived replay files.
+	AsciiString getReplayArchiveDir() const;					///< Returns the directory that holds the archived replay files.
 	static AsciiString getReplayExtention();					///< Returns the file extention for replay files.
 	static AsciiString getLastReplayFileName();				///< Returns the filename used for the default replay.
 
