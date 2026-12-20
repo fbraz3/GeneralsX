@@ -21,13 +21,21 @@ jobs:
   announce:
     runs-on: ubuntu-latest
     steps:
+      - name: Compute tag cache key
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          tag_hash=$(printf '%s' "$RELEASE_TAG" | sha256sum | cut -d' ' -f1)
+          echo "tag_hash=$tag_hash" >> "$GITHUB_OUTPUT"
+
       - name: Restore delivery progress
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/discord-announce-state.json
-          key: discord-announce-${{ github.event.release.tag_name || inputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: discord-announce-${{ steps.tag.outputs.tag_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            discord-announce-${{ github.event.release.tag_name || inputs.tag }}-
+            discord-announce-${{ steps.tag.outputs.tag_hash }}-
 
       - name: Post release announcement to Discord and clean up release body
         id: announce
@@ -66,7 +74,7 @@ jobs:
           body = res.stdout
 
           pattern = re.compile(
-              r"\n*<!--\s*DISCORD_ANNOUNCEMENT_START\s*\n(.*?)\n\s*DISCORD_ANNOUNCEMENT_END\s*-->[ \t]*(?:\n|$)",
+              r"<!--\s*DISCORD_ANNOUNCEMENT_START\s*\n(.*?)\n\s*DISCORD_ANNOUNCEMENT_END\s*-->[ \t]*(?:\n|$)",
               re.DOTALL,
           )
           match = pattern.search(body)
@@ -96,14 +104,16 @@ jobs:
               try:
                   with open(state_file, "r", encoding="utf-8") as f:
                       data = json.load(f)
-                  if isinstance(data.get("sent_hashes"), list):
+                  if data.get("tag") == tag and isinstance(data.get("sent_hashes"), list):
                       sent_hashes = data["sent_hashes"]
               except (OSError, json.JSONDecodeError):
                   sent_hashes = []
 
+          remaining_sent = list(sent_hashes)
+
           def save_state() -> None:
               with open(state_file, "w", encoding="utf-8") as f:
-                  json.dump({"sent_hashes": sent_hashes}, f)
+                  json.dump({"tag": tag, "sent_hashes": sent_hashes}, f)
               if github_output:
                   with open(github_output, "a", encoding="utf-8") as f:
                       f.write("has_state=true\n")
@@ -121,9 +131,11 @@ jobs:
 
           for idx, chunk in enumerate(chunks, start=1):
               chunk_hash = hashlib.sha256(chunk.encode("utf-8")).hexdigest()
-              if chunk_hash in sent_hashes:
+              if remaining_sent and remaining_sent[0] == chunk_hash:
+                  remaining_sent.pop(0)
                   print(f"Skipping already delivered Discord chunk {idx}/{len(chunks)}.")
                   continue
+              remaining_sent.clear()
 
               payload = json.dumps({"content": chunk}).encode("utf-8")
               req = urllib.request.Request(
@@ -146,31 +158,9 @@ jobs:
                       print(f"::error::Discord webhook failed (HTTP {err.code}): {err_body}", file=sys.stderr)
                   else:
                       print(f"::error::Discord webhook transport failed: {err.reason}", file=sys.stderr)
-
-                  if idx > 1:
-                      unsent = "\n\n".join(chunks[idx - 1:])
-                      partial_block = (
-                          "\n\n<!-- DISCORD_ANNOUNCEMENT_START\n"
-                          + unsent
-                          + "\nDISCORD_ANNOUNCEMENT_END -->\n"
-                      )
-                      partial_body = body[:match.start()] + partial_block + body[match.end():]
-                      try:
-                          update_release_body(partial_body)
-                          print(f"Saved remaining {len(chunks) - idx + 1} unsent chunk(s) to release {tag}.")
-                      except subprocess.CalledProcessError as edit_err:
-                          print(f"::warning::Failed to update release body after partial delivery: {edit_err}")
                   sys.exit(1)
 
-          before = body[:match.start()]
-          after = body[match.end():]
-          if before and after:
-              cleaned_body = before + "\n" + after
-          elif before:
-              cleaned_body = before.rstrip() + "\n"
-          else:
-              cleaned_body = after
-
+          cleaned_body = body[:match.start()] + body[match.end():]
           update_release_body(cleaned_body)
           print(f"Removed temporary DISCORD_ANNOUNCEMENT block from release {tag}.")
           PY
@@ -180,4 +170,4 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/discord-announce-state.json
-          key: discord-announce-${{ github.event.release.tag_name || inputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: discord-announce-${{ steps.tag.outputs.tag_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
