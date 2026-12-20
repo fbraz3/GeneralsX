@@ -20,7 +20,7 @@
 //
 //  D3D8To9GraphicsDriver.cpp
 //  Embedded d3d8to9 (Direct3D 8 -> Direct3D 9) backend implementation for Windows x64
-//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Isolate d3d8to9 under Core/Drivers/Graphics/
+//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Isolate d3d8to9 under Core/GeneralsX/Drivers/Graphics/
 //
 ////////////////////////////////////////////////////////////////////////////////
 

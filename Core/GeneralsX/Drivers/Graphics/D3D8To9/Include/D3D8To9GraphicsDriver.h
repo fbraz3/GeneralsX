@@ -18,9 +18,9 @@
 
 ////////////////////////////////////////////////////////////////////////////////
 //
-//  DXVKGraphicsDriver.h
-//  DXVK (Direct3D 8 -> Vulkan) modular graphics driver descriptor
-//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Isolate DXVK backend under Core/Drivers/Graphics/
+//  D3D8To9GraphicsDriver.h
+//  Embedded d3d8to9 (Direct3D 8 -> Direct3D 9) graphics driver descriptor
+//  GeneralsX @refactor Mr. Meeseeks 08/12/2026 Isolate d3d8to9 backend under Core/GeneralsX/Drivers/Graphics/
 //
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -32,11 +32,11 @@ namespace GeneralsX
 {
 namespace Graphics
 {
-namespace DXVK
+namespace D3D8To9
 {
 
 const GraphicsDriverDescriptor &getDriverDescriptor();
 
-} // namespace DXVK
+} // namespace D3D8To9
 } // namespace Graphics
 } // namespace GeneralsX
