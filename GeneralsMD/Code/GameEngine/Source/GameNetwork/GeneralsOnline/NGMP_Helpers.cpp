@@ -36,8 +36,6 @@
 #endif
 #include <windows.h>
 #include <wincrypt.h>
-#else
-#include <SDL3/SDL.h>
 #endif
 
 #ifndef NGMP_DEFAULT_HOST

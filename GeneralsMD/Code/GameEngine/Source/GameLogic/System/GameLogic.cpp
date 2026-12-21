@@ -62,7 +62,7 @@ int GeneralsXBrowserShouldHoldMatch(void);
 #include <windows.h>
 #else
 #include <sys/utsname.h>
-#include <SDL3/SDL.h>
+#include "Platform/PlatformOS.h"
 #endif
 #endif
 #include "Common/GameUtility.h"
@@ -5833,7 +5833,7 @@ void GameLogic::writeCRCBuffersToDisk(UnsignedInt frame) const
 	if (uname(&sysInfo) == 0) {
 		headerStr.format("GeneralsX: %s %s (%s)\nArch: %s\nCPU Cores: %d\nRAM: %d MB\n\n",
 						 sysInfo.sysname, sysInfo.release, sysInfo.version, sysInfo.machine,
-						 SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
+						 GeneralsX::Platform::getLogicalCPUCores(), GeneralsX::Platform::getSystemRAMMB());
 	} else {
 		headerStr = "GeneralsX: Unknown OS/Arch\n\n";
 	}

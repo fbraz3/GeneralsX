@@ -22,9 +22,6 @@ endif()
 target_include_directories(corei_gameengine_include INTERFACE "GameEngine/Include")
 target_include_directories(corei_libraries_source_wwvegas INTERFACE "Libraries/Source/WWVegas")
 target_include_directories(corei_platform INTERFACE "Libraries/Source/Platform")
-if(SAGE_USE_SDL3)
-    target_link_libraries(corei_platform INTERFACE SDL3::SDL3)
-endif()
 target_include_directories(corei_main INTERFACE "Main")
 
 target_link_libraries(corei_always INTERFACE
@@ -45,6 +42,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # Modular GeneralsX Extensions (linked publicly by GameEngine)
 add_subdirectory(GeneralsX)
+target_link_libraries(corei_platform INTERFACE corei_gx_platform_public)
 
 # Base GameEngine library
 add_subdirectory(GameEngine)

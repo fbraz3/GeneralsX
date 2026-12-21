@@ -88,7 +88,7 @@
 #ifdef SAGE_UPDATE_CHECK
 #include "Common/UpdateChecker.h"
 #include "GameClient/GadgetPushButton.h"
-#include <SDL3/SDL.h>
+#include "Platform/PlatformOS.h"
 #endif
 
 // GeneralsX @feature GeneralsOnline NGMP browser-based login
@@ -2090,7 +2090,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 #ifdef SAGE_UPDATE_CHECK
 				// GeneralsX @feature BenderAI 21/04/2026 Open GitHub releases page instead of legacy GameSpy patch download
-				SDL_OpenURL("https://github.com/fbraz3/GeneralsX/releases");
+				GeneralsX::Platform::openBrowserURL("https://github.com/fbraz3/GeneralsX/releases");
 #elif defined(SAGE_USE_GAMESPY)
 				StartDownloadingPatches();
 #endif
@@ -2099,7 +2099,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			else if( updateNotifyButton != nullptr && control == updateNotifyButton )
 			{
 				// GeneralsX @feature BenderAI 21/04/2026 Dynamic update button click -> open releases page
-				SDL_OpenURL("https://github.com/fbraz3/GeneralsX/releases");
+				GeneralsX::Platform::openBrowserURL("https://github.com/fbraz3/GeneralsX/releases");
 			}
 #endif
 			else if( controlID == exitID )

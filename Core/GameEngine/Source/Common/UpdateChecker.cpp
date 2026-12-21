@@ -27,23 +27,25 @@
 
 #include "gitinfo.h"
 
-#include <SDL3/SDL.h>
 #include <curl/curl.h>
 
+#include <atomic>
+#include <cstdlib>
 #include <string.h>
 #include <string>
+#include <thread>
 
 // ---------------------------------------------------------------------------
-// File-static implementation state (not exposed in the header to avoid
-// leaking SDL3 includes to every consumer of UpdateChecker.h)
+// File-static implementation state
+// GeneralsX @refactor Mr. Meeseeks 21/12/2026 Use C++ stdlib instead of SDL3
 // ---------------------------------------------------------------------------
-static SDL_Thread*   s_thread    = nullptr;
+static std::atomic<bool> s_started{false};
 // s_done defaults to 1 ("already done / not started") so poll() returns
 // false immediately on early-return paths in start() that never launch a
 // thread. It is reset to 0 just before the thread is created.
-static SDL_AtomicInt s_done      = {1};
-static SDL_AtomicInt s_hasUpdate = {0};
-static char          s_latestTag[128] = {0};
+static std::atomic<int>  s_done{1};
+static std::atomic<int>  s_hasUpdate{0};
+static char              s_latestTag[128] = {0};
 
 // ---------------------------------------------------------------------------
 // GitHub API endpoint for latest release
@@ -148,15 +150,15 @@ static bool extractTagName(const std::string& json, char* outTag, int outTagSize
 // ---------------------------------------------------------------------------
 // Background thread: performs HTTP GET and fills s_latestTag
 // ---------------------------------------------------------------------------
-static int SDLCALL threadFunc(void* /*userData*/)
+static void threadFunc()
 {
     std::string responseBody;
 
     CURL* curl = curl_easy_init();
     if (!curl)
     {
-        SDL_SetAtomicInt(&s_done, 1);
-        return 0;
+        s_done.store(1, std::memory_order_release);
+        return;
     }
 
     curl_easy_setopt(curl, CURLOPT_URL, UpdateChecker::getReleasesUrl());
@@ -188,8 +190,8 @@ static int SDLCALL threadFunc(void* /*userData*/)
     if (res != CURLE_OK)
     {
         // Network error: fail silently
-        SDL_SetAtomicInt(&s_done, 1);
-        return 0;
+        s_done.store(1, std::memory_order_release);
+        return;
     }
 
     char latestTag[128] = {0};
@@ -197,8 +199,8 @@ static int SDLCALL threadFunc(void* /*userData*/)
     {
         fprintf(stderr, "[UpdateChecker] Failed to extract tag_name from response. Response Body (truncated):\n%.256s\n", responseBody.c_str());
         fflush(stderr);
-        SDL_SetAtomicInt(&s_done, 1);
-        return 0;
+        s_done.store(1, std::memory_order_release);
+        return;
     }
     
     fprintf(stderr, "[UpdateChecker] Extracted remote latestTag='%s'\n", latestTag);
@@ -208,7 +210,7 @@ static int SDLCALL threadFunc(void* /*userData*/)
     // commit timestamp. Date comparison is tag-format-agnostic: it works for
     // "GeneralsX-Beta-3", "v1.0.0", or any future scheme without modification.
     // In force mode: any non-empty response is treated as "update available".
-    const bool forceCheck = SDL_getenv("GENERALS_FORCE_UPDATE_CHECK") != nullptr;
+    const bool forceCheck = std::getenv("GENERALS_FORCE_UPDATE_CHECK") != nullptr;
 
     bool hasUpdate = false;
     if (forceCheck)
@@ -269,11 +271,10 @@ static int SDLCALL threadFunc(void* /*userData*/)
     {
         strncpy(s_latestTag, latestTag, sizeof(s_latestTag) - 1);
         s_latestTag[sizeof(s_latestTag) - 1] = '\0';
-        SDL_SetAtomicInt(&s_hasUpdate, 1);
+        s_hasUpdate.store(1, std::memory_order_release);
     }
 
-    SDL_SetAtomicInt(&s_done, 1);
-    return 0;
+    s_done.store(1, std::memory_order_release);
 }
 
 // ---------------------------------------------------------------------------
@@ -282,14 +283,14 @@ static int SDLCALL threadFunc(void* /*userData*/)
 void UpdateChecker::start()
 {
     // Only run once per session
-    if (s_thread != nullptr)
+    if (s_started.load(std::memory_order_acquire))
         return;
 
     // GeneralsX @bugfix GitHubCopilot 07/05/2026 Accept clean release builds that
     // provide either an exact tag OR a valid commit timestamp (tag may be empty in
     // some packaged CI contexts even when the binary is a real release artifact).
     // Set env var GENERALS_FORCE_UPDATE_CHECK=1 to bypass release guards (for testing).
-    const bool forceCheck = SDL_getenv("GENERALS_FORCE_UPDATE_CHECK") != nullptr;
+    const bool forceCheck = std::getenv("GENERALS_FORCE_UPDATE_CHECK") != nullptr;
     
     fprintf(stderr, "[UpdateChecker] start() called. GitTag='%s', GitCommitTimeStamp=%lld, GitUncommittedChanges=%d, forceCheck=%d\n", GitTag, (long long)GitCommitTimeStamp, (int)GitUncommittedChanges, (int)forceCheck);
     fflush(stderr);
@@ -339,13 +340,13 @@ void UpdateChecker::start()
     {
         fprintf(stderr, "[UpdateChecker] start() aborted. Running in local development environment (%s).\n", ngmpHost.c_str());
         fflush(stderr);
-        SDL_SetAtomicInt(&s_done, 1);
+        s_done.store(1, std::memory_order_release);
         return;
     }
 #endif
 
-    SDL_SetAtomicInt(&s_done, 0);
-    SDL_SetAtomicInt(&s_hasUpdate, 0);
+    s_done.store(0, std::memory_order_release);
+    s_hasUpdate.store(0, std::memory_order_release);
     s_latestTag[0] = '\0';
 
     // Must be called once on the main thread before any curl handle is created.
@@ -355,17 +356,21 @@ void UpdateChecker::start()
 
     fprintf(stderr, "[UpdateChecker] Launching background thread to check %s\n", UpdateChecker::getReleasesUrl());
     fflush(stderr);
-    
-    s_thread = SDL_CreateThread(threadFunc, "UpdateChecker", nullptr);
-    if (!s_thread)
+
+    try
+    {
+        // Detach the thread so OS resources are freed automatically when it exits.
+        // We communicate via std::atomic<int> (s_done / s_hasUpdate) instead of joining.
+        s_started.store(true, std::memory_order_release);
+        std::thread(threadFunc).detach();
+    }
+    catch (...)
     {
         // Thread creation failed; fail silently
-        SDL_SetAtomicInt(&s_done, 1);
+        s_started.store(false, std::memory_order_release);
+        s_done.store(1, std::memory_order_release);
         return;
     }
-    // Detach the thread so SDL frees its resources automatically when it exits.
-    // We communicate via SDL_AtomicInt (s_done / s_hasUpdate) instead of joining.
-    SDL_DetachThread(s_thread);
 }
 
 // ---------------------------------------------------------------------------
@@ -373,10 +378,10 @@ void UpdateChecker::start()
 // ---------------------------------------------------------------------------
 bool UpdateChecker::poll(const char** outLatestTag)
 {
-    if (SDL_GetAtomicInt(&s_done) == 0)
+    if (s_done.load(std::memory_order_acquire) == 0)
         return false; // still running
 
-    if (SDL_GetAtomicInt(&s_hasUpdate) == 0)
+    if (s_hasUpdate.load(std::memory_order_acquire) == 0)
         return false; // done but no update
 
     if (outLatestTag)
@@ -387,12 +392,12 @@ bool UpdateChecker::poll(const char** outLatestTag)
 
 bool UpdateChecker::isDone()
 {
-    return SDL_GetAtomicInt(&s_done) != 0;
+    return s_done.load(std::memory_order_acquire) != 0;
 }
 
 bool UpdateChecker::hasUpdate()
 {
-    return SDL_GetAtomicInt(&s_hasUpdate) != 0;
+    return s_hasUpdate.load(std::memory_order_acquire) != 0;
 }
 
 const char* UpdateChecker::getLatestTag()
