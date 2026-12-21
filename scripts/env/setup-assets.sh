@@ -511,7 +511,7 @@ copy_file() {
         rm -f "${partial}"
         return 1
     fi
-    if ! mv -n "${partial}" "${target}" 2>/dev/null && ! mv "${partial}" "${target}"; then
+    if ! mv -n "${partial}" "${target}" 2>/dev/null; then
         rm -f "${partial}"
         return 1
     fi
@@ -719,6 +719,8 @@ check_archives() {
         base_name="$(basename "${entry}")"
         lower_name="$(printf '%s.' "${base_name}" | tr '[:upper:]' '[:lower:]')"
         lower_name="${lower_name%.}"
+        lower_name="${lower_name//%/%%}"
+        lower_name="${lower_name//|/%p}"
         case "${seen_names}" in
             *"|${lower_name}|"*)
                 fail "${entry} has the same name apart from letter case as another archive in ${dir}. Remove the old one so the engine does not load the wrong archive."

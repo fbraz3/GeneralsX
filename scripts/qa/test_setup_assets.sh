@@ -584,6 +584,16 @@ run_setup "$HOME46" --validate --dest "${HOME46}/.local/share/GeneralsX"
 assert_equals "Shadowed XDG-data base root: exit code" "0" "$STATUS"
 assert_output "Shadowed XDG-data base root: explicit base env hint" "--env=CNC_GENERALS_PATH=\"${HOME46}/.local/share/GeneralsX/Generals\""
 
+# Test 47: pipe-containing .big names do not cause false collisions
+HOME47="${TEST_DIR}/home47"
+mkdir -p "${HOME47}/GeneralsX"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME47}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME47}/GeneralsX/Generals"
+printf 'a' > "${HOME47}/GeneralsX/GeneralsZH/Alpha|Shared.big"
+printf 'b' > "${HOME47}/GeneralsX/GeneralsZH/Shared.big"
+run_setup "$HOME47" --validate
+assert_equals "Pipe .big names no false collision: exit code" "0" "$STATUS"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then
