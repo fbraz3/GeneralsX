@@ -513,6 +513,18 @@ ln -s "${HOME39}/./assets//GeneralsZH/real_ini.big" "${HOME39}/assets/GeneralsZH
 run_setup "$HOME5" --validate --dest "${HOME39}/assets"
 assert_equals "Dot/slash in internal link: exit code" "0" "$STATUS"
 
+# Test 40: linked source file pointing into destination is rejected
+SRC40="${TEST_DIR}/source40"
+DEST40="${TEST_DIR}/dest40"
+make_zh_folder "$SRC40"
+mkdir -p "${DEST40}/GeneralsZH"
+printf 'old ini' > "${DEST40}/GeneralsZH/INIZH.big"
+ln -s "${DEST40}/GeneralsZH/INIZH.big" "${SRC40}/linked_copy.big"
+run_setup "$HOME5" --from "$SRC40" --dest "$DEST40" --force
+assert_equals "Linked source file into dest: exit code" "2" "$STATUS"
+assert_output "Linked source file into dest: reported" "leads into the target"
+assert_equals "Linked source file into dest: target untouched" "old ini" "$(cat "${DEST40}/GeneralsZH/INIZH.big")"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then

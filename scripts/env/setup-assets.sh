@@ -412,8 +412,11 @@ check_source_dirs() {
 # Adds one line per source file to the plan: action, size and relative path.
 #   $1 source dir   $2 target dir   $3 top-level folder to leave out, or empty
 plan_tree() {
-    local src="$1" dst="$2" exclude="$3" rel size target
+    local src="$1" dst="$2" exclude="$3" rel size target dest_real="" src_file_real
     check_source_dirs "${src}" "${exclude}"
+    if [ -d "${DEST_ROOT}" ]; then
+        dest_real="$(real_dir "${DEST_ROOT}")"
+    fi
     # -L: a linked file or folder in the source is copied as what it leads to,
     # the same way the source folder was recognized.
     if [ -n "${exclude}" ]; then
@@ -429,6 +432,18 @@ plan_tree() {
         case "${rel}" in
             *$'\t'*) fail "${src}/${rel} contains a tab in its name and cannot be planned."; continue ;;
         esac
+        # Reject linked source files whose backing file lives inside the target,
+        # so replacing another destination entry under --force cannot alter the source.
+        if [ -n "${dest_real}" ] && [ -L "${src}/${rel}" ]; then
+            src_file_real="$(resolve_file "${src}/${rel}")"
+            if [ -n "${src_file_real}" ]; then
+                case "${src_file_real}" in
+                    "${dest_real%/}/"*)
+                        die 2 "${src}/${rel} leads into the target ${dest_real} through a link. Remove the link and run the setup again."
+                        ;;
+                esac
+            fi
+        fi
         size="$(source_size "${src}/${rel}")"
         [ -n "${size}" ] || size=0
         target="${dst}/${rel}"
