@@ -317,19 +317,34 @@ steam_libraries() {
 
 # Prints the install folder of Steam app $1 for every library that has it.
 steam_app_dirs() {
-    local appid="$1" lib manifest installdir state dir
+    local appid="$1" lib manifest installdir state common_real dir dir_real
     while IFS= read -r lib; do
         manifest="${lib}/steamapps/appmanifest_${appid}.acf"
         [ -f "${manifest}" ] || continue
         installdir="$(vdf_values "${manifest}" "installdir" | head -n 1)"
-        [ -n "${installdir}" ] || continue
+        case "${installdir}" in
+            "" | "." | ".." | */* | *\\*)
+                warn "Steam manifest ${manifest} has an invalid installdir '${installdir}'; skipping."
+                continue
+                ;;
+        esac
+        common_real="$(real_dir "${lib}/steamapps/common")"
+        [ -n "${common_real}" ] || continue
         dir="${lib}/steamapps/common/${installdir}"
         [ -d "${dir}" ] || continue
+        dir_real="$(real_dir "${dir}")"
+        case "${dir_real}" in
+            "${common_real%/}/"*) ;;
+            *)
+                warn "Steam install directory ${dir} resolves outside ${common_real}; skipping."
+                continue
+                ;;
+        esac
         state="$(vdf_values "${manifest}" "StateFlags" | head -n 1)"
         if [ "${state}" != "4" ]; then
             warn "Steam reports that the download of app ${appid} is not complete (${dir})."
         fi
-        printf '%s\n' "${dir}"
+        printf '%s\n' "${dir_real}"
     done < "${WORK_DIR}/libraries"
 }
 
@@ -503,7 +518,7 @@ copy_file() {
         fi
         return 0
     fi
-    if ln "${partial}" "${target}" 2>/dev/null; then
+    if ln -T "${partial}" "${target}" 2>/dev/null; then
         rm -f "${partial}"
         return 0
     fi
@@ -511,10 +526,22 @@ copy_file() {
         rm -f "${partial}"
         return 1
     fi
-    if ! mv -n "${partial}" "${target}" 2>/dev/null; then
-        rm -f "${partial}"
-        return 1
+    if mv -n -T "${partial}" "${target}" 2>/dev/null; then
+        if [ -e "${partial}" ]; then
+            rm -f "${partial}"
+            return 1
+        fi
+        return 0
     fi
+    if [ ! -d "${target}" ] && mv -n "${partial}" "${target}" 2>/dev/null; then
+        if [ -e "${partial}" ]; then
+            rm -f "${partial}"
+            return 1
+        fi
+        return 0
+    fi
+    rm -f "${partial}"
+    return 1
 }
 
 human_size() {
