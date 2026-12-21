@@ -420,17 +420,17 @@ plan_tree() {
     # -L: a linked file or folder in the source is copied as what it leads to,
     # the same way the source folder was recognized.
     if [ -n "${exclude}" ]; then
-        ( cd "${src}" && find -L . \( -path "./${exclude}" -o -path "./${exclude}/*" \) -prune -o -type f -print ) > "${WORK_DIR}/files" || return 1
+        ( cd "${src}" && find -L . \( -path "./${exclude}" -o -path "./${exclude}/*" \) -prune -o -type f -print0 ) > "${WORK_DIR}/files" || return 1
     else
-        ( cd "${src}" && find -L . -type f -print ) > "${WORK_DIR}/files" || return 1
+        ( cd "${src}" && find -L . -type f -print0 ) > "${WORK_DIR}/files" || return 1
     fi
-    while IFS= read -r rel; do
+    while IFS= read -r -d '' rel; do
         rel="${rel#./}"
         if [ -n "${exclude}" ]; then
             case "${rel}" in "${exclude}/"*) continue ;; esac
         fi
         case "${rel}" in
-            *$'\t'*) fail "${src}/${rel} contains a tab in its name and cannot be planned."; continue ;;
+            *$'\t'*|*$'\n'*) fail "${src}/${rel} contains a tab or newline in its name and cannot be planned."; continue ;;
         esac
         # Reject linked source files whose backing file lives inside the target,
         # so replacing another destination entry under --force cannot alter the source.
@@ -581,7 +581,7 @@ shares_blocks() {
 }
 
 run_copy() {
-    local size src dst rel available_kb needed_kb mount_dir fs_id sample_src group_key
+    local size src dst rel available_kb needed_kb mount_dir fs_id src_fs_id sample_src group_key
     local reflink_pairs="|" fs_seen="|" fs_bytes fs_dir
 
     if [ "${COUNT_COPY}" -eq 0 ]; then
@@ -603,7 +603,8 @@ run_copy() {
 
     # A reflink copy shares the data blocks with the source, so it is instant
     # and needs no free space. Group planned bytes by actual destination
-    # filesystem (including nested mounts) and test reflink per (src, target_fs).
+    # filesystem (including nested mounts) and source file's actual filesystem
+    # (so linked files on another drive are probed separately).
     CP_REFLINK=0
     case "$(cp --help 2>/dev/null)" in
         *--reflink*) CP_REFLINK=1 ;;
@@ -613,24 +614,26 @@ run_copy() {
         mount_dir="$(existing_parent "$(dirname "${dst}/${rel}")")"
         fs_id="$(df -Pk "${mount_dir}" 2>/dev/null | awk 'NR == 2 { print $1 }')"
         [ -n "${fs_id}" ] || fs_id="default"
-        printf '%s\t%s\t%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${src}" "${size}" "${src}/${rel}" >> "${WORK_DIR}/fs_plan"
+        src_fs_id="$(df -Pk "${src}/${rel}" 2>/dev/null | awk 'NR == 2 { print $1 }')"
+        [ -n "${src_fs_id}" ] || src_fs_id="${src}"
+        printf '%s\t%s\t%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${src_fs_id}" "${size}" "${src}/${rel}" >> "${WORK_DIR}/fs_plan"
     done < "${WORK_DIR}/plan"
 
     cut -f 1,2,3 "${WORK_DIR}/fs_plan" | sort -u > "${WORK_DIR}/fs_groups"
-    while IFS="$(printf '\t')" read -r fs_id mount_dir src; do
-        group_key="${src}|${fs_id}"
+    while IFS="$(printf '\t')" read -r fs_id mount_dir src_fs_id; do
+        group_key="${src_fs_id}|${fs_id}"
         if [ "${CP_REFLINK}" -eq 1 ]; then
-            sample_src="$(FS_ID="${fs_id}" PLAN_SRC="${src}" awk -F '\t' '$1 == ENVIRON["FS_ID"] && $3 == ENVIRON["PLAN_SRC"] { print $5; exit }' "${WORK_DIR}/fs_plan")"
+            sample_src="$(FS_ID="${fs_id}" SRC_FS_ID="${src_fs_id}" awk -F '\t' '$1 == ENVIRON["FS_ID"] && $3 == ENVIRON["SRC_FS_ID"] { print $5; exit }' "${WORK_DIR}/fs_plan")"
             if [ -n "${sample_src}" ] && shares_blocks "${sample_src}" "${mount_dir}"; then
                 reflink_pairs="${reflink_pairs}${group_key}|"
-                info "${src} shares a filesystem with ${mount_dir} that supports reflinks: these files take no extra space."
+                info "${src_fs_id} shares a filesystem with ${mount_dir} that supports reflinks: these files take no extra space."
             fi
         fi
     done < "${WORK_DIR}/fs_groups"
 
-    while IFS="$(printf '\t')" read -r fs_id mount_dir src size sample_src; do
+    while IFS="$(printf '\t')" read -r fs_id mount_dir src_fs_id size sample_src; do
         case "${reflink_pairs}" in
-            *"|${src}|${fs_id}|"*) continue ;;
+            *"|${src_fs_id}|${fs_id}|"*) continue ;;
         esac
         printf '%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${size}"
     done < "${WORK_DIR}/fs_plan" > "${WORK_DIR}/fs_needed"
@@ -667,6 +670,49 @@ run_copy() {
 # Checks every archive in a folder: a broken link, an empty file, and a link
 # that ends outside the target root, which the Flatpak build cannot read. A
 # linked archive is judged by the file at the end of the chain.
+# Scans $1 and any accepted internal directory aliases inside $2 for leftover
+# partial files, guarding against symlink loops and external targets.
+scan_partials() {
+    local start_dir="$1" root_real="$2"
+    local queue_file="${WORK_DIR}/partial_queue"
+    local next_file="${WORK_DIR}/partial_queue.next"
+    local entries_file="${WORK_DIR}/partial_entries"
+    local seen="|" cur cur_real entry entry_real
+
+    cur_real="$(real_dir "${start_dir}")"
+    [ -n "${cur_real}" ] || return 0
+    seen="${seen}${cur_real}|"
+    printf '%s\n' "${start_dir}" > "${queue_file}"
+    while [ -s "${queue_file}" ]; do
+        : > "${next_file}"
+        while IFS= read -r cur; do
+            find -H "${cur}" -mindepth 1 -maxdepth 1 2>/dev/null > "${entries_file}"
+            while IFS= read -r entry; do
+                if [ -d "${entry}" ]; then
+                    if [ -L "${entry}" ] && ! dir_stays_inside "${entry}" "${root_real}"; then
+                        continue
+                    fi
+                    entry_real="$(real_dir "${entry}")"
+                    [ -n "${entry_real}" ] || continue
+                    case "${seen}" in
+                        *"|${entry_real}|"*) continue ;;
+                    esac
+                    seen="${seen}${entry_real}|"
+                    printf '%s\n' "${entry}" >> "${next_file}"
+                elif [ -f "${entry}" ]; then
+                    case "$(basename "${entry}")" in
+                        *"${PARTIAL_SUFFIX}."*)
+                            warn "${entry} is left over from an interrupted copy. Delete it and run the setup again."
+                            ;;
+                    esac
+                fi
+            done < "${entries_file}"
+        done < "${queue_file}"
+        mv "${next_file}" "${queue_file}"
+    done
+    rm -f "${queue_file}" "${next_file}" "${entries_file}"
+}
+
 check_archives() {
     local dir="$1" root_real="$2" entry
     find -H "${dir}" -mindepth 1 -maxdepth 1 -iname '*.big' 2>/dev/null > "${WORK_DIR}/archives"
@@ -685,10 +731,7 @@ check_archives() {
             fi
         fi
     done < "${WORK_DIR}/archives"
-    find -H "${dir}" -type f -name "*${PARTIAL_SUFFIX}.*" 2>/dev/null > "${WORK_DIR}/partials"
-    while IFS= read -r entry; do
-        warn "${entry} is left over from an interrupted copy. Delete it and run the setup again."
-    done < "${WORK_DIR}/partials"
+    scan_partials "${dir}" "${root_real}"
     if [ ! -w "${dir}" ]; then
         warn "${dir} is not writable. The Flatpak launcher places generalsx.big in it at every start."
     fi
@@ -706,7 +749,8 @@ detect_language() {
         "SpanishZH.big:spanish" \
         "ChineseZH.big:chinese" \
         "KoreanZH.big:korean" \
-        "PolishZH.big:polish"; do
+        "PolishZH.big:polish" \
+        "German2.big:German2"; do
         archive="${pair%%:*}"
         language="${pair##*:}"
         if [ -n "$(find_ci "${dir}" "${archive}" f)" ]; then

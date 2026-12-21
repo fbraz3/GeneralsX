@@ -525,6 +525,37 @@ assert_equals "Linked source file into dest: exit code" "2" "$STATUS"
 assert_output "Linked source file into dest: reported" "leads into the target"
 assert_equals "Linked source file into dest: target untouched" "old ini" "$(cat "${DEST40}/GeneralsZH/INIZH.big")"
 
+# Test 41: source filename containing a newline is rejected during planning
+SRC41="${TEST_DIR}/source41"
+DEST41="${TEST_DIR}/dest41"
+make_zh_folder "$SRC41"
+printf 'bad' > "${SRC41}/a"$'\n'"b.big"
+run_setup "$HOME5" --from "$SRC41" --dest "$DEST41"
+assert_equals "Newline in source filename: exit code" "1" "$STATUS"
+assert_output "Newline in source filename: reported" "tab or newline"
+
+# Test 42: leftover partial file inside accepted internal directory alias is warned
+HOME42="${TEST_DIR}/home42"
+mkdir -p "${HOME42}/GeneralsX/Store"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME42}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME42}/GeneralsX/Generals"
+printf 'partial' > "${HOME42}/GeneralsX/Store/leftover.setup-assets.partial.abc123"
+ln -s "../Store" "${HOME42}/GeneralsX/GeneralsZH/DataAlias"
+run_setup "$HOME42" --validate
+assert_equals "Partial inside internal alias: exit code" "0" "$STATUS"
+assert_output "Partial inside internal alias: warned" "left over from an interrupted copy"
+
+# Test 43: German2.big fallback is detected when no *ZH language archive exists
+HOME43="${TEST_DIR}/home43"
+mkdir -p "${HOME43}/GeneralsX"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME43}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME43}/GeneralsX/Generals"
+rm -f "${HOME43}/GeneralsX/GeneralsZH/EnglishZH.big"
+printf 'german2' > "${HOME43}/GeneralsX/GeneralsZH/German2.big"
+run_setup "$HOME43" --validate
+assert_equals "German2.big fallback: exit code" "0" "$STATUS"
+assert_output "German2.big fallback: detected" "German2 (German2.big)"
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then
