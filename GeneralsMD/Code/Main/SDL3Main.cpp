@@ -29,7 +29,6 @@
 #ifndef _WIN32
 
 // SYSTEM INCLUDES
-#include <SDL3/SDL.h>
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
@@ -46,9 +45,8 @@
 #include "Common/Debug.h"
 #include "Common/OptionPreferences.h"
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
-#include "SDL3GameEngine.h"
-#include "SDL3Device/SDL3SplashScreen.h"
-#include "AudioDriver/AudioDriver.h"
+#include "Platform/PlatformInput.h"
+#include "Platform/PlatformWindow.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 
 // CRITICAL SECTIONS (Linux needs these too)
@@ -69,11 +67,6 @@ char** __argv = nullptr; ///< global argument vector
 // ApplicationHWnd is declared extern in GeneralsMD/Code/Main/WinMain.h
 // On Linux, we cast SDL_Window* to HWND type for compatibility
 HWND ApplicationHWnd = nullptr;  ///< our application window handle
-
-// GLOBAL SDL3 WINDOW
-// GeneralsX @feature felipebraz 16/02/2026
-// SDL3 window created in main() before GameMain(), stored globally for engine access
-SDL_Window* TheSDL3Window = nullptr;
 
 // GAME TEXT FILE PATHS
 // TheSuperHackers @build felipebraz 13/02/2026
@@ -97,8 +90,7 @@ extern Int GameMain();
 GameEngine *CreateGameEngine(void)
 {
 	fprintf(stderr, "INFO: CreateGameEngine() - Creating SDL3GameEngine for Linux\n");
-	SDL3GameEngine *engine = NEW SDL3GameEngine();
-	return engine;
+	return GeneralsX::Platform::createGameEngine();
 }
 
 /**
@@ -161,56 +153,15 @@ int main(int argc, char* argv[])
 			GeneralsX::Graphics::setConfiguredGraphicsDriver(prefs.getGraphicsDriver().str());
 		}
 
-		// Initialize SDL3 and modular graphics/audio drivers BEFORE creating GameEngine.
-		fprintf(stderr, "INFO: Initializing SDL3 video subsystem...\n");
-		if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-			fprintf(stderr, "FATAL: Failed to initialize SDL3: %s\n", SDL_GetError());
+		GeneralsX::Platform::WindowInitConfig windowConfig;
+		windowConfig.title = "Command & Conquer Generals: Zero Hour";
+		windowConfig.width = 1024;
+		windowConfig.height = 768;
+		windowConfig.initAudioSubsystem = true;
+		windowConfig.preInitDrivers = true;
+		windowConfig.showSplashOnInit = true;
+		if (!GeneralsX::Platform::initializeWindow(windowConfig, reinterpret_cast<void **>(&ApplicationHWnd))) {
 			return 1;
-		}
-
-		GeneralsX::Graphics::preInitGraphicsDriver();
-		GeneralsX::Audio::preInitAudioDriver();
-
-		// Create SDL3 window using flags provided by the active graphics driver
-		fprintf(stderr, "INFO: Creating SDL3 window (graphics driver: %s)...\n",
-			GeneralsX::Graphics::getActiveGraphicsDriverName());
-		Uint32 windowFlags = GeneralsX::Graphics::getActiveGraphicsWindowFlags();
-		if (windowFlags == 0u) {
-			windowFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
-		}
-		const GeneralsX::Graphics::GraphicsDriverCaps &gfxCaps = GeneralsX::Graphics::getActiveGraphicsDriverCaps();
-		TheSDL3Window = SDL_CreateWindow(
-			"Command & Conquer Generals: Zero Hour",
-			1024, 768,  // Default resolution
-			windowFlags
-		);
-
-		if (!TheSDL3Window) {
-			fprintf(stderr, "FATAL: Failed to create SDL3 window: %s\n", SDL_GetError());
-			SDL_Quit();
-			return 1;
-		}
-
-		// Pin initial placement to the OS primary display while the window is still hidden.
-		if (gfxCaps.supportsWindowPositioning) {
-			const SDL_DisplayID primaryDisplay = SDL_GetPrimaryDisplay();
-			if (primaryDisplay != 0) {
-				const int centered = SDL_WINDOWPOS_CENTERED_DISPLAY(primaryDisplay);
-				if (!SDL_SetWindowPosition(TheSDL3Window, centered, centered)) {
-					// Wayland refuses programmatic positioning and lets the compositor place the window.
-					fprintf(stderr, "WARNING: SDL_SetWindowPosition(primary display) failed: %s\n", SDL_GetError());
-				}
-			} else {
-				fprintf(stderr, "WARNING: SDL_GetPrimaryDisplay failed: %s\n", SDL_GetError());
-			}
-		}
-
-		// Store window handle globally (cast SDL_Window* to HWND for compatibility)
-		GeneralsX::Graphics::setSDLWindow(TheSDL3Window);
-		ApplicationHWnd = (HWND)TheSDL3Window;
-		fprintf(stderr, "INFO: SDL3 window created successfully\n");
-		if (gfxCaps.supportsSplashScreen) {
-			gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
 		}
 		}
 
@@ -228,13 +179,7 @@ int main(int argc, char* argv[])
 	}
 
 	// Cleanup SDL3 resources
-	GeneralsX::Graphics::setSDLWindow(nullptr);
-	if (TheSDL3Window) {
-		SDL_DestroyWindow(TheSDL3Window);
-		TheSDL3Window = nullptr;
-		ApplicationHWnd = nullptr;
-	}
-	SDL_Quit();
+	GeneralsX::Platform::shutdownWindow(reinterpret_cast<void **>(&ApplicationHWnd));
 
 	// GeneralsX @bugfix BenderAI 14/02/2026 Cleanup Version singleton
 	if (TheVersion) {

@@ -25,5 +25,30 @@ target_link_libraries(corei_gx_platform_public INTERFACE
     core_gx_platform_os
 )
 
-# Private implementation target (populated with SDL3 windowing/input sources in Phase 2)
+# Private SDL3 implementation target (compiled inside each game's GameEngineDevice context)
 add_library(corei_gx_platform_private INTERFACE)
+
+if(SAGE_USE_SDL3 OR NOT WIN32)
+    target_include_directories(corei_gx_platform_private INTERFACE
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Include
+    )
+    target_sources(corei_gx_platform_private INTERFACE
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Include/SDL3Platform/SDL3GameEngine.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Include/SDL3Platform/SDL3Keyboard.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Include/SDL3Platform/SDL3Mouse.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Include/SDL3Platform/SDL3SplashScreen.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3Window.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3GameEngine.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3Keyboard.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3Mouse.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3PlatformFactory.cpp
+    )
+    if(EMSCRIPTEN)
+        target_sources(corei_gx_platform_private INTERFACE
+            ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3EmscriptenBridge.cpp
+        )
+    endif()
+    if(SAGE_USE_SDL3)
+        target_link_libraries(corei_gx_platform_private INTERFACE sdl3lib)
+    endif()
+endif()
