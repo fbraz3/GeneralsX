@@ -700,9 +700,9 @@ scan_partials() {
 }
 
 check_archives() {
-    local dir="$1" root_real="$2" entry
-    find -H "${dir}" -mindepth 1 -maxdepth 1 -iname '*.big' 2>/dev/null > "${WORK_DIR}/archives"
-    while IFS= read -r entry; do
+    local dir="$1" root_real="$2" entry base_name lower_name seen_names="|"
+    find -H "${dir}" -mindepth 1 -maxdepth 1 -iname '*.big' -print0 2>/dev/null > "${WORK_DIR}/archives"
+    while IFS= read -r -d '' entry; do
         if [ -L "${entry}" ] && [ ! -e "${entry}" ]; then
             fail "${entry} is a broken link."
             continue
@@ -716,22 +716,18 @@ check_archives() {
                 fail "${entry} is a link to a file outside ${DEST_ROOT}. The Flatpak build cannot read it. Use a real copy."
             fi
         fi
+        base_name="$(basename "${entry}")"
+        lower_name="$(printf '%s.' "${base_name}" | tr '[:upper:]' '[:lower:]')"
+        lower_name="${lower_name%.}"
+        case "${seen_names}" in
+            *"|${lower_name}|"*)
+                fail "${entry} has the same name apart from letter case as another archive in ${dir}. Remove the old one so the engine does not load the wrong archive."
+                ;;
+            *)
+                seen_names="${seen_names}${lower_name}|"
+                ;;
+        esac
     done < "${WORK_DIR}/archives"
-    awk '
-        {
-            n = split($0, parts, "/")
-            name = tolower(parts[n])
-            if (name in seen) {
-                printf "%s\t%s\n", seen[name], $0
-            } else {
-                seen[name] = $0
-            }
-        }
-    ' "${WORK_DIR}/archives" > "${WORK_DIR}/dup_archives"
-    while IFS="$(printf '\t')" read -r first second; do
-        [ -n "${first}" ] || continue
-        fail "${first} and ${second} have the same name apart from letter case. Remove the old one so the engine does not load the wrong archive."
-    done < "${WORK_DIR}/dup_archives"
     scan_partials "${dir}" "${root_real}"
     if [ ! -w "${dir}" ]; then
         warn "${dir} is not writable. The Flatpak launcher places generalsx.big in it at every start."
@@ -859,9 +855,11 @@ print_result() {
         "${home_real}/.local/share/GeneralsX")
             if [ -n "${VALID_ZH}" ] && { [ -d "${HOME}/GeneralsX/GeneralsZH" ] || [ -d "${HOME}/GeneralsX/GeneralsMD" ]; }; then
                 shadowed=1
-            elif [ -z "${VALID_ZH}" ] && [ -d "${HOME}/GeneralsX/Generals" ]; then
+            fi
+            if [ -n "${VALID_BASE}" ] && [ -d "${HOME}/GeneralsX/Generals" ]; then
                 shadowed=1
-            else
+            fi
+            if [ "${shadowed}" -eq 0 ]; then
                 default_root=1
             fi
             ;;

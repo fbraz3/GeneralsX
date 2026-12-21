@@ -565,6 +565,25 @@ run_setup "$HOME44" --validate --dest "${HOME44}/.local/share/GeneralsX"
 assert_equals "Shadowed XDG-data root: exit code" "0" "$STATUS"
 assert_output "Shadowed XDG-data root: explicit ZH env hint" "--env=CNC_GENERALS_ZH_PATH=\"${HOME44}/.local/share/GeneralsX/GeneralsZH\""
 
+# Test 45: distinct newline-containing .big names do not collide during --validate
+HOME45="${TEST_DIR}/home45"
+mkdir -p "${HOME45}/GeneralsX"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME45}/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME45}/GeneralsX/Generals"
+printf 'a' > "${HOME45}/GeneralsX/GeneralsZH/Alpha"$'\n'"Shared.big"
+printf 'b' > "${HOME45}/GeneralsX/GeneralsZH/Beta"$'\n'"Shared.big"
+run_setup "$HOME45" --validate
+assert_equals "Newline .big names no false collision: exit code" "0" "$STATUS"
+
+# Test 46: XDG-data root prints explicit base env hint when ~/GeneralsX/Generals shadows it
+HOME46="${TEST_DIR}/home46"
+mkdir -p "${HOME46}/GeneralsX/Generals" "${HOME46}/.local/share/GeneralsX"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME46}/.local/share/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME46}/.local/share/GeneralsX/Generals"
+run_setup "$HOME46" --validate --dest "${HOME46}/.local/share/GeneralsX"
+assert_equals "Shadowed XDG-data base root: exit code" "0" "$STATUS"
+assert_output "Shadowed XDG-data base root: explicit base env hint" "--env=CNC_GENERALS_PATH=\"${HOME46}/.local/share/GeneralsX/Generals\""
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then
