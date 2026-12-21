@@ -717,6 +717,21 @@ check_archives() {
             fi
         fi
     done < "${WORK_DIR}/archives"
+    awk '
+        {
+            n = split($0, parts, "/")
+            name = tolower(parts[n])
+            if (name in seen) {
+                printf "%s\t%s\n", seen[name], $0
+            } else {
+                seen[name] = $0
+            }
+        }
+    ' "${WORK_DIR}/archives" > "${WORK_DIR}/dup_archives"
+    while IFS="$(printf '\t')" read -r first second; do
+        [ -n "${first}" ] || continue
+        fail "${first} and ${second} have the same name apart from letter case. Remove the old one so the engine does not load the wrong archive."
+    done < "${WORK_DIR}/dup_archives"
     scan_partials "${dir}" "${root_real}"
     if [ ! -w "${dir}" ]; then
         warn "${dir} is not writable. The Flatpak launcher places generalsx.big in it at every start."
@@ -827,7 +842,7 @@ validate_layout() {
 
 print_result() {
     local home_real default_root=0 app="com.fbraz3.GeneralsXZH" binary="GeneralsXZH"
-    local env_native="" env_flatpak=""
+    local env_native="" env_flatpak="" shadowed=0
     if [ -z "${VALID_ZH}" ]; then
         app="com.fbraz3.GeneralsX"
         binary="GeneralsX"
@@ -840,7 +855,16 @@ print_result() {
     info "Result: ready, with ${WARNINGS} warning(s)."
     home_real="$(real_dir "${HOME}")"
     case "$(real_dir "${DEST_ROOT}")" in
-        "${home_real}/GeneralsX" | "${home_real}/.local/share/GeneralsX") default_root=1 ;;
+        "${home_real}/GeneralsX") default_root=1 ;;
+        "${home_real}/.local/share/GeneralsX")
+            if [ -n "${VALID_ZH}" ] && { [ -d "${HOME}/GeneralsX/GeneralsZH" ] || [ -d "${HOME}/GeneralsX/GeneralsMD" ]; }; then
+                shadowed=1
+            elif [ -z "${VALID_ZH}" ] && [ -d "${HOME}/GeneralsX/Generals" ]; then
+                shadowed=1
+            else
+                default_root=1
+            fi
+            ;;
     esac
     info ""
     if [ "${default_root}" -eq 1 ]; then
@@ -861,7 +885,11 @@ print_result() {
             env_native="${env_native}CNC_GENERALS_PATH=\"${q_base}\" "
             env_flatpak="${env_flatpak}--env=CNC_GENERALS_PATH=\"${q_base}\" "
         fi
-        info "${DEST_ROOT} is not a folder GeneralsX looks in by default. Point the game at it:"
+        if [ "${shadowed}" -eq 1 ]; then
+            info "${home_real}/GeneralsX also exists and the launcher prefers it. Point the game at this copy:"
+        else
+            info "${DEST_ROOT} is not a folder GeneralsX looks in by default. Point the game at it:"
+        fi
         info "  ${env_native}./${binary}"
         info "The Flatpak build also needs access to the folder:"
         info "  flatpak run --filesystem=\"$(shell_dq "${DEST_ROOT}")\" ${env_flatpak}${app}"

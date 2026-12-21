@@ -556,6 +556,15 @@ run_setup "$HOME43" --validate
 assert_equals "German2.big fallback: exit code" "0" "$STATUS"
 assert_output "German2.big fallback: detected" "German2 (German2.big)"
 
+# Test 44: XDG-data root prints explicit env hints when ~/GeneralsX shadows it
+HOME44="${TEST_DIR}/home44"
+mkdir -p "${HOME44}/GeneralsX/GeneralsZH" "${HOME44}/.local/share/GeneralsX"
+cp -R "${HOME1}/GeneralsX/GeneralsZH" "${HOME44}/.local/share/GeneralsX/GeneralsZH"
+cp -R "${HOME1}/GeneralsX/Generals" "${HOME44}/.local/share/GeneralsX/Generals"
+run_setup "$HOME44" --validate --dest "${HOME44}/.local/share/GeneralsX"
+assert_equals "Shadowed XDG-data root: exit code" "0" "$STATUS"
+assert_output "Shadowed XDG-data root: explicit ZH env hint" "--env=CNC_GENERALS_ZH_PATH=\"${HOME44}/.local/share/GeneralsX/GeneralsZH\""
+
 echo ""
 echo "Passed: ${pass_count}, failed: ${fail_count}"
 if [ "$fail_count" -gt 0 ]; then
