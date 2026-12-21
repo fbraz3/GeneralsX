@@ -581,8 +581,8 @@ shares_blocks() {
 }
 
 run_copy() {
-    local size src dst rel available_kb needed_kb mount_dir fs_id src_fs_id sample_src group_key
-    local reflink_pairs="|" fs_seen="|" fs_bytes fs_dir
+    local size src dst rel available_kb needed_kb mount_dir fs_id
+    local fs_seen="|" fs_bytes reflink_count=0
 
     if [ "${COUNT_COPY}" -eq 0 ]; then
         info "Nothing to copy: ${COUNT_SKIP} file(s) are already in place."
@@ -602,41 +602,27 @@ run_copy() {
     mkdir -p "${DEST_ROOT}" || die 1 "Cannot create ${DEST_ROOT}."
 
     # A reflink copy shares the data blocks with the source, so it is instant
-    # and needs no free space. Group planned bytes by actual destination
-    # filesystem (including nested mounts) and source file's actual filesystem
-    # (so linked files on another drive are probed separately).
+    # and needs no free space. Probe each planned file individually so differing
+    # checksum policies (e.g. COW vs NOCOW on btrfs) or linked files on another
+    # filesystem never inherit another file's exemption.
     CP_REFLINK=0
     case "$(cp --help 2>/dev/null)" in
         *--reflink*) CP_REFLINK=1 ;;
     esac
-    : > "${WORK_DIR}/fs_plan"
+    : > "${WORK_DIR}/fs_needed"
     while IFS="$(printf '\t')" read -r size src dst rel; do
         mount_dir="$(existing_parent "$(dirname "${dst}/${rel}")")"
+        if [ "${CP_REFLINK}" -eq 1 ] && shares_blocks "${src}/${rel}" "${mount_dir}"; then
+            reflink_count=$((reflink_count + 1))
+            continue
+        fi
         fs_id="$(df -Pk "${mount_dir}" 2>/dev/null | awk 'NR == 2 { print $1 }')"
         [ -n "${fs_id}" ] || fs_id="default"
-        src_fs_id="$(df -Pk "${src}/${rel}" 2>/dev/null | awk 'NR == 2 { print $1 }')"
-        [ -n "${src_fs_id}" ] || src_fs_id="${src}"
-        printf '%s\t%s\t%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${src_fs_id}" "${size}" "${src}/${rel}" >> "${WORK_DIR}/fs_plan"
+        printf '%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${size}" >> "${WORK_DIR}/fs_needed"
     done < "${WORK_DIR}/plan"
-
-    cut -f 1,2,3 "${WORK_DIR}/fs_plan" | sort -u > "${WORK_DIR}/fs_groups"
-    while IFS="$(printf '\t')" read -r fs_id mount_dir src_fs_id; do
-        group_key="${src_fs_id}|${fs_id}"
-        if [ "${CP_REFLINK}" -eq 1 ]; then
-            sample_src="$(FS_ID="${fs_id}" SRC_FS_ID="${src_fs_id}" awk -F '\t' '$1 == ENVIRON["FS_ID"] && $3 == ENVIRON["SRC_FS_ID"] { print $5; exit }' "${WORK_DIR}/fs_plan")"
-            if [ -n "${sample_src}" ] && shares_blocks "${sample_src}" "${mount_dir}"; then
-                reflink_pairs="${reflink_pairs}${group_key}|"
-                info "${src_fs_id} shares a filesystem with ${mount_dir} that supports reflinks: these files take no extra space."
-            fi
-        fi
-    done < "${WORK_DIR}/fs_groups"
-
-    while IFS="$(printf '\t')" read -r fs_id mount_dir src_fs_id size sample_src; do
-        case "${reflink_pairs}" in
-            *"|${src_fs_id}|${fs_id}|"*) continue ;;
-        esac
-        printf '%s\t%s\t%s\n' "${fs_id}" "${mount_dir}" "${size}"
-    done < "${WORK_DIR}/fs_plan" > "${WORK_DIR}/fs_needed"
+    if [ "${reflink_count}" -gt 0 ]; then
+        info "${reflink_count} file(s) can share blocks via reflinks and take no extra space."
+    fi
 
     while IFS="$(printf '\t')" read -r fs_id mount_dir size; do
         case "${fs_seen}" in
