@@ -844,6 +844,22 @@ void TextureLoader::Flush_Pending_Load_Tasks()
 			done = _BackgroundQueue.Is_Empty() && _ForegroundQueue.Is_Empty();
 		}
 
+		// GeneralsX @bugfix fbraz 14/12/2026 On POSIX/macOS (_UNIX), ThreadClass::Execute() is a no-op so _TextureLoadThread is not running; drain _BackgroundQueue synchronously to avoid an infinite loop.
+		if (!_TextureLoadThread.Is_Running()) {
+			for (;;) {
+				TextureLoadTaskClass *task = nullptr;
+				{
+					FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
+					task = _BackgroundQueue.Pop_Front();
+				}
+				if (task == nullptr) {
+					break;
+				}
+				task->Load();
+				_ForegroundQueue.Push_Back(task);
+			}
+		}
+
 		// exit loop if no entries in list
 		if (done) {
 			break;
@@ -970,7 +986,13 @@ void TextureLoader::Begin_Load_And_Queue(TextureLoadTaskClass *task)
 		// without actually listing the reasons. I suspect
 		// it has something to do with visually important textures,
 		// like those in the foreground, starting their load last.
-		_BackgroundQueue.Push_Front(task);
+		// GeneralsX @bugfix fbraz 14/12/2026 Load synchronously when the background loader thread is not running (e.g. POSIX/_UNIX) instead of leaving tasks stranded in _BackgroundQueue.
+		if (_TextureLoadThread.Is_Running()) {
+			_BackgroundQueue.Push_Front(task);
+		} else {
+			task->Load();
+			_ForegroundQueue.Push_Back(task);
+		}
 	} else {
 		// unable to load.
 		if (task->Peek_Texture() != nullptr)

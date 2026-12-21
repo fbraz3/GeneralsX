@@ -137,7 +137,8 @@ void PopupReplayInit( WindowLayout *layout, void *userData )
 	DEBUG_ASSERTCRASH( listboxGames != nullptr, ("PopupReplayInit - Unable to find games listbox") );
 
 	// populate the listbox with the save games on disk
-	PopulateReplayFileListbox(listboxGames, TheRecorder->getReplayDir());
+	// GeneralsX @feature Captain97r 12/12/2026 Save the last replay in its original directory, even after returning to the shell.
+	PopulateReplayFileListbox(listboxGames, TheRecorder->getRecordingDir());
 
 	GameWindow *textEntryReplayName = TheWindowManager->winGetWindowFromId( parent, textEntryReplayNameKey );
 	GadgetTextEntrySetText(textEntryReplayName, UnicodeString::TheEmptyString);
@@ -250,7 +251,7 @@ static void saveReplay( UnicodeString filename )
 		translated.translate(filename);
 	}
 
-	AsciiString fullPath = TheRecorder->getReplayDir();
+	AsciiString fullPath = TheRecorder->getRecordingDir();
 	fullPath.concat(translated);
 	fullPath.concat(TheRecorder->getReplayExtention());
 
@@ -270,7 +271,7 @@ void reallySaveReplay()
 	AsciiString filename = replayPath.c_str();
 
 	AsciiString oldFilename;
-	oldFilename = TheRecorder->getReplayDir();
+	oldFilename = TheRecorder->getRecordingDir();
 	oldFilename.concat(LastReplayFileName.c_str());
 	oldFilename.concat(TheRecorder->getReplayExtention());
 
@@ -298,7 +299,7 @@ void reallySaveReplay()
 			DEBUG_ASSERTCRASH( listboxGames != nullptr, ("reallySaveReplay - Unable to find games listbox") );
 
 			// populate the listbox with the save games on disk
-			PopulateReplayFileListbox(listboxGames, TheRecorder->getReplayDir());
+			PopulateReplayFileListbox(listboxGames, TheRecorder->getRecordingDir());
 			return;
 		}
 	}
@@ -325,7 +326,7 @@ void reallySaveReplay()
 	DEBUG_ASSERTCRASH( listboxGames != nullptr, ("reallySaveReplay - Unable to find games listbox") );
 
 	// populate the listbox with the save games on disk
-	PopulateReplayFileListbox(listboxGames, TheRecorder->getReplayDir());
+	PopulateReplayFileListbox(listboxGames, TheRecorder->getRecordingDir());
 
 	ShowReplaySavedPopup(TRUE);
 	s_fileSavePopupStartTime = timeGetTime();

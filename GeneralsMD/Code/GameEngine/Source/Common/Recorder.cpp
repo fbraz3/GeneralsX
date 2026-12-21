@@ -51,6 +51,7 @@
 #include "Common/RandomValue.h"
 #include "Common/CRCDebug.h"
 #include "Common/OptionPreferences.h"
+#include "Common/GameState.h"
 #include "Common/version.h"
 #include <Utility/bit_adapter.h>
 
@@ -71,7 +72,8 @@ extern NGMPGame* TheNGMPGame;
 constexpr const UnsignedInt replayBufferBytes = 8192;
 
 // GeneralsX @feature Captain97r 26/11/2026 Use the build-specific replay signature, storage directory, and CRC interval for its simulation clock.
-Int REPLAY_CRC_INTERVAL = GameInfo::defaultCRCInterval;
+// GeneralsX @feature Captain97r 12/12/2026 Zero requests the current world's interval. Explicit command-line intervals remain in ticks.
+Int REPLAY_CRC_INTERVAL = 0;
 
 const char *replayExtention = ".rep";
 const char *lastReplayFileName = "00000000";	// a name the user is unlikely to ever type, but won't cause panic & confusion
@@ -491,7 +493,6 @@ void RecorderClass::updateRecord()
 	while (msg != nullptr) {
 		if (msg->getType() == GameMessage::MSG_NEW_GAME &&
 			 msg->getArgument(0)->integer != GAME_SHELL &&
-			 msg->getArgument(0)->integer != GAME_SINGLE_PLAYER && // Due to the massive amount of scripts that use <local player> in GC and single player, replays have been cut for them.
 			 msg->getArgument(0)->integer != GAME_NONE)
 		{
 			const GameMode originalGameMode = (GameMode)msg->getArgument(0)->integer;
@@ -507,7 +508,11 @@ void RecorderClass::updateRecord()
 			if (msg->getArgumentCount() >= 4)
 				maxFPS = msg->getArgument(3)->integer;
 
-			startRecording(diff, originalGameMode, rankPoints, maxFPS);
+			// GeneralsX @bugfix Captain97r 20/12/2026 Dispatch uses this rate even when the replay cannot be opened.
+			m_recordingSimulationRate = TheGameState->takeNewGameSimulationRate(originalGameMode);
+			// Zero Hour campaign and challenge scripts use <local player>, so these games still skip recording.
+			if (originalGameMode != GAME_SINGLE_PLAYER)
+				startRecording(diff, originalGameMode, rankPoints, maxFPS);
 		} else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) {
 			if (m_file != nullptr) {
 				lastFrame = -1;
@@ -547,7 +552,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 	m_mode = RECORDERMODETYPE_RECORD;
 	m_originalGameMode = originalGameMode;
 
-	AsciiString filepath = getReplayDir();
+	AsciiString filepath = getRecordingDir();
 
 	// We have to make sure the replay dir exists.
 	TheFileSystem->createDirectory(filepath);
@@ -561,7 +566,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 		return;
 	}
 	// TheSuperHackers @info the null terminator needs to be ignored to maintain retail replay file layout
-	m_file->writeFormat("%s", SimulationFileProfile::replaySignature);
+	m_file->writeFormat("%s", SimulationFileProfile::replaySignatureForRate(m_recordingSimulationRate));
 
 	//
 	// save space for stats to be filled in.
@@ -641,7 +646,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 	{
     if(TheSkirmishGameInfo)
     {
-			TheSkirmishGameInfo->setCRCInterval(REPLAY_CRC_INTERVAL);
+			TheSkirmishGameInfo->setCRCInterval(REPLAY_CRC_INTERVAL, GameInfo::crcIntervalForRate(m_recordingSimulationRate));
       theSlotList = GameInfoToAsciiString(TheSkirmishGameInfo);
       DEBUG_LOG(("GameInfo String: %s",theSlotList.str()));
 			localIndex = 0;
@@ -649,7 +654,7 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
     else
     {
 		  // single player.  format the generic (empty) slotlist
-			m_gameInfo.setCRCInterval(REPLAY_CRC_INTERVAL);
+			m_gameInfo.setCRCInterval(REPLAY_CRC_INTERVAL, GameInfo::crcIntervalForRate(m_recordingSimulationRate));
 		  theSlotList = GameInfoToAsciiString(&m_gameInfo);
     }
 	}
@@ -732,9 +737,10 @@ void RecorderClass::stopRecording() {
 
 		// GeneralsX @feature fbraz3 04/10/2026 Upload replay to NGMP storage on game end
 #if defined(SAGE_USE_NGMP)
-		if (TheNGMPGame != nullptr)
+		// GeneralsX @bugfix Captain97r 20/12/2026 A previous online lobby can still exist when a skirmish ends.
+		if (m_originalGameMode == GAME_INTERNET && TheNGMPGame != nullptr)
 		{
-			AsciiString absoluteReplayPath = getReplayDir();
+			AsciiString absoluteReplayPath = getRecordingDir();
 			absoluteReplayPath.concat(m_fileName);
 			if (!absoluteReplayPath.endsWith(getReplayExtention())) {
 				absoluteReplayPath.concat(getReplayExtention());
@@ -760,7 +766,7 @@ void RecorderClass::archiveReplay(AsciiString fileName)
 	archiveFileName.format("%04d%02d%02d_%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 
 	AsciiString extension = getReplayExtention();
-	AsciiString sourcePath = getReplayDir();
+	AsciiString sourcePath = getRecordingDir();
 	sourcePath.concat(fileName);
 
 	if (!sourcePath.endsWith(extension))
@@ -1789,14 +1795,14 @@ AsciiString RecorderClass::getReplayPathForRead(const AsciiString& filenameOrPat
 /**
  * returns the directory that holds the archived replay files.
  */
-AsciiString RecorderClass::getReplayArchiveDir()
+AsciiString RecorderClass::getReplayArchiveDir() const
 {
 	AsciiString tmp = TheGlobalData->getPath_UserData();
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows so archived replays are stored in the actual directory.
 	tmp.concat("ArchivedReplays");
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
-	tmp.concat("60Hz");
-#endif
+	// GeneralsX @feature Captain97r 12/12/2026 Archive the last game alongside other recordings of the same rate.
+	if (m_recordingSimulationRate == 60)
+		tmp.concat("60Hz");
 #ifdef _WIN32
 	tmp.concat('\\');
 #else

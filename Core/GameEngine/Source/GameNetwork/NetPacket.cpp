@@ -967,7 +967,8 @@ void NetPacket::readGameMessageArgumentFromPacket(GameMessageArgumentDataType ty
 		break;
 
 	case ARGUMENTDATATYPE_WIDECHAR:
-		WideChar c;
+		// GeneralsX @bugfix khiziresmars 19/12/2026 Wide char arguments are fixed 2-byte code units on the wire.
+		network::NetWideChar c;
 		memcpy(&c, data + i, sizeof(c));
 		i += sizeof(c);
 		arg.wChar = c;
@@ -1197,8 +1198,14 @@ NetCommandMsg * NetPacket::readDisconnectChatMessage(UnsignedByte *data, Int &i)
 	UnsignedByte length;
 	memcpy(&length, data + i, sizeof(UnsignedByte));
 	++i;
-	memcpy(text, data + i, length * sizeof(WideChar));
-	i += length * sizeof(WideChar);
+	// GeneralsX @bugfix khiziresmars 19/12/2026 Chat text is fixed 2-byte code units on the wire, see network::writeStringWithoutNull.
+	for (Int c = 0; c < length; ++c)
+	{
+		network::NetWideChar unit;
+		memcpy(&unit, data + i, sizeof(unit));
+		i += sizeof(unit);
+		text[c] = unit;
+	}
 	text[length] = 0;
 
 	UnicodeString unitext;
@@ -1221,8 +1228,14 @@ NetCommandMsg * NetPacket::readChatMessage(UnsignedByte *data, Int &i) {
 	Int playerMask;
 	memcpy(&length, data + i, sizeof(UnsignedByte));
 	++i;
-	memcpy(text, data + i, length * sizeof(WideChar));
-	i += length * sizeof(WideChar);
+	// GeneralsX @bugfix khiziresmars 19/12/2026 Chat text is fixed 2-byte code units on the wire, see network::writeStringWithoutNull.
+	for (Int c = 0; c < length; ++c)
+	{
+		network::NetWideChar unit;
+		memcpy(&unit, data + i, sizeof(unit));
+		i += sizeof(unit);
+		text[c] = unit;
+	}
 	text[length] = 0;
 	memcpy(&playerMask, data + i, sizeof(Int));
 	i += sizeof(Int);

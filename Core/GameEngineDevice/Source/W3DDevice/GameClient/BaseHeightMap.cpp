@@ -227,6 +227,9 @@ BaseHeightMapRenderObjClass::~BaseHeightMapRenderObjClass()
 
 	delete [] m_shoreLineSortInfos;
 	m_shoreLineSortInfos = nullptr;
+
+	if (TheTerrainRenderObject == this)
+		TheTerrainRenderObject = nullptr;
 }
 
 //=============================================================================
@@ -2261,6 +2264,14 @@ void BaseHeightMapRenderObjClass::Notify_Added(SceneClass * scene)
 {
 	RenderObjClass::Notify_Added(scene);
 	scene->Register(this,SceneClass::ON_FRAME_UPDATE);
+}
+
+// GeneralsX @bugfix fbraz 15/12/2026 Unregister terrain from SceneClass::ON_FRAME_UPDATE when removed from a scene so previous maps do not remain in UpdateList and shadow newly loaded maps.
+void BaseHeightMapRenderObjClass::Notify_Removed(SceneClass * scene)
+{
+	if (scene)
+		scene->Unregister(this, SceneClass::ON_FRAME_UPDATE);
+	RenderObjClass::Notify_Removed(scene);
 }
 
 //=============================================================================

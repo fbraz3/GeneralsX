@@ -16,20 +16,20 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 ## Architecture
 | Layer   | Technology          | Replaces                     |
 |---------|---------------------|------------------------------|
-| Graphics| Modular `Core/Drivers/Graphics/` (D3D11, DXVK, Metal, Vulkan, OpenGL 3.3, d3d8to9, WebGPU, WebGL2, Null) | DirectX 8 (d3d8.dll) |
+| Graphics| Modular `Core/GeneralsX/Drivers/Graphics/` (D3D11, DXVK, Metal, Vulkan, OpenGL 3.3, d3d8to9, WebGPU, WebGL2, Null) | DirectX 8 (d3d8.dll) |
 | Windowing| SDL3               | Win32 API                    |
-| Audio   | MiniAudio (modular `Core/Drivers/Audio/`) | Miles Sound System |
+| Audio   | MiniAudio (modular `Core/GeneralsX/Drivers/Audio/`) | Miles Sound System |
 | Video   | FFmpeg              | Bink Video (intro/videos)    |
 | Platform| SDL3 + libc / Emscripten | Win32 POSIX calls       |
 
 **CRITICAL**: Platform code must be isolated to `Core/GameEngineDevice/` and `Core/Libraries/Source/Platform/`. No native Win32/Cocoa/X11 calls in game logic.
-**Web/WASM Exception**: The Emscripten WebAssembly targets (`webgpu` / `webgl2` presets) are an explicit exception to "everything in `Core/`": they implement `IGfxBackend` via `Core/Drivers/Graphics/WebGPU/` and `Core/Drivers/Graphics/WebGL/` (plus `Core/GameEngineDevice/Source/WebGPUDevice/` and `core_emscripten_bridge`) and host the browser Vite/TypeScript frontend + static server config under `web/`.
+**Web/WASM Exception**: The Emscripten WebAssembly targets (`webgpu` / `webgl2` presets) are an explicit exception to "everything in `Core/`": they implement `IGfxBackend` via `Core/GeneralsX/Drivers/Graphics/WebGPU/` and `Core/GeneralsX/Drivers/Graphics/WebGL/` (plus `Core/GameEngineDevice/Source/WebGPUDevice/` and `core_emscripten_bridge`) and host the browser Vite/TypeScript frontend + static server config under `web/`.
 
 ## Golden Rules
 1. **Single codebase** – Linux, macOS, and WebAssembly/WebGPU build from same source
 2. **SDL3 everywhere** – No native platform calls in game code
-3. **Modular Graphics Drivers (`Core/Drivers/Graphics/`)** – Cross-platform graphics stack isolated behind `GraphicsDriverDescriptor`, `IGfxBackend`, and `core_gfx_d3d8_frontend` under `Core/Drivers/Graphics/` (`D3D11` primary on Windows x64, `Metal` primary on macOS, `Vulkan` 1.1+ primary on Linux, `DXVK` fallback on Linux/macOS, `OpenGL` 3.3 Core fallback on Linux, `D3D8To9` fallback on Windows x64, `D3D8Native` on Win32, `WebGPU` + `WebGL2` on Emscripten, and `Null`), selectable at runtime via `-graphicsDriver <id>`, `GENERALSX_GRAPHICS_DRIVER`, `Options.ini`, or the Options UI (`GeneralsXMenu`). Game code and `WW3D2` must never include backend headers or branch on `#ifdef SAGE_GFX_*` — see [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md).
-4. **MiniAudio backend (modular `Core/Drivers/Audio/`)** – Cross-platform audio stack isolated behind `AudioManager`, `GeneralsX::Audio::IAudioStream`, and `AudioDriver` factory interfaces under `Core/Drivers/Audio/` (`Miniaudio`, `OpenAL`, `Null`). MiniAudio is the primary and stable audio backend for all platforms; OpenAL is legacy/deprecated. Game code must never include backend headers directly — see [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md).
+3. **Modular Graphics Drivers (`Core/GeneralsX/Drivers/Graphics/`)** – Cross-platform graphics stack isolated behind `GraphicsDriverDescriptor`, `IGfxBackend`, and `core_gfx_d3d8_frontend` under `Core/GeneralsX/Drivers/Graphics/` (`D3D11` primary on Windows x64, `Metal` primary on macOS, `Vulkan` 1.1+ primary on Linux, `DXVK` fallback on Linux/macOS, `OpenGL` 3.3 Core fallback on Linux, `D3D8To9` fallback on Windows x64, `D3D8Native` on Win32, `WebGPU` + `WebGL2` on Emscripten, and `Null`), selectable at runtime via `-graphicsDriver <id>`, `GENERALSX_GRAPHICS_DRIVER`, `Options.ini`, or the Options UI (`GeneralsXMenu`). Game code and `WW3D2` must never include backend headers or branch on `#ifdef SAGE_GFX_*` — see [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md).
+4. **MiniAudio backend (modular `Core/GeneralsX/Drivers/Audio/`)** – Cross-platform audio stack isolated behind `AudioManager`, `GeneralsX::Audio::IAudioStream`, and `AudioDriver` factory interfaces under `Core/GeneralsX/Drivers/Audio/` (`Miniaudio`, `OpenAL`, `Null`). MiniAudio is the primary and stable audio backend for all platforms; OpenAL is legacy/deprecated. Game code must never include backend headers directly — see [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md).
 5. **64-bit native** – x86_64 only (32-bit via VC6 upstream)
 6. **Retail compatibility** – Original replays and mods must work
 7. **Determinism** – Rendering/audio changes must not affect gameplay logic
@@ -84,10 +84,15 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
     ```bash
     ./scripts/build/linux/docker-build-linux-generals.sh linux64-deploy
     ```
+*   **Build WorldBuilderX**:
+    ```bash
+    ./scripts/build/linux/docker-build-linux-worldbuilder.sh linux64-deploy
+    ```
 *   **Flatpak Bundle Packaging**:
     ```bash
-    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy Generals    # Base game
-    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy GeneralsMD  # Zero Hour
+    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy Generals       # Base game
+    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy GeneralsMD     # Zero Hour
+    ./scripts/build/linux/build-linux-flatpak.sh linux64-deploy WorldBuilderX  # Map editor
     ```
 *   **Optional MinGW Windows Cross-build**:
     ```bash
@@ -124,8 +129,9 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
     ```
 *   **App Bundle Packaging**:
     ```bash
-    ./scripts/build/macos/bundle-macos-generals.sh  # Generals Mac app bundle
-    ./scripts/build/macos/bundle-macos-zh.sh        # Generals Zero Hour Mac app bundle
+    ./scripts/build/macos/bundle-macos-generals.sh      # Generals Mac app bundle
+    ./scripts/build/macos/bundle-macos-zh.sh            # Generals Zero Hour Mac app bundle
+    ./scripts/build/macos/bundle-macos-worldbuilder.sh  # WorldBuilderX Mac app bundle
     ```
 
 ### WebAssembly (Emscripten / Docker)
@@ -146,7 +152,7 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
 
 ## Backport Rules
 **Backport to Generals when:**
-- Change is platform/backend code (SDL3, `Core/Drivers/Graphics/`, `Core/Drivers/Audio/`) or a general bugfix/improvement
+- Change is platform/backend code (SDL3, `Core/GeneralsX/Drivers/Graphics/`, `Core/GeneralsX/Drivers/Audio/`) or a general bugfix/improvement
 - Change is in shared Core libraries
 - Change is low-risk and clearly applicable
 
@@ -285,7 +291,8 @@ printf "%s" "$body" | rg '\\n' && echo "HAS_LITERAL_BACKSLASH_N=YES" || echo "HA
 ## Directories
 - `GeneralsMD/`: Zero Hour.
 - `Generals/`: base game.
-- `Core/`: shared libraries.
+- `Core/`: shared libraries and tools (including `Core/Tools/MapEditor/` for `WorldBuilderX` + `MapEditorEngine`).
+- `flatpak/`: Linux Flatpak manifests and launcher wrappers (`GeneralsX`, `GeneralsXZH`, `WorldBuilderX`).
 - `references/`: workspace reference directory (`../references/` with GameClient, GameServer).
 - `docs/WORKDIR/`: current work docs.
 - `docs/HOWTO/`: redirection stubs pointing to the GitHub Wiki (user tutorials, SagePatch config, etc.)
@@ -309,8 +316,8 @@ The `**` at applyTo means all files, you MUST load it everytime.
 | [.github/instructions/docs.instructions.md](.github/instructions/docs.instructions.md) | `**/*.md` | Documentation structure and workflow |
 | [.github/instructions/scripts.instructions.md](.github/instructions/scripts.instructions.md) | `scripts/**` | Script organization and naming |
 | [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
-| [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
-| [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md) | `Core/Drivers/Graphics/**,Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp,Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp,GeneralsMD/Code/Main/SDL3Main.cpp,Generals/Code/Main/SDL3Main.cpp,GeneralsMD/Code/Main/WinMain.cpp,Generals/Code/Main/WinMain.cpp` | Modular graphics driver descriptors, isolation, and factory rules |
+| [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/GeneralsX/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
+| [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md) | `Core/GeneralsX/Drivers/Graphics/**,Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp,Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp,GeneralsMD/Code/Main/SDL3Main.cpp,Generals/Code/Main/SDL3Main.cpp,GeneralsMD/Code/Main/WinMain.cpp,Generals/Code/Main/WinMain.cpp` | Modular graphics driver descriptors, isolation, and factory rules |
 | [.github/instructions/ai-strategies.instructions.md](.github/instructions/ai-strategies.instructions.md) | `Core/GeneralsX/AI/**,**/GameLogic/AIPlayer.h,**/GameLogic/AISkirmishPlayer.h,**/GameLogic/AI/AIPlayer.cpp,**/GameLogic/AI/AISkirmishPlayer.cpp,Core/GameEngine/Include/GameClient/ChallengeGenerals.h,Core/GameEngine/Source/GameNetwork/GameInfo.cpp` | Modular AI strategy interfaces, descriptor registry, determinism, and save/network rules |
 
 Update this table when instruction files are added, removed, or renamed.

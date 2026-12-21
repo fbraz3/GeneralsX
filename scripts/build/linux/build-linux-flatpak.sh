@@ -2,7 +2,7 @@
 # GeneralsX @build GitHubCopilot 13/04/2026 Build Flatpak bundles by compiling inside org.freedesktop.Sdk.
 # Usage:
 #   ./scripts/build/linux/build-linux-flatpak.sh [preset] [game]
-#   game: GeneralsMD (default) or Generals
+#   game: GeneralsMD (default), Generals, or WorldBuilderX (alias: WorldBuilder)
 set -euo pipefail
 
 # GeneralsX @build GitHubCopilot 14/04/2026 Timestamp helper for progress tracking.
@@ -20,28 +20,48 @@ GAME="${2:-GeneralsMD}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 FLATPAK_DIR="${PROJECT_ROOT}/flatpak"
-FLATPAK_BUILD_DIR="${PROJECT_ROOT}/build/flatpak-builddir"
-FLATPAK_REPO_DIR="${PROJECT_ROOT}/build/flatpak-repo"
-FLATPAK_STATE_DIR="${PROJECT_ROOT}/.flatpak-builder"
+FLATPAK_BUILD_PARENT="$(readlink -f "${PROJECT_ROOT}/build" 2>/dev/null || echo "${PROJECT_ROOT}/build")"
+mkdir -p "${FLATPAK_BUILD_PARENT}"
+FLATPAK_BUILD_DIR="${FLATPAK_BUILD_PARENT}/flatpak-builddir"
+FLATPAK_REPO_DIR="${FLATPAK_BUILD_PARENT}/flatpak-repo"
+if [[ -z "${FLATPAK_STATE_DIR:-}" ]]; then
+    if [[ "$(stat -c '%d' "${PROJECT_ROOT}")" != "$(stat -c '%d' "${FLATPAK_BUILD_PARENT}")" ]]; then
+        FLATPAK_STATE_DIR="${FLATPAK_BUILD_PARENT}/.flatpak-builder"
+    else
+        FLATPAK_STATE_DIR="${PROJECT_ROOT}/.flatpak-builder"
+    fi
+fi
 RUNTIME_REPO_URL="${RUNTIME_REPO_URL:-https://flathub.org/repo/flathub.flatpakrepo}"
 # GeneralsX @build GitHubCopilot 13/04/2026 Optional hard purge for troubleshooting (drops flatpak-builder cache + workdirs).
 GENERALSX_FLATPAK_PURGE_CACHE="${GENERALSX_FLATPAK_PURGE_CACHE:-0}"
 # GeneralsX @build GitHubCopilot 14/04/2026 Enable flatpak-builder ccache by default for cross-session object reuse.
 GENERALSX_FLATPAK_USE_CCACHE="${GENERALSX_FLATPAK_USE_CCACHE:-1}"
+GENERALSX_FLATPAK_DISABLE_ROFILES_FUSE="${GENERALSX_FLATPAK_DISABLE_ROFILES_FUSE:-0}"
 
 case "${GAME}" in
     GeneralsMD)
         MANIFEST="${FLATPAK_DIR}/com.fbraz3.GeneralsXZH.yml"
         APP_ID="com.fbraz3.GeneralsXZH"
         OUTPUT_BUNDLE="${PROJECT_ROOT}/build/linux-x86_64-GeneralsXZH.flatpak"
+        FLATPAK_RUNTIME="org.freedesktop.Platform//25.08"
+        FLATPAK_SDK="org.freedesktop.Sdk//25.08"
         ;;
     Generals)
         MANIFEST="${FLATPAK_DIR}/com.fbraz3.GeneralsX.yml"
         APP_ID="com.fbraz3.GeneralsX"
         OUTPUT_BUNDLE="${PROJECT_ROOT}/build/linux-x86_64-GeneralsX.flatpak"
+        FLATPAK_RUNTIME="org.freedesktop.Platform//25.08"
+        FLATPAK_SDK="org.freedesktop.Sdk//25.08"
+        ;;
+    WorldBuilder|WorldBuilderX)
+        MANIFEST="${FLATPAK_DIR}/com.fbraz3.WorldBuilderX.yml"
+        APP_ID="com.fbraz3.WorldBuilderX"
+        OUTPUT_BUNDLE="${PROJECT_ROOT}/build/linux-x86_64-WorldBuilderX.flatpak"
+        FLATPAK_RUNTIME="org.kde.Platform//6.10"
+        FLATPAK_SDK="org.kde.Sdk//6.10"
         ;;
     *)
-        echo "ERROR: Unsupported game '${GAME}'. Use GeneralsMD or Generals." >&2
+        echo "ERROR: Unsupported game '${GAME}'. Use GeneralsMD, Generals, or WorldBuilderX." >&2
         exit 1
         ;;
 esac
@@ -69,10 +89,10 @@ if ! flatpak --user remote-list | awk '{print $1}' | grep -qx "flathub"; then
     flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 fi
 
-if ! flatpak --user info org.freedesktop.Platform//25.08 >/dev/null 2>&1 || \
-   ! flatpak --user info org.freedesktop.Sdk//25.08 >/dev/null 2>&1; then
-    echo "[$(ts)] Installing required Flatpak runtime and SDK (25.08) for current user..."
-    flatpak --user install -y flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
+if ! flatpak --user info "${FLATPAK_RUNTIME}" >/dev/null 2>&1 || \
+   ! flatpak --user info "${FLATPAK_SDK}" >/dev/null 2>&1; then
+    echo "[$(ts)] Installing required Flatpak runtime (${FLATPAK_RUNTIME}) and SDK (${FLATPAK_SDK}) for current user..."
+    flatpak --user install -y flathub "${FLATPAK_RUNTIME}" "${FLATPAK_SDK}"
 fi
 
 if [[ "${GENERALSX_FLATPAK_PURGE_CACHE}" == "1" ]]; then
@@ -127,6 +147,10 @@ if [[ "${GENERALSX_FLATPAK_USE_CCACHE}" == "1" ]]; then
     echo "[$(ts)] flatpak-builder ccache enabled (GENERALSX_FLATPAK_USE_CCACHE=1)."
 else
     echo "[$(ts)] flatpak-builder ccache disabled (GENERALSX_FLATPAK_USE_CCACHE=0)."
+fi
+if [[ "${GENERALSX_FLATPAK_DISABLE_ROFILES_FUSE}" == "1" ]]; then
+    BUILDER_ARGS+=(--disable-rofiles-fuse)
+    echo "[$(ts)] flatpak-builder rofiles-fuse disabled (GENERALSX_FLATPAK_DISABLE_ROFILES_FUSE=1)."
 fi
 
 echo "Using flatpak-builder state/cache dir: ${FLATPAK_STATE_DIR}"

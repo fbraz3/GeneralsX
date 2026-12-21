@@ -1,16 +1,16 @@
 # Core GameEngine code needs a game to compile, so g_googletest and z_googletest compile these sources.
 set(COREI_GOOGLETEST_SRC
     GoogleTestMain.cpp
-    Drivers/D3D8FormatUtilsTest.cpp
-    Drivers/D3D8FrontendTest.cpp
-    Drivers/D3D8ShaderIRTest.cpp
-    Drivers/D3D8VertexLayoutTest.cpp
-    Drivers/D3D11DriverTest.cpp
-    Drivers/GpuSelectionTest.cpp
-    Drivers/GraphicsDriverFactoryTest.cpp
-    Drivers/MetalDriverTest.cpp
-    Drivers/OpenGLDriverTest.cpp
-    Drivers/VulkanDriverTest.cpp
+    GeneralsX/Drivers/D3D8FormatUtilsTest.cpp
+    GeneralsX/Drivers/D3D8FrontendTest.cpp
+    GeneralsX/Drivers/D3D8ShaderIRTest.cpp
+    GeneralsX/Drivers/D3D8VertexLayoutTest.cpp
+    GeneralsX/Drivers/D3D11DriverTest.cpp
+    GeneralsX/Drivers/GpuSelectionTest.cpp
+    GeneralsX/Drivers/GraphicsDriverFactoryTest.cpp
+    GeneralsX/Drivers/MetalDriverTest.cpp
+    GeneralsX/Drivers/OpenGLDriverTest.cpp
+    GeneralsX/Drivers/VulkanDriverTest.cpp
     GameEngine/Common/AsciiStringTest.cpp
     GameEngine/Common/BIGFileSystemTest.cpp
     GameEngine/Common/FileSystemTest.cpp
@@ -43,7 +43,7 @@ target_sources(corei_googletest INTERFACE ${COREI_GOOGLETEST_SRC})
 if(SAGE_USE_MINIAUDIO AND RTS_BUILD_OPTION_FFMPEG AND NOT EMSCRIPTEN)
     target_sources(corei_googletest INTERFACE GameEngineDevice/MiniAudioMusicStreamTest.cpp)
     target_include_directories(corei_googletest INTERFACE
-        ${CMAKE_SOURCE_DIR}/Core/Drivers/Audio/Miniaudio/Include
+        ${CMAKE_SOURCE_DIR}/Core/GeneralsX/Drivers/Audio/Miniaudio/Include
     )
     target_link_libraries(corei_googletest INTERFACE
         miniaudio_lib
@@ -52,25 +52,25 @@ endif()
 
 if(SAGE_GFX_D3D11)
     target_include_directories(corei_googletest INTERFACE
-        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/D3D11/Include
+        ${CMAKE_SOURCE_DIR}/Core/GeneralsX/Drivers/Graphics/D3D11/Include
     )
 endif()
 
 if(SAGE_GFX_METAL)
     target_include_directories(corei_googletest INTERFACE
-        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Metal/Include
+        ${CMAKE_SOURCE_DIR}/Core/GeneralsX/Drivers/Graphics/Metal/Include
     )
 endif()
 
 if(SAGE_GFX_OPENGL)
     target_include_directories(corei_googletest INTERFACE
-        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/OpenGL/Include
+        ${CMAKE_SOURCE_DIR}/Core/GeneralsX/Drivers/Graphics/OpenGL/Include
     )
 endif()
 
 if(SAGE_GFX_VULKAN)
     target_include_directories(corei_googletest INTERFACE
-        ${CMAKE_SOURCE_DIR}/Core/Drivers/Graphics/Vulkan/Include
+        ${CMAKE_SOURCE_DIR}/Core/GeneralsX/Drivers/Graphics/Vulkan/Include
     )
 endif()
 

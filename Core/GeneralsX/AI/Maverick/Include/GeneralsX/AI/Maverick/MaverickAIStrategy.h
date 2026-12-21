@@ -54,6 +54,8 @@ public:
 	virtual Bool shouldCheckCurrentBuildPlan() const override { return TRUE; }
 	virtual ScienceAction evaluateSciencePurchase( const Player &player, ScienceType science ) const override;
 	virtual void adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const override;
+	// GeneralsX @bugfix fbraz3 19/12/2026 Suppress Maverick offensive actions during cutscenes and General's Challenge grace period
+	virtual Bool isOffenseSuppressed() const override;
 	virtual Bool shouldAllowGatheringWorkerFallback() const override { return TRUE; }
 	virtual Bool usesFogFilteredSuperweapons() const override { return TRUE; }
 
@@ -94,6 +96,8 @@ private:
 	Coord3D		m_maverickLastEnemyPos;
 	UnsignedInt m_maverickLastEnemyFrame;
 	UnsignedInt m_maverickLastRushFrame;
+	// GeneralsX @bugfix fbraz3 19/12/2026 Frame when Maverick may begin offensive actions in General's Challenge
+	UnsignedInt m_challengeOffenseReadyFrame;
 	Bool		m_startChecked[MAX_PLAYER_COUNT];
 	Bool		m_startOccupied[MAX_PLAYER_COUNT];
 	Int			m_playerStartNdx[MAX_PLAYER_COUNT];

@@ -1504,6 +1504,36 @@ Bool AIPlayer::isAGoodIdeaToBuildTeam( TeamPrototype *proto )
 
 // ------------------------------------------------------------------------------------------------
 /** See if any existing teams need reinforcements, and have higher priority. */
+// GeneralsX @bugfix fbraz3 19/12/2026 Team-aware defense helpers for strategy offense suppression
+static Bool isStrategyDefenseProto( const TeamPrototype *proto )
+{
+	const TeamTemplateInfo *info = proto ? proto->getTemplateInfo() : nullptr;
+	return (info != nullptr && (info->m_isBaseDefense || info->m_isPerimeterDefense)) ? TRUE : FALSE;
+}
+
+static Bool isStrategyDefenseTeam( const TeamInQueue *team )
+{
+	return (team != nullptr && team->m_team != nullptr && isStrategyDefenseProto( team->m_team->getPrototype() )) ? TRUE : FALSE;
+}
+
+// GeneralsX @bugfix fbraz3 20/12/2026 Recognize both harvester and replacement builder orders (without altering m_isResourceGatherer)
+static Bool isStrategyMaintenanceOrder( const WorkOrder *order )
+{
+	return (order != nullptr && (order->m_isResourceGatherer || (order->m_thing && order->m_thing->isKindOf( KINDOF_DOZER )))) ? TRUE : FALSE;
+}
+
+static Bool isStrategyEconomicTeam( const TeamInQueue *team )
+{
+	if (team == nullptr)
+		return FALSE;
+	for (const WorkOrder *order = team->m_workOrders; order; order = order->m_next)
+	{
+		if (isStrategyMaintenanceOrder( order ))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 // ------------------------------------------------------------------------------------------------
 Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 {
@@ -1515,6 +1545,9 @@ Bool AIPlayer::selectTeamToReinforce( Int minPriority )
 	for (t = m_player->getPlayerTeams()->begin(); t != m_player->getPlayerTeams()->end(); ++t)
 	{
 		TeamPrototype *proto = (*t);
+		if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseProto(proto)) {
+			continue;
+		}
 		Bool busy = false;
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 		{
@@ -1633,6 +1666,9 @@ Bool AIPlayer::selectTeamToBuild()
 	Player::PlayerTeamList candidateList1;
 	for (t = m_player->getPlayerTeams()->begin(); t != m_player->getPlayerTeams()->end(); ++t)
 	{
+		if (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseProto(*t)) {
+			continue;
+		}
 		if (isAGoodIdeaToBuildTeam(*t))
 		{
 			candidateList1.push_back( (*t) );
@@ -2443,8 +2479,15 @@ void AIPlayer::queueUnits()
 	for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 	{
 		TeamInQueue *team = iter.cur();
+		const Bool suppressedTeam = (m_aiStrategy && m_aiStrategy->isOffenseSuppressed() && !isStrategyDefenseTeam(team));
+		if (suppressedTeam && !isStrategyEconomicTeam(team)) {
+			continue;
+		}
 		for( WorkOrder *order = team->m_workOrders; order; order = order->m_next )
 		{
+			if (suppressedTeam && !isStrategyMaintenanceOrder( order )) {
+				continue;
+			}
 			// check if there is a unit on the map that we can steal (recruit) instead of building
 			// @todo: Should this try to alter the home location of the recruiting area to
 			// the center of the team, or to the home area of this player?
@@ -2535,12 +2578,31 @@ void AIPlayer::doBaseBuilding()
  */
 void AIPlayer::checkReadyTeams()
 {
+	// GeneralsX @bugfix fbraz3 20/12/2026 Pause ready-team deadline in a single non-restarted pass so activations never double-increment m_frameStarted
+	const Bool offenseSuppressed = (m_aiStrategy && m_aiStrategy->isOffenseSuppressed());
+	if (offenseSuppressed)
+	{
+		const Int now = (Int)TheGameLogic->getFrame();
+		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamReadyQueue(); !iter.done(); iter.advance())
+		{
+			TeamInQueue *team = iter.cur();
+			if (team && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team) && team->m_frameStarted < now)
+			{
+				++team->m_frameStarted;
+			}
+		}
+	}
+
 	// See if any ready teams are gathered at their rally point
 	{
 		// needed to scope iter.  silly ms c++.
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamReadyQueue(); !iter.done(); iter.advance())
 		{
 			TeamInQueue *team = iter.cur();
+			// GeneralsX @bugfix fbraz3 19/12/2026 Hold offensive ready teams during suppression while allowing defense and economic teams to activate
+			if (offenseSuppressed && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
+				continue;
+			}
 			// If 60 seconds passed, start anyway.
 			Bool timeExpired = team->m_frameStarted+60*LOGICFRAMES_PER_SECOND < TheGameLogic->getFrame();
 			Bool allIdle=TRUE;
@@ -2617,12 +2679,30 @@ void AIPlayer::checkReadyTeams()
  */
 void AIPlayer::checkQueuedTeams()
 {
+	// GeneralsX @bugfix fbraz3 20/12/2026 Pause recruitment deadline in a single non-restarted pass so queue restarts never double-increment m_frameStarted
+	const Bool offenseSuppressed = (m_aiStrategy && m_aiStrategy->isOffenseSuppressed());
+	if (offenseSuppressed)
+	{
+		const Int now = (Int)TheGameLogic->getFrame();
+		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
+		{
+			TeamInQueue *team = iter.cur();
+			if (team && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team) && team->m_frameStarted < now)
+			{
+				++team->m_frameStarted;
+			}
+		}
+	}
+
 	// See if any teams are expired.
 	{
 		// needed to scope iter.  silly ms c++.
 		for ( DLINK_ITERATOR<TeamInQueue> iter = iterate_TeamBuildQueue(); !iter.done(); iter.advance())
 		{
 			TeamInQueue *team = iter.cur();
+			if (team && offenseSuppressed && !isStrategyDefenseTeam(team) && !isStrategyEconomicTeam(team)) {
+				continue;
+			}
 			if (team && team->isBuildTimeExpired())	{
 				if (team->isMinimumBuilt())
 				{
@@ -2706,7 +2786,8 @@ void AIPlayer::doTeamBuilding()
 		m_teamDelay--;
 		if (m_teamDelay<1) {
 			queueUnits(); // update the queues.
-			if (m_readyToBuildTeam) {
+			// GeneralsX @bugfix fbraz3 20/12/2026 Allow defense-only team selection/reinforcement during strategy suppression even while offensive m_teamTimer is held
+			if (m_readyToBuildTeam || (m_aiStrategy && m_aiStrategy->isOffenseSuppressed())) {
 				processTeamBuilding();
 			}
 			m_teamDelay = 5*LOGICFRAMES_PER_SECOND; // check again in 5 seconds.
@@ -3114,6 +3195,7 @@ void AIPlayer::crc( Xfer *xfer )
 	* 2: added m_teamSeconds delay.
 	* 3: Added m_curWarehouseID.
 	* 4: Persist versioned modular AIStrategyType ID.
+	* 5: Persist Maverick General's Challenge offensive grace deadline.
 	* 1: Reset back to 1 with major save file changes.
 */
 // ------------------------------------------------------------------------------------------------
@@ -3121,7 +3203,7 @@ void AIPlayer::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 4;
+	XferVersion currentVersion = 5;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 

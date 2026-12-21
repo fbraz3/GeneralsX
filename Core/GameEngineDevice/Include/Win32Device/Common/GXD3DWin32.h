@@ -18,7 +18,7 @@
 
 // GXD3DWin32.h - Shared Win32 SDL3 HWND/icon helpers.
 // GeneralsX @refactor fbraz3 26/11/2026 Isolate Win32 windowing in Win32Device.
-// GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend moved to Core/Drivers/Graphics/D3D8To9/.
+// GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend moved to Core/GeneralsX/Drivers/Graphics/D3D8To9/.
 
 #pragma once
 

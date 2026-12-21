@@ -26,7 +26,7 @@ if(WIN32)
     endif()
 endif()
 
-# GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend is wired via Core/Drivers/Graphics/D3D8To9/
+# GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend is wired via Core/GeneralsX/Drivers/Graphics/D3D8To9/
 
 # Cross-platform core libraries
 target_link_libraries(g_generals PRIVATE

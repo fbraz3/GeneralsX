@@ -1043,6 +1043,9 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 //=============================================================================
 HeightMapRenderObjClass::~HeightMapRenderObjClass()
 {
+	if (TheHeightMap == this)
+		TheHeightMap = nullptr;
+
 	freeMapResources();
 
 	delete [] m_extraBlendTilePositions;

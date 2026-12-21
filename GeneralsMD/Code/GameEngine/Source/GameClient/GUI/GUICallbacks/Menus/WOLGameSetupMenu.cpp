@@ -67,6 +67,7 @@
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/GSConfig.h"
 #include "GameNetwork/GeneralsOnline/NGMP_interfaces.h"
+#include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 
 void WOLDisplaySlotList();
 
@@ -2092,8 +2093,8 @@ void WOLGameSetupMenuUpdate( WindowLayout * layout, void *userData)
 			return;
 		}
 		else if (ev.type == NGMPEvent::EVENT_CHAT_MESSAGE_RECEIVED) {
-			UnicodeString uMsg;
-			uMsg.translate(ev.payload.c_str());
+			// GeneralsX @bugfix khiziresmars 19/12/2026 Decode UTF-8 from Generals Online so non-ASCII text (e.g. Cyrillic) is not garbled.
+			UnicodeString uMsg = NGMP::UTF8ToUnicode(ev.payload);
 			GadgetListBoxAddEntryText(listboxGameSetupChat, uMsg, GameSpyColor[GSCOLOR_DEFAULT], -1, -1);
 		}
 		else if (ev.type == NGMPEvent::EVENT_GAME_START) {

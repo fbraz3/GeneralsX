@@ -81,6 +81,9 @@ Generals/logs/
 # Release bundles
 GeneralsX-macos-*.zip
 GeneralsXZH-macos-*.zip
+macos-arm64-*.zip
+windows-x64-*.zip
+linux-x86_64-*.tar.gz
 GeneralsX-linux-*.tar.gz
 GeneralsXZH-linux-*.tar.gz
 

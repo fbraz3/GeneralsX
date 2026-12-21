@@ -400,7 +400,8 @@ size_t NetPacketChatCommandData::getSize(const NetCommandMsg &msg)
 
 	size_t size = 0;
 	size += sizeof(UnsignedByte);
-	size += textLength * sizeof(WideChar);
+	// GeneralsX @bugfix khiziresmars 19/12/2026 Chat text is sized as fixed 2-byte code units on the wire.
+	size += textLength * sizeof(network::NetWideChar);
 	size += sizeof(Int);
 	return size;
 }
@@ -441,7 +442,8 @@ size_t NetPacketDisconnectChatCommandData::getSize(const NetCommandMsg &msg)
 
 	size_t size = 0;
 	size += sizeof(UnsignedByte);
-	size += textLength * sizeof(WideChar);
+	// GeneralsX @bugfix khiziresmars 19/12/2026 Chat text is sized as fixed 2-byte code units on the wire.
+	size += textLength * sizeof(network::NetWideChar);
 	return size;
 }
 
@@ -524,7 +526,8 @@ size_t NetPacketGameCommandData::getSize(const NetCommandMsg &msg)
 			size += arg->getArgCount() * sizeof(UnsignedInt);
 			break;
 		case ARGUMENTDATATYPE_WIDECHAR:
-			size += arg->getArgCount() * sizeof(WideChar);
+			// GeneralsX @bugfix khiziresmars 19/12/2026 Wide char arguments are sized as fixed 2-byte code units on the wire.
+			size += arg->getArgCount() * sizeof(network::NetWideChar);
 			break;
 		}
 		arg = arg->getNext();
@@ -593,7 +596,8 @@ size_t NetPacketGameCommandData::copyBytes(UnsignedByte *buffer, const NetComman
 			size += network::writePrimitive(buffer + size, arg.timestamp);
 			break;
 		case ARGUMENTDATATYPE_WIDECHAR:
-			size += network::writePrimitive(buffer + size, arg.wChar);
+			// GeneralsX @bugfix khiziresmars 19/12/2026 Write wide char arguments as fixed 2-byte code units for cross-platform peers.
+			size += network::writePrimitive(buffer + size, static_cast<network::NetWideChar>(arg.wChar));
 			break;
 		}
 	}
