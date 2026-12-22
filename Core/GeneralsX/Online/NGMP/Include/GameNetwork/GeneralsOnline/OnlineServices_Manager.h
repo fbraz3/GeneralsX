@@ -367,6 +367,7 @@ private:
     std::atomic<bool> m_shuttingDown{false};
     std::atomic<uint64_t> m_matchmakingGeneration{0};
     bool isStaleMatchmakingEvent(const NGMPEvent& ev) const;
+    bool isStaleLobbyEventLocked(const NGMPEvent& ev) const;
 
     mutable std::mutex m_eventMutex;
     std::queue<NGMPEvent> m_eventQueue;
@@ -379,8 +380,8 @@ private:
     bool m_hasPendingLobbies = false;
     void applyPendingCurrentLobby(const LobbyEntry& details);
     // GeneralsX @bugfix khiziresmars 20/12/2026 Bumped when the player leaves a lobby; details fetched for an
-    // older generation are dropped instead of restoring the departed lobby.
-    uint64_t m_lobbyDetailsGeneration = 0; // guarded by m_eventMutex
+    // older generation are dropped instead of restoring the departed lobby. Start at 1 so generation 0 means untagged.
+    uint64_t m_lobbyDetailsGeneration = 1; // guarded by m_eventMutex
     uint64_t currentLobbyGeneration();
     void requestLobbyDetailsForGeneration(int64_t targetId, uint64_t requestGeneration);
     std::queue<NGMPEvent> m_uiEventQueue;
