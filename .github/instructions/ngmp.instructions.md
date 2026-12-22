@@ -32,13 +32,14 @@ When a piece of legacy UI code is in the critical path for NGMP but also serves 
 ## Golden Constraints
 
 1. **Strict Prohibition of `<windows.h>` & Win32 APIs in NGMP Sources**:
-   - Never include `<windows.h>`, `<winsock2.h>`, `<ws2tcpip.h>`, `<wincred.h>`, or `<shellapi.h>` in NGMP networking sources (`GeneralsOnline/`, `NextGenMP/`). General platform abstraction layers (`Core/Libraries/Source/Platform/`) implementing OS-specific filesystem/font resolution remain separate and must not be confused with NGMP networking sources.
+   - Never include `<windows.h>`, `<winsock2.h>`, `<ws2tcpip.h>`, `<wincred.h>`, or `<shellapi.h>` in NGMP networking sources (`Core/GeneralsX/Online/`, `GeneralsOnline/`, `NextGenMP/`). General platform abstraction layers (`Core/Libraries/Source/Platform/`) implementing OS-specific filesystem/font resolution remain separate and must not be confused with NGMP networking sources.
    - Use standard C++ (`<chrono>`, `<thread>`, `<mutex>`), POSIX networking (`<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`), or SDL3 primitives (`SDL_GetTicks()`, `SDL_Delay()`, `SDL_GetPrefPath()`).
 
 2. **Platform Layer Isolation**:
    - Low-level network socket and OS calls must reside exclusively in `Core/GameEngineDevice/`.
    - Higher-level network logic under `Core/GeneralsX/Online/NGMP/` must use pure abstract interfaces and cross-platform abstractions.
    - Engine/logic lifecycle hooks go through `Core/GeneralsX/Online/Include/GeneralsX/Online/OnlineLifecycle.h`. Link `corei_gx_online_{public,private}` ONLY into `z_gameengine` (never `corei_gameengine_public`) so `LoadScreen.cpp`/`UserPreferences.cpp` do not pull NGMP into Generals base.
+   - Use CMake `nlohmann_json::nlohmann_json` (`#include <nlohmann/json.hpp>`) for JSON serialization — never re-vendor `json.hpp` inside `Core/GeneralsX/Online/`.
 
 3. **Thread Safety & UI Main Thread Separation**:
    - Network callbacks from HTTP/WebSocket/P2P threads **MUST NOT** directly access or mutate UI controls (`GameWindow`, `WOLLobbyMenu`, etc.).

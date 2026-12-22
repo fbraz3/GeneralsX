@@ -1,5 +1,5 @@
 ---
-applyTo: 'Core/GeneralsX/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp'
+applyTo: 'Core/GeneralsX/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GeneralsX/Drivers/Video/FFmpeg/Source/FFmpegVideoPlayer.cpp'
 ---
 
 # Modular Audio Driver Architecture (`Core/GeneralsX/Drivers/Audio/`)

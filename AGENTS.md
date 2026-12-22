@@ -17,12 +17,12 @@ GeneralsX is a cross-platform port of Command & Conquer: Generals Zero Hour for 
 | Layer   | Technology          | Replaces                     |
 |---------|---------------------|------------------------------|
 | Graphics| Modular `Core/GeneralsX/Drivers/Graphics/` (D3D11, DXVK, Metal, Vulkan, OpenGL 3.3, d3d8to9, WebGPU, WebGL2, Null) | DirectX 8 (d3d8.dll) |
-| Windowing| SDL3               | Win32 API                    |
+| Windowing| SDL3 (modular `Core/GeneralsX/Platform/`) | Win32 API                    |
 | Audio   | MiniAudio (modular `Core/GeneralsX/Drivers/Audio/`) | Miles Sound System |
-| Video   | FFmpeg              | Bink Video (intro/videos)    |
-| Platform| SDL3 + libc / Emscripten | Win32 POSIX calls       |
+| Video   | FFmpeg (modular `Core/GeneralsX/Drivers/Video/`) | Bink Video (intro/videos)    |
+| Platform| SDL3 + CompatLib (`Core/GeneralsX/Platform/`, `Core/GeneralsX/CompatLib/`) + libc / Emscripten | Win32 POSIX calls       |
 
-**CRITICAL**: Platform code must be isolated to `Core/GameEngineDevice/` and `Core/Libraries/Source/Platform/`. No native Win32/Cocoa/X11 calls in game logic.
+**CRITICAL**: Platform code must be isolated to `Core/GeneralsX/`, `Core/GameEngineDevice/`, and `Core/Libraries/Source/Platform/`. No native Win32/Cocoa/X11 calls in game logic.
 **Web/WASM Exception**: The Emscripten WebAssembly targets (`webgpu` / `webgl2` presets) are an explicit exception to "everything in `Core/`": they implement `IGfxBackend` via `Core/GeneralsX/Drivers/Graphics/WebGPU/` and `Core/GeneralsX/Drivers/Graphics/WebGL/` (plus `Core/GameEngineDevice/Source/WebGPUDevice/` and `core_emscripten_bridge`) and host the browser Vite/TypeScript frontend + static server config under `web/`.
 
 ## Golden Rules
@@ -60,7 +60,7 @@ To guarantee cross-play between macOS ARM64 and Linux x86_64 without SyncCrash d
 3. **Double-Precision Isolation** – Do not allow implicit `double` promotion in transcendental/power math evaluations (e.g. `gm_sqrt`, `gm_pow`, `gm_atan`). x87 (24-bit mantissa) and NEON (53-bit mantissa) diverge by 1-ULP on double-precision. Ensure all `WWMath` wrappers explicitly accept/return `float` or internally downcast `double` to `float` prior to `gm_*f` execution to guarantee cross-platform bit-identical outputs.
 4. **FPU Environment State Leaks** – Audio drivers (MiniAudio) and OS callbacks aggressively alter hardware FPU registers (e.g., Flush-To-Zero, Rounding mode) for DSP performance. If this state leaks into the main thread, the simulation math diverges. **Always inject `ScopedFPUGuard`** at the boundaries of `GameLogic::update()`, audio thread callbacks, and mouse-picking logic (e.g., `View::pickDrawable()`).
 5. **FMA Contraction** – Fused Multiply-Add combines instructions with infinite intermediate precision, yielding different results on ARM64 vs x86_64. We strictly enforce `-ffp-contract=off` globally (and `/fp:precise` for MSVC). Never bypass this with `-ffast-math` or `/fp:fast`.
-6. **Deep CRC Memory Buffer Logging** – When a sync crash occurs and the root cause isn't obvious, the game automatically dumps a `Debug/deep_crc_YYYY-MM-DD-HH-MM-SS.bin` file containing a binary snapshot of the last 64 frames of state transfers. Use `scripts/qa/parse_deep_crc.py` to inspect these dumps and identify the exact object ID and state data that first diverged between players. Note: This requires the `RTS_BUILD_OPTION_DEEP_CRC=ON` CMake flag (which is enabled by default).
+6. **Deep CRC Memory Buffer Logging** – When a sync crash occurs and the root cause isn't obvious, the game automatically dumps a `Debug/deep_crc_YYYY-MM-DD-HH-MM-SS.bin` file containing a binary snapshot of the last 64 frames of state transfers. Use `scripts/qa/parse_deep_crc.py` to inspect these dumps and identify the exact object ID and state data that first diverged between players. The implementation lives under `Core/GeneralsX/Diagnostics/DeepCRC/` and requires the `RTS_BUILD_OPTION_DEEP_CRC=ON` CMake flag (which is enabled by default).
 
 ## Reference Repositories
 - **fighter19-dxvk-port** – Primary graphics/platform reference (DXVK + SDL3 on Linux)
@@ -152,7 +152,7 @@ Docker is the recommended build method on Linux hosts to ensure all toolchain re
 
 ## Backport Rules
 **Backport to Generals when:**
-- Change is platform/backend code (SDL3, `Core/GeneralsX/Drivers/Graphics/`, `Core/GeneralsX/Drivers/Audio/`) or a general bugfix/improvement
+- Change is platform/backend code or in shared modules under `Core/GeneralsX/` (`Platform/`, `CompatLib/`, `UI/`, `Drivers/{Graphics,Audio,Video}/`, `Services/`, `Diagnostics/`, `AI/`) — these automatically cover both games (note: `Core/GeneralsX/Online/` is Zero Hour-only) — or a general bugfix/improvement
 - Change is in shared Core libraries
 - Change is low-risk and clearly applicable
 
@@ -292,6 +292,7 @@ printf "%s" "$body" | rg '\\n' && echo "HAS_LITERAL_BACKSLASH_N=YES" || echo "HA
 - `GeneralsMD/`: Zero Hour.
 - `Generals/`: base game.
 - `Core/`: shared libraries and tools (including `Core/Tools/MapEditor/` for `WorldBuilderX` + `MapEditorEngine`).
+- `Core/GeneralsX/`: modular GeneralsX-owned subsystems (`AI/`, `CompatLib/`, `Diagnostics/`, `Drivers/{Audio,Graphics,Video}/`, `Online/`, `Platform/`, `Services/`, `UI/`).
 - `flatpak/`: Linux Flatpak manifests and launcher wrappers (`GeneralsX`, `GeneralsXZH`, `WorldBuilderX`).
 - `references/`: workspace reference directory (`../references/` with GameClient, GameServer).
 - `docs/WORKDIR/`: current work docs.
@@ -311,15 +312,16 @@ The `**` at applyTo means all files, you MUST load it everytime.
 | [.github/instructions/git-commit.instructions.md](.github/instructions/git-commit.instructions.md) | `**` | Commit/PR message standards |
 | [.github/instructions/cpp-conventions.instructions.md](.github/instructions/cpp-conventions.instructions.md) | `**/*.{cpp,h,hpp,c}` | Code style, annotations, platform isolation |
 | [.github/instructions/build.instructions.md](.github/instructions/build.instructions.md) | `cmake/**,CMakeLists.txt,CMakePresets.json` | Build presets, DXVK source of truth |
-| [.github/instructions/platform-linux.instructions.md](.github/instructions/platform-linux.instructions.md) | `scripts/build/linux/**` | Linux build notes |
+| [.github/instructions/platform-linux.instructions.md](.github/instructions/platform-linux.instructions.md) | `scripts/build/linux/**,scripts/env/docker/**,Core/GeneralsX/CompatLib/**` | Linux build notes |
 | [.github/instructions/platform-macos.instructions.md](.github/instructions/platform-macos.instructions.md) | `scripts/build/macos/**` | macOS/DXVK build notes |
 | [.github/instructions/docs.instructions.md](.github/instructions/docs.instructions.md) | `**/*.md` | Documentation structure and workflow |
 | [.github/instructions/scripts.instructions.md](.github/instructions/scripts.instructions.md) | `scripts/**` | Script organization and naming |
-| [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
-| [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/GeneralsX/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
+| [.github/instructions/ngmp.instructions.md](.github/instructions/ngmp.instructions.md) | `Core/GeneralsX/Online/**,**/GeneralsOnline/**,**/NextGenMP/**` | NGMP cross-platform multiplayer integration guidelines |
+| [.github/instructions/audio-drivers.instructions.md](.github/instructions/audio-drivers.instructions.md) | `Core/GeneralsX/Drivers/Audio/**,Core/GameEngine/Include/Common/GameAudio.h,Core/GeneralsX/Drivers/Video/FFmpeg/Source/FFmpegVideoPlayer.cpp` | Modular audio driver interfaces, isolation, and factory rules |
 | [.github/instructions/graphics-drivers.instructions.md](.github/instructions/graphics-drivers.instructions.md) | `Core/GeneralsX/Drivers/Graphics/**,Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp,Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp,GeneralsMD/Code/Main/SDL3Main.cpp,Generals/Code/Main/SDL3Main.cpp,GeneralsMD/Code/Main/WinMain.cpp,Generals/Code/Main/WinMain.cpp` | Modular graphics driver descriptors, isolation, and factory rules |
 | [.github/instructions/ai-strategies.instructions.md](.github/instructions/ai-strategies.instructions.md) | `Core/GeneralsX/AI/**,**/GameLogic/AIPlayer.h,**/GameLogic/AISkirmishPlayer.h,**/GameLogic/AI/AIPlayer.cpp,**/GameLogic/AI/AISkirmishPlayer.cpp,Core/GameEngine/Include/GameClient/ChallengeGenerals.h,Core/GameEngine/Source/GameNetwork/GameInfo.cpp` | Modular AI strategy interfaces, descriptor registry, determinism, and save/network rules |
 | [.github/instructions/platform-sdl3.instructions.md](.github/instructions/platform-sdl3.instructions.md) | `Core/GeneralsX/Platform/**,Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp,Generals/Code/Main/SDL3Main.cpp,GeneralsMD/Code/Main/SDL3Main.cpp,Generals/Code/Main/WinMain.cpp,GeneralsMD/Code/Main/WinMain.cpp,Generals/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameClient.h,GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameClient.h` | Modular SDL3 platform facade, isolation rules, and canonical `TheSDL3Window` ownership |
 | [.github/instructions/video-drivers.instructions.md](.github/instructions/video-drivers.instructions.md) | `Core/GeneralsX/Drivers/Video/**,Generals/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameClient.h,GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameClient.h` | Modular video driver factory, FFmpeg backend, and isolation rules |
+| [.github/instructions/generalsx-modules.instructions.md](.github/instructions/generalsx-modules.instructions.md) | `Core/GeneralsX/CompatLib/**,Core/GeneralsX/UI/**,Core/GeneralsX/Services/**,Core/GeneralsX/Diagnostics/**` | Shared Core/GeneralsX utility modules (CompatLib Win64 isolation, unified UI, UpdateChecker, DeepCRC) |
 
 Update this table when instruction files are added, removed, or renamed.
