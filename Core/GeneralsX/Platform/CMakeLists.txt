@@ -11,9 +11,11 @@ target_include_directories(core_gx_platform_os
 )
 
 if(SAGE_USE_SDL3)
-    target_link_libraries(core_gx_platform_os PRIVATE SDL3::SDL3)
+    target_link_libraries(core_gx_platform_os PRIVATE core_config SDL3::SDL3)
 elseif(WIN32)
-    target_link_libraries(core_gx_platform_os PRIVATE shell32)
+    target_link_libraries(core_gx_platform_os PRIVATE core_config shell32)
+else()
+    target_link_libraries(core_gx_platform_os PRIVATE core_config)
 endif()
 
 # Public facade target (zero SDL3 header exposure)

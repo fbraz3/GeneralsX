@@ -24,7 +24,7 @@
 //
 ////////////////////////////////////////////////////////////////////////////////
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(RTS_ZEROHOUR)
 
 #include "SDL3Platform/SDL3GameEngine.h"
 #include "Common/ArchiveFile.h"
@@ -295,4 +295,4 @@ void SDL3GameEngine::browserFrame(void *enginePointer)
 	s_gxInFrame = FALSE;
 }
 
-#endif // defined(__EMSCRIPTEN__)
+#endif // defined(__EMSCRIPTEN__) && defined(RTS_ZEROHOUR)

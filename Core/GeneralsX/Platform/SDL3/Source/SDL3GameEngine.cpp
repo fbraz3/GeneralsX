@@ -53,7 +53,7 @@
 #include "Common/GlobalData.h"
 #include "Common/MessageStream.h"
 #include <SDL3/SDL.h>
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(RTS_ZEROHOUR)
 #include <emscripten.h>
 #endif
 #include <cstdio>
@@ -225,7 +225,7 @@ void SDL3GameEngine::update(void)
 void SDL3GameEngine::execute(void)
 {
 	fprintf(stderr, "INFO: SDL3GameEngine::execute() - entering main loop\n");
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && defined(RTS_ZEROHOUR)
 	if (TheGlobalData && TheGlobalData->m_headless) {
 		GameEngine::execute();
 		fprintf(stderr, "INFO: SDL3GameEngine::execute() - exited headless main loop\n");
