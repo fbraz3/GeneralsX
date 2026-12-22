@@ -50,6 +50,9 @@ add_subdirectory(GameEngine)
 # Modular Audio Drivers
 add_subdirectory(GeneralsX/Drivers/Audio)
 
+# Modular Video Drivers
+add_subdirectory(GeneralsX/Drivers/Video)
+
 # Platform specific GameEngine code
 add_subdirectory(GameEngineDevice)
 

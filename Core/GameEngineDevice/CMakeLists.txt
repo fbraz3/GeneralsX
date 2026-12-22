@@ -232,6 +232,7 @@ target_link_libraries(corei_gameenginedevice_private INTERFACE
     corei_always
     corei_main
     corei_audio_driver_private
+    corei_video_driver_private
     corei_gx_platform_private
     stb
 )
@@ -240,6 +241,7 @@ target_link_libraries(corei_gameenginedevice_private INTERFACE
 target_link_libraries(corei_gameenginedevice_public INTERFACE
     corei_gameengine_public
     corei_audio_driver_public
+    corei_video_driver_public
     corei_gx_platform_public
     corei_graphics_driver_public
 )
@@ -255,29 +257,6 @@ if(WIN32)
 endif()
 
 # GeneralsX @refactor Mr. Meeseeks 12/06/2026 Audio drivers (OpenAL, MiniAudio, Null) moved to Core/GeneralsX/Drivers/Audio/
-
-if(RTS_BUILD_OPTION_FFMPEG)
-    if(WIN32 AND MSVC)
-        # GeneralsX @build Copilot 25/11/2026 Resolve vcpkg FFmpeg on MSVC via cmake/FindFFmpeg.cmake (no pkg-config needed)
-        find_package(FFmpeg REQUIRED COMPONENTS AVCODEC AVFORMAT AVUTIL SWSCALE SWRESAMPLE)
-        set(_FFMPEG_TARGET_OR_LIBS ${FFMPEG_LIBRARIES})
-    else()
-        find_package(PkgConfig REQUIRED)
-        pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)
-        set(_FFMPEG_TARGET_OR_LIBS PkgConfig::FFMPEG)
-    endif()
-
-    if(FFMPEG_FOUND)
-        target_sources(corei_gameenginedevice_private INTERFACE
-            Include/VideoDevice/FFmpeg/FFmpegFile.h
-            Include/VideoDevice/FFmpeg/FFmpegVideoPlayer.h
-            Source/VideoDevice/FFmpeg/FFmpegFile.cpp
-            Source/VideoDevice/FFmpeg/FFmpegVideoPlayer.cpp
-        )
-        target_include_directories(corei_gameenginedevice_private INTERFACE ${FFMPEG_INCLUDE_DIRS})
-        target_link_libraries(corei_gameenginedevice_private INTERFACE ${_FFMPEG_TARGET_OR_LIBS})
-        target_compile_definitions(corei_gameenginedevice_public INTERFACE RTS_HAS_FFMPEG)
-    endif()
-endif()
+# GeneralsX @refactor Mr. Meeseeks 21/12/2026 Video drivers (FFmpeg, Null) moved to Core/GeneralsX/Drivers/Video/
 
 # GeneralsX @refactor Mr. Meeseeks 08/12/2026 WebGPU driver migrated to Core/GeneralsX/Drivers/Graphics/WebGPU/

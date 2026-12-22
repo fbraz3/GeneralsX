@@ -31,6 +31,6 @@ target_include_directories(corei_audio_driver_openal_private INTERFACE
 # add it here when RTS_BUILD_OPTION_FFMPEG has not already provided it.
 if(NOT RTS_BUILD_OPTION_FFMPEG)
     target_sources(corei_audio_driver_openal_private INTERFACE
-        ${CMAKE_SOURCE_DIR}/Core/GameEngineDevice/Source/VideoDevice/FFmpeg/FFmpegFile.cpp
+        ${CMAKE_SOURCE_DIR}/Core/GeneralsX/Drivers/Video/FFmpeg/Source/FFmpegFile.cpp
     )
 endif()
