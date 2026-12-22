@@ -178,9 +178,9 @@ if(SAGE_USE_NGMP)
             endif()
         endif()
 
-        if(NOT _VNS_DIR AND EXISTS "${CMAKE_SOURCE_DIR}/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/Vendor/ValveNetworkingSockets/GameNetworkingSockets.lib")
-            set(_VNS_DIR "${CMAKE_SOURCE_DIR}/GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/Vendor/ValveNetworkingSockets")
-            set(_VNS_INC "${CMAKE_SOURCE_DIR}/GeneralsMD/Code/GameEngine/Include/GameNetwork/GeneralsOnline/Vendor/ValveNetworkingSockets")
+        if(NOT _VNS_DIR AND EXISTS "${CMAKE_SOURCE_DIR}/Core/GeneralsX/Online/NGMP/Source/Core/Vendor/ValveNetworkingSockets/GameNetworkingSockets.lib")
+            set(_VNS_DIR "${CMAKE_SOURCE_DIR}/Core/GeneralsX/Online/NGMP/Source/Core/Vendor/ValveNetworkingSockets")
+            set(_VNS_INC "${CMAKE_SOURCE_DIR}/Core/GeneralsX/Online/NGMP/Include/GameNetwork/GeneralsOnline/Vendor/ValveNetworkingSockets")
         endif()
 
         if(_VNS_DIR)
