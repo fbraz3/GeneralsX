@@ -3,7 +3,7 @@
 
 if(SAGE_USE_NGMP)
     find_package(nlohmann_json QUIET)
-    if(NOT nlohmann_json_FOUND AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
+    if(NOT nlohmann_json_FOUND AND (NOT FETCHCONTENT_FULLY_DISCONNECTED OR DEFINED FETCHCONTENT_SOURCE_DIR_JSON))
         include(FetchContent)
         FetchContent_Declare(
             json
