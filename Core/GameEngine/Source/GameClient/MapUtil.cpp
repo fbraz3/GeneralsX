@@ -113,8 +113,30 @@ static UnsignedInt calcCRC( AsciiString fname )
 	return theCRC.get();
 }
 
+// GeneralsX @bugfix khiziresmars 21/12/2026 Passed to map parsers so each chunk can be bounded by the bytes
+// actually left in the file: a chunk's declared size is not checked against the stream before its parser runs.
+struct MapLoadStreamInfo
+{
+	ChunkInputStream *stream;
+	UnsignedInt size;
+	Bool hasHeightMapData;
+};
+
+static void requireChunkFitsInStream(const DataChunkInfo *info, const void *userData)
+{
+	const MapLoadStreamInfo *streamInfo = static_cast<const MapLoadStreamInfo *>(userData);
+	if (streamInfo != nullptr && streamInfo->stream != nullptr) {
+		const UnsignedInt pos = streamInfo->stream->tell();
+		const UnsignedInt bytesLeft = pos < streamInfo->size ? streamInfo->size - pos : 0;
+		if (info->dataSize < 0 || (UnsignedInt)info->dataSize > bytesLeft) {
+			throw ERROR_CORRUPT_FILE_FORMAT;
+		}
+	}
+}
+
 static Bool ParseObjectDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	requireChunkFitsInStream(info, userData);
 	Bool readDict = info->version >= K_OBJECTS_VERSION_2;
 
 	Coord3D loc;
@@ -164,6 +186,7 @@ static Bool ParseObjectDataChunk(DataChunkInput &file, DataChunkInfo *info, void
 
 static Bool ParseObjectsDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	requireChunkFitsInStream(info, userData);
 	file.m_currentObject = nullptr;
 	file.registerParser( "Object", info->label, ParseObjectDataChunk );
 	return (file.parse(userData));
@@ -171,30 +194,17 @@ static Bool ParseObjectsDataChunk(DataChunkInput &file, DataChunkInfo *info, voi
 
 static Bool ParseWorldDictDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	requireChunkFitsInStream(info, userData);
 	worldDict = file.readDict();
 	return true;
 }
-
-// GeneralsX @bugfix khiziresmars 21/12/2026 Passed to the height-map parser so it can bound a chunk by the bytes
-// actually left in the file: a chunk's declared size is not checked against the stream before its parser runs.
-struct MapLoadStreamInfo
-{
-	ChunkInputStream *stream;
-	UnsignedInt size;
-};
 
 static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
 	// GeneralsX @bugfix khiziresmars 21/12/2026 Reject a truncated chunk whose declared size runs past the end of
 	// the file: reads past the end return short counts that readInt() ignores, leaving indeterminate values.
-	const MapLoadStreamInfo *streamInfo = static_cast<const MapLoadStreamInfo *>(userData);
-	if (streamInfo != nullptr && streamInfo->stream != nullptr) {
-		const UnsignedInt pos = streamInfo->stream->tell();
-		const UnsignedInt bytesLeft = pos < streamInfo->size ? streamInfo->size - pos : 0;
-		if (info->dataSize < 0 || (UnsignedInt)info->dataSize > bytesLeft) {
-			throw ERROR_CORRUPT_FILE_FORMAT;
-		}
-	}
+	requireChunkFitsInStream(info, userData);
+	MapLoadStreamInfo *streamInfo = static_cast<MapLoadStreamInfo *>(userData);
 	// GeneralsX @bugfix khiziresmars 20/12/2026 Reject a chunk too short for its fixed header before reading it:
 	// release builds do not bound readInt() by the chunk, so a short chunk read past it and left a bogus
 	// (unsigned-wrapped) remaining size for the border-count check below.
@@ -225,6 +235,9 @@ static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userD
 			m_boundaries[i].x = file.readInt();
 			m_boundaries[i].y = file.readInt();
 		}
+	}
+	if (streamInfo != nullptr) {
+		streamInfo->hasHeightMapData = true;
 	}
 	return true;
 
@@ -277,11 +290,12 @@ static Bool loadMap( AsciiString filename )
 	// height-map parser can reject chunks that claim more bytes than the file holds.
 	MapLoadStreamInfo streamInfo;
 	streamInfo.stream = pStrm;
+	streamInfo.hasHeightMapData = false;
 	const UnsignedInt startPos = pStrm->tell();
 	pStrm->absoluteSeek(0xFFFFFFFFu);
 	streamInfo.size = pStrm->tell();
 	pStrm->absoluteSeek(startPos);
-	if (!file.parse(&streamInfo)) {
+	if (!file.parse(&streamInfo) || !streamInfo.hasHeightMapData) {
 		throw(ERROR_CORRUPT_FILE_FORMAT);
 	}
 
@@ -301,6 +315,13 @@ static void resetMap()
 
 	m_techPositions.clear();
 	m_supplyPositions.clear();
+	// GeneralsX @bugfix fbraz3 22/12/2026 Clear dimensions and boundaries so failed/partial loads never leak stale state
+	m_width = 0;
+	m_height = 0;
+	m_borderSize = 0;
+	m_mapDX = 0;
+	m_mapDY = 0;
+	m_boundaries.clear();
 }
 
 static void getExtent( Region3D *extent )
@@ -726,6 +747,7 @@ Bool MapCache::addMap(
 	{
 		DEBUG_LOG(("MapCache::addMap(): skipping unreadable map '%s'", fname.str()));
 		fprintf(stderr, "[MapCache] Skipping unreadable map '%s'\n", fname.str());
+		fflush(stderr);
 		resetMap();
 		return FALSE;
 	}
