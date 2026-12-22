@@ -98,8 +98,9 @@ void NGMP_OnlineServicesManager::applyPendingLobbyDetails() {
     }
 }
 
-void NGMP_OnlineServicesManager::invalidatePendingLobbyData() {
+int64_t NGMP_OnlineServicesManager::invalidatePendingLobbyData() {
     std::lock_guard<std::mutex> lock(m_eventMutex);
+    const int64_t previousLobbyId = m_currentLobbyId.load();
     ++m_lobbyDetailsGeneration;
     // Clear the lobby identity now rather than when the DELETE request completes, so WebSocket updates
     // arriving in between do not start new details requests for the lobby we are leaving.
@@ -109,6 +110,7 @@ void NGMP_OnlineServicesManager::invalidatePendingLobbyData() {
     m_pendingCurrentLobby.reset();
     m_pendingLobbyPlayers.clear();
     m_hasPendingLobbyPlayers = false;
+    return previousLobbyId;
 }
 
 void NGMP_OnlineServicesManager::update() {
@@ -456,10 +458,15 @@ void NGMP_OnlineServicesManager::update() {
         }
     }
 
-    if (!m_pNetworkMesh && m_isLoggedIn) {
-        m_pNetworkMesh = std::make_unique<NetworkMesh>();
-        if (!m_turnUsername.empty() && !m_turnToken.empty()) {
-            m_pNetworkMesh->SetTURNCredentials(m_turnUsername, m_turnToken);
+    // GeneralsX @bugfix fbraz3 22/12/2026 Hold m_eventMutex across mesh creation and TURN credential read
+    // so workers storing new credentials cannot race with update().
+    if (m_isLoggedIn) {
+        std::lock_guard<std::mutex> lock(m_eventMutex);
+        if (!m_pNetworkMesh) {
+            m_pNetworkMesh = std::make_unique<NetworkMesh>();
+            if (!m_turnUsername.empty() && !m_turnToken.empty()) {
+                m_pNetworkMesh->SetTURNCredentials(m_turnUsername, m_turnToken);
+            }
         }
     }
     if (m_pNetworkMesh) {

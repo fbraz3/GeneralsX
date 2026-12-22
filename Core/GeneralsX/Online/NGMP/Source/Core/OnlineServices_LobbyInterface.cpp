@@ -183,10 +183,12 @@ void NGMP_OnlineServices_LobbyInterface::JoinLobby(LobbyEntry lobby, std::string
 
 void NGMP_OnlineServices_LobbyInterface::LeaveCurrentLobby()
 {
-	NGMP_OnlineServicesManager::getInstance().updateLobbyLeave();
-	// GeneralsX @bugfix khiziresmars 20/12/2026 Drop lobby details still staged by a worker so they cannot
-	// restore the lobby we just left on the next update().
-	NGMP_OnlineServicesManager::getInstance().invalidatePendingLobbyData();
+	// GeneralsX @bugfix fbraz3 22/12/2026 Capture the leave target and bump the lobby generation atomically
+	// under m_eventMutex before sending DELETE, so a concurrent create/join cannot commit in between.
+	const int64_t lobbyIdToLeave = NGMP_OnlineServicesManager::getInstance().invalidatePendingLobbyData();
+	if (lobbyIdToLeave >= 0) {
+		NGMP_OnlineServicesManager::getInstance().updateLobbyLeave(lobbyIdToLeave);
+	}
 	ResetCachedRoomData();
 }
 

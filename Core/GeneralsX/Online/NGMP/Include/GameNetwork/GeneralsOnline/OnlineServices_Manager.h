@@ -197,7 +197,7 @@ public:
     // (also called right before a guest launches, so START_GAME never reads an older snapshot).
     void applyPendingLobbyDetails();
     // GeneralsX @bugfix khiziresmars 20/12/2026 Drop staged lobby details/roster when leaving the lobby.
-    void invalidatePendingLobbyData();
+    int64_t invalidatePendingLobbyData();
 
     void requestLobbyDetailsAsync(int64_t lobbyId = -1);
 
