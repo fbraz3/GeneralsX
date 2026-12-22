@@ -98,7 +98,8 @@ modules:
           -DFETCHCONTENT_SOURCE_DIR_GAMESPY=/run/build/worldbuilderx/gamespy-src \
           -DFETCHCONTENT_SOURCE_DIR_LZHL=/run/build/worldbuilderx/lzhl-src/CompLibHeader \
           -DFETCHCONTENT_SOURCE_DIR_GAMEMATH=/run/build/worldbuilderx/gamemath-src \
-          -DFETCHCONTENT_SOURCE_DIR_STB=/run/build/worldbuilderx/stb-src
+          -DFETCHCONTENT_SOURCE_DIR_STB=/run/build/worldbuilderx/stb-src \
+          -DFETCHCONTENT_SOURCE_DIR_JSON=/run/build/worldbuilderx/nlohmann-json-src
       - cmake --build build-flatpak --target MapEditorTests MapEditorEngine MapEditor MapTool -j "${FLATPAK_BUILDER_N_JOBS:-4}"
       - ./build-flatpak/Core/MapEditorTests
       - install -Dm755 build-flatpak/Core/WorldBuilderX /app/bin/WorldBuilderX
@@ -164,3 +165,8 @@ modules:
         url: https://github.com/TheSuperHackers/stb.git
         commit: 5c205738c191bcb0abc65c4febfa9bd25ff35234
         dest: stb-src
+      - type: archive
+        url: https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+        sha256: d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+        dest: nlohmann-json-src
+        strip-components: 1

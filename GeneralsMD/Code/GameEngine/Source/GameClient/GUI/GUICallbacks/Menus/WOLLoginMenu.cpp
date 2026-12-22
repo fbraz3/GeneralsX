@@ -58,7 +58,7 @@
 #include "GameClient/GameWindowTransitions.h"
 
 #include "GameNetwork/GameSpy/GSConfig.h"
-#include "Common/UpdateChecker.h"
+#include "GeneralsX/Services/UpdateChecker.h"
 #include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/PeerThread.h"

@@ -74,7 +74,7 @@
 
 // GeneralsX @feature BenderAI 21/04/2026 In-game update checker
 #ifdef SAGE_UPDATE_CHECK
-#include "Common/UpdateChecker.h"
+#include "GeneralsX/Services/UpdateChecker.h"
 #include "GameClient/GadgetPushButton.h"
 #include "Platform/PlatformOS.h"
 #endif

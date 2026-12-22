@@ -3277,7 +3277,8 @@ RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT st
 			coordinates = { selected[0], selected[1], 1.0f, 0.0f };
 		}
 		const DWORD transformFlags = m_textureStates[stage][D3DTSS_TEXTURETRANSFORMFLAGS];
-		if (transformFlags != D3DTTFF_DISABLE)
+		// GeneralsX @bugfix Mr. Meeseeks 22/12/2026 D3D8 pre-transformed (XYZRHW) vertices skip D3DTS_TEXTURE* matrix transforms
+		if (positionType != D3DFVF_XYZRHW && transformFlags != D3DTTFF_DISABLE)
 		{
 			const auto textureTransform = m_transforms.find(static_cast<DWORD>(D3DTS_TEXTURE0) + stage);
 			if (textureTransform != m_transforms.end())

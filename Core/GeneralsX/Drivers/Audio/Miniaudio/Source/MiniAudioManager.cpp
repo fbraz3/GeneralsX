@@ -70,7 +70,7 @@
 
 #include "Common/file.h"
 #ifdef RTS_HAS_FFMPEG
-#include "VideoDevice/FFmpeg/FFmpegFile.h"
+#include "FFmpegVideo/FFmpegFile.h"
 #ifndef __EMSCRIPTEN__
 #include "MiniAudioMusicStream.h"
 #endif

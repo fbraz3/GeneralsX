@@ -26,7 +26,7 @@
 // #endif
 
 #include "OpenALAudioManager.h"
-#include "VideoDevice/FFmpeg/FFmpegFile.h"
+#include "FFmpegVideo/FFmpegFile.h"
 
 #include <mutex>
 #include <unordered_map>

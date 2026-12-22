@@ -2,7 +2,7 @@
 #pragma once
 
 #include "Lib/BaseType.h"
-#include "VideoDevice/FFmpeg/FFmpegFile.h"
+#include "FFmpegVideo/FFmpegFile.h"
 #include <miniaudio.h>
 #include <atomic>
 #include <condition_variable>

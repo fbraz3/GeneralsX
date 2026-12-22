@@ -92,8 +92,6 @@ target_sources(g_generals PRIVATE
     $<$<BOOL:${WIN32}>:WinMain.h>
     # Linux SDL3 entry point
     $<$<NOT:$<BOOL:${WIN32}>>:SDL3Main.cpp>
-    # Linux stubs
-    $<$<NOT:$<BOOL:${WIN32}>>:LinuxStubs.cpp>
 )
 
 # RC files are optional for MinGW builds
