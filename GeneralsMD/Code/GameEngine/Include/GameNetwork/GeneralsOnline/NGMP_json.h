@@ -14,15 +14,7 @@
 #undef _snprintf
 #undef _vsnprintf
 
-#if __has_include(<nlohmann/json.hpp>)
 #include <nlohmann/json.hpp>
-#elif __has_include("GameNetwork/GeneralsOnline/json.hpp")
-#include "GameNetwork/GeneralsOnline/json.hpp"
-#elif __has_include("json.hpp")
-#include "json.hpp"
-#else
-#include "GameNetwork/GeneralsOnline/json.hpp"
-#endif
 
 #pragma pop_macro("_vsnprintf")
 #pragma pop_macro("_snprintf")
