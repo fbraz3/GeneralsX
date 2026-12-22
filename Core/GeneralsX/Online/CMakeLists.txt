@@ -11,6 +11,8 @@ target_include_directories(corei_gx_online_public INTERFACE
 )
 
 target_sources(corei_gx_online_private INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Include/GeneralsX/Online/OnlineLifecycle.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/NGMP/Source/Core/OnlineLifecycle.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/NGMP/Include/GameNetwork/GeneralsOnline/OnlineServices_Manager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/NGMP/Include/GameNetwork/GeneralsOnline/OnlineServices_Auth.h
     ${CMAKE_CURRENT_SOURCE_DIR}/NGMP/Include/GameNetwork/GeneralsOnline/OnlineServices_LobbyInterface.h

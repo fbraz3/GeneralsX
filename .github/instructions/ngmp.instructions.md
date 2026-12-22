@@ -1,5 +1,5 @@
 ---
-applyTo: '**/GeneralsOnline/**,**/NextGenMP/**'
+applyTo: 'Core/GeneralsX/Online/**,**/GeneralsOnline/**,**/NextGenMP/**'
 ---
 
 # NGMP Subsystem Implementation Instructions
@@ -37,7 +37,8 @@ When a piece of legacy UI code is in the critical path for NGMP but also serves 
 
 2. **Platform Layer Isolation**:
    - Low-level network socket and OS calls must reside exclusively in `Core/GameEngineDevice/`.
-   - Higher-level network logic under `GeneralsMD/Code/GameEngine/Source/GameNetwork/GeneralsOnline/` must use pure abstract interfaces and cross-platform abstractions.
+   - Higher-level network logic under `Core/GeneralsX/Online/NGMP/` must use pure abstract interfaces and cross-platform abstractions.
+   - Engine/logic lifecycle hooks go through `Core/GeneralsX/Online/Include/GeneralsX/Online/OnlineLifecycle.h`. Link `corei_gx_online_{public,private}` ONLY into `z_gameengine` (never `corei_gameengine_public`) so `LoadScreen.cpp`/`UserPreferences.cpp` do not pull NGMP into Generals base.
 
 3. **Thread Safety & UI Main Thread Separation**:
    - Network callbacks from HTTP/WebSocket/P2P threads **MUST NOT** directly access or mutate UI controls (`GameWindow`, `WOLLobbyMenu`, etc.).

@@ -56,17 +56,7 @@
 #include <Utility/bit_adapter.h>
 
 // GeneralsX @feature fbraz3 04/10/2026 Upload replay to NGMP storage on game end
-#if defined(SAGE_USE_NGMP)
-#if defined(min)
-#undef min
-#endif
-#if defined(max)
-#undef max
-#endif
-#include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
-class NGMPGame;
-extern NGMPGame* TheNGMPGame;
-#endif
+#include "GeneralsX/Online/OnlineLifecycle.h"
 
 
 constexpr const UnsignedInt replayBufferBytes = 8192;
@@ -736,19 +726,7 @@ void RecorderClass::stopRecording() {
 			archiveReplay(m_fileName);
 
 		// GeneralsX @feature fbraz3 04/10/2026 Upload replay to NGMP storage on game end
-#if defined(SAGE_USE_NGMP)
-		// GeneralsX @bugfix Captain97r 20/12/2026 A previous online lobby can still exist when a skirmish ends.
-		if (m_originalGameMode == GAME_INTERNET && TheNGMPGame != nullptr)
-		{
-			AsciiString absoluteReplayPath = getRecordingDir();
-			absoluteReplayPath.concat(m_fileName);
-			if (!absoluteReplayPath.endsWith(getReplayExtention())) {
-				absoluteReplayPath.concat(getReplayExtention());
-			}
-
-			NGMP_OnlineServicesManager::getInstance().commitReplay(absoluteReplayPath.str());
-		}
-#endif
+		GeneralsX::Online::onReplayFinished(m_originalGameMode, getRecordingDir(), m_fileName, getReplayExtention());
 	}
 	m_fileName.clear();
 }

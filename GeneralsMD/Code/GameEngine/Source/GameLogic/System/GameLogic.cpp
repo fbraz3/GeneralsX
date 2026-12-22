@@ -136,12 +136,7 @@ int GeneralsXBrowserShouldHoldMatch(void);
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
-#if defined(SAGE_USE_NGMP)
-#include "GameNetwork/GeneralsOnline/NGMPGame.h"
-#include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
-#include "GameNetwork/GeneralsOnline/OnlineServices_StatsInterface.h"
-#include "GameNetwork/GeneralsOnline/NetworkMesh.h"
-#endif
+#include "GeneralsX/Online/OnlineLifecycle.h"
 
 #include "Lib/Profile.h"
 
@@ -1315,13 +1310,11 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			DEBUG_LOG(("Starting network game"));
 			TheGameInfo = TheLAN->GetMyGame();
 		}
-#if defined(SAGE_USE_NGMP)
-		else if (TheNGMPGame)
+		else if (GameInfo *onlineGame = GeneralsX::Online::getActiveOnlineGameInfo())
 		{
 			DEBUG_LOG(("Starting NGMP game"));
-			TheGameInfo = TheNGMPGame;
+			TheGameInfo = onlineGame;
 		}
-#endif
 #if defined(SAGE_USE_GAMESPY)
 		else
 		{
@@ -1414,17 +1407,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			TheMouse->setVisibility(FALSE);
 			m_loadScreen->init(TheGameInfo);
 
-#if defined(SAGE_USE_NGMP)
-			// GeneralsX @feature fbraz3 09/09/2026 Keep ICE signaling alive during long map loading
-			if (TheNGMPGame)
-			{
-				NetworkMesh* pMesh = NGMP_OnlineServicesManager::GetNetworkMesh();
-				if (pMesh)
-				{
-					pMesh->StartLoadingKeepalive();
-				}
-			}
-#endif
+			GeneralsX::Online::onMapLoadStarted();
 
 			updateLoadProgress( LOAD_PROGRESS_START );
 		}
@@ -2425,24 +2408,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		//
 		if( loadingSaveGame == FALSE )
 */
-#if defined(SAGE_USE_NGMP)
-			// GeneralsX @feature fbraz3 09/09/2026 Stop background ICE keepalive now that loading completed
-			if (TheNGMPGame)
-			{
-				NetworkMesh* pMesh = NGMP_OnlineServicesManager::GetNetworkMesh();
-				if (pMesh)
-				{
-					pMesh->StopLoadingKeepalive();
-				}
-
-				// GeneralsX @feature fbraz3 03/10/2026 Send initial match progress to resolve Random faction immediately
-				NGMP_OnlineServices_StatsInterface* pStats = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_StatsInterface>();
-				if (pStats)
-				{
-					pStats->SendMatchProgress(true);
-				}
-			}
-#endif
+			GeneralsX::Online::onMapLoadFinished();
 			deleteLoadScreen();
 #if defined(__EMSCRIPTEN__)
 			fprintf(stderr, "GENERALSX_LOAD_DONE\n");
