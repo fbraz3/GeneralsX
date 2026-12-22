@@ -1173,7 +1173,7 @@ target_include_directories(z_gameengine PUBLIC
     Include
 )
 if(UNIX)
-    target_include_directories(z_gameengine PUBLIC ../CompatLib/Include)
+    target_link_libraries(z_gameengine PUBLIC corei_gx_compatlib_headers)
 endif()
 
 target_include_directories(z_gameengine PRIVATE

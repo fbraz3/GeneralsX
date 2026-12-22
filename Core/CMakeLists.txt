@@ -13,7 +13,7 @@ add_library(corei_always INTERFACE)
 add_library(corei_always_no_pch INTERFACE) # Use this for Shared Libs with MFC AFX
 
 # Create d3d8lib INTERFACE target early so Core/GameEngine can link to it
-# This will be configured later by GeneralsMD/Code/CompatLib/CMakeLists.txt
+# This will be configured later by Core/GeneralsX/CompatLib/CMakeLists.txt
 # Only create if not already created by min-dx8-sdk CMakeLists
 if(NOT TARGET d3d8lib)
     add_library(d3d8lib INTERFACE)

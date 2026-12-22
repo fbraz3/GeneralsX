@@ -1060,7 +1060,7 @@ target_include_directories(g_gameengine PUBLIC
     Include
 )
 if(UNIX)
-    target_include_directories(g_gameengine PUBLIC ../CompatLib/Include)
+    target_link_libraries(g_gameengine PUBLIC corei_gx_compatlib_headers)
 endif()
 
 target_include_directories(g_gameengine PRIVATE
