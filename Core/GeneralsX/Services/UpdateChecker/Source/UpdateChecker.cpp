@@ -22,7 +22,7 @@
 
 #ifdef SAGE_UPDATE_CHECK
 
-#include "Common/UpdateChecker.h"
+#include "GeneralsX/Services/UpdateChecker.h"
 #include "Common/GlobalData.h"
 
 #include "gitinfo.h"

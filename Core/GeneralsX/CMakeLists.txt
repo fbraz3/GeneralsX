@@ -2,3 +2,4 @@
 add_subdirectory(AI)
 add_subdirectory(Platform)
 add_subdirectory(UI)
+add_subdirectory(Services/UpdateChecker)
