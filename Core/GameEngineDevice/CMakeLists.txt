@@ -184,7 +184,6 @@ if(WIN32)
     # Windows-specific files (use Windows API for filesystem)
     list(APPEND GAMEENGINEDEVICE_SRC
         Include/VideoDevice/Bink/BinkVideoPlayer.h
-        Include/Win32Device/Common/GXD3DWin32.h
         Include/Win32Device/Common/Win32LANInterface.h
         Include/Win32Device/Common/Win32LocalFile.h
         Include/Win32Device/Common/Win32LocalFileSystem.h
@@ -233,6 +232,7 @@ target_link_libraries(corei_gameenginedevice_private INTERFACE
     corei_always
     corei_main
     corei_audio_driver_private
+    corei_gx_platform_private
     stb
 )
 
@@ -240,6 +240,7 @@ target_link_libraries(corei_gameenginedevice_private INTERFACE
 target_link_libraries(corei_gameenginedevice_public INTERFACE
     corei_gameengine_public
     corei_audio_driver_public
+    corei_gx_platform_public
     corei_graphics_driver_public
 )
 

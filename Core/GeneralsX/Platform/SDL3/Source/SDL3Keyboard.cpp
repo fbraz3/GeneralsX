@@ -29,7 +29,7 @@
 #if defined(SAGE_USE_SDL3) || !defined(_WIN32)
 
 // GeneralsX @bugfix BenderAI 13/02/2026 Fix include path (fighter19 pattern)
-#include "SDL3Device/GameClient/SDL3Keyboard.h"
+#include "SDL3Platform/SDL3Keyboard.h"
 #include <cstdio>
 #include <cstring>
 
@@ -41,8 +41,6 @@ SDL3Keyboard::SDL3Keyboard(void)
 	  m_nextFreeIndex(0),
 	  m_nextGetIndex(0)
 {
-	fprintf(stderr, "DEBUG: SDL3Keyboard::SDL3Keyboard() created\n");
-
 	// Initialize event buffer with SDL_EVENT_FIRST sentinel
 	// GeneralsX @refactor felipebraz 16/02/2026 Fighter19 pattern
 	memset(m_eventBuffer, 0, sizeof(m_eventBuffer));
@@ -53,7 +51,7 @@ SDL3Keyboard::SDL3Keyboard(void)
  */
 SDL3Keyboard::~SDL3Keyboard(void)
 {
-	fprintf(stderr, "DEBUG: SDL3Keyboard::~SDL3Keyboard() destroyed\n");
+	// destructor
 }
 
 /**
@@ -61,21 +59,19 @@ SDL3Keyboard::~SDL3Keyboard(void)
  */
 void SDL3Keyboard::init(void)
 {
-	fprintf(stderr, "INFO: SDL3Keyboard::init()\n");
-
 	// Call parent init
 	Keyboard::init();
-
+	
 	// TODO: Phase 2 - Get SDL3 keyboard state array
 	// m_SDLKeyState = SDL_GetKeyboardState(&m_NumKeys);
-
+	
 	// Clear event buffer - Fighter19 pattern
 	// GeneralsX @refactor felipebraz 16/02/2026
 	memset(m_eventBuffer, 0, sizeof(m_eventBuffer));
 	m_nextFreeIndex = 0;
 	m_nextGetIndex = 0;
-
-	fprintf(stderr, "INFO: SDL3Keyboard::init() complete\n");
+	
+	// init complete
 }
 
 /**
@@ -83,10 +79,8 @@ void SDL3Keyboard::init(void)
  */
 void SDL3Keyboard::reset(void)
 {
-	fprintf(stderr, "DEBUG: SDL3Keyboard::reset()\n");
-
 	Keyboard::reset();
-
+	
 	// Clear event buffer - Fighter19 pattern
 	// GeneralsX @refactor felipebraz 16/02/2026
 	memset(m_eventBuffer, 0, sizeof(m_eventBuffer));
@@ -141,7 +135,7 @@ void SDL3Keyboard::getKey(KeyboardIO *key)
 		key->state = 0;
 		return;
 	}
-
+	
 	// Only handle keyboard events
 	if (m_eventBuffer[m_nextGetIndex].type != SDL_EVENT_KEY_DOWN &&
 	    m_eventBuffer[m_nextGetIndex].type != SDL_EVENT_KEY_UP) {
@@ -155,20 +149,20 @@ void SDL3Keyboard::getKey(KeyboardIO *key)
 		key->state = 0;
 		return;
 	}
-
+	
 	// Get keyboard event from buffer
 	const SDL_KeyboardEvent& keyEvent = m_eventBuffer[m_nextGetIndex].key;
-
+	
 	// Translate SDL3 key code to game KeyDefType
 	KeyDefType keyDef = translateScanCodeToKeyVal(keyEvent.scancode);
-
+	
 	key->key = keyDef;
 	key->status = KeyboardIO::STATUS_UNUSED;
 	key->state = keyEvent.down ? KEY_STATE_DOWN : KEY_STATE_UP;
-
+	
 	// Mark this slot as empty (sentinel)
 	m_eventBuffer[m_nextGetIndex].type = SDL_EVENT_FIRST;
-
+	
 	// Advance read position (circular buffer)
 	m_nextGetIndex = (m_nextGetIndex + 1) % MAX_SDL3_KEY_EVENTS;
 }
@@ -187,7 +181,7 @@ void SDL3Keyboard::addSDLEvent(SDL_Event *event)
 	if (!event) {
 		return;
 	}
-
+	
 	// Filter only keyboard-related events
 	if (event->type != SDL_EVENT_KEY_DOWN && event->type != SDL_EVENT_KEY_UP) {
 		return;  // Not a keyboard event, ignore
@@ -197,19 +191,17 @@ void SDL3Keyboard::addSDLEvent(SDL_Event *event)
 	if (event->type == SDL_EVENT_KEY_DOWN && event->key.repeat) {
 		return;
 	}
-
+	
 	// Check if buffer is full
 	UnsignedInt nextFreeIndex = (m_nextFreeIndex + 1) % MAX_SDL3_KEY_EVENTS;
 	if (nextFreeIndex == m_nextGetIndex) {
-		fprintf(stderr, "WARNING: SDL3Keyboard::addSDLEvent() buffer full (dropped event)\n");
+		// Buffer full, dropping event
 		return;
 	}
-
+	
 	// Copy entire event to buffer
 	m_eventBuffer[m_nextFreeIndex] = *event;
-
-	fprintf(stderr, "DEBUG: SDL3Keyboard::addSDLEvent() type=%u index=%u\n", event->type, m_nextFreeIndex);
-
+	
 	// Advance write position (circular buffer)
 	m_nextFreeIndex = nextFreeIndex;
 }
@@ -222,19 +214,19 @@ void SDL3Keyboard::addSDLEvent(SDL_Event *event)
 void SDL3Keyboard::addSDL3KeyEvent(const SDL_KeyboardEvent& event)
 {
 	UnsignedInt nextFreeIndex = (m_nextFreeIndex + 1) % MAX_SDL3_KEY_EVENTS;
-
+	
 	// Check if buffer is full
 	if (nextFreeIndex == m_nextGetIndex) {
-		fprintf(stderr, "WARNING: SDL3Keyboard::addSDL3KeyEvent() buffer full (dropped key event)\n");
+		// Buffer full, dropping key event
 		return;
 	}
-
+	
 	// Create SDL_Event wrapper around SDL_KeyboardEvent
 	SDL_Event sdlEvent;
 	memset(&sdlEvent, 0, sizeof(sdlEvent));
 	sdlEvent.type = event.down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
 	sdlEvent.key = event;
-
+	
 	// Add to buffer using unified method
 	addSDLEvent(&sdlEvent);
 }
@@ -247,7 +239,7 @@ KeyVal SDL3Keyboard::translateScanCodeToKeyVal(unsigned char scan)
 {
 	// TODO: Phase 2 - Complete SDL_Scancode → KeyDefType mapping
 	// For now, return KEY_NONE (parent class will handle)
-
+	
 	// Quick mapping for essential keys
 	// GeneralsX @bugfix felipebraz 01/04/2026 Restore editing/navigation keys required by GUI widgets.
 	switch ((SDL_Scancode)scan) {
@@ -273,13 +265,13 @@ KeyVal SDL3Keyboard::translateScanCodeToKeyVal(unsigned char scan)
 		case SDL_SCANCODE_RCTRL: return KEY_RCTRL;     // GeneralsX @bugfix BenderAI 13/02/2026 Fix key constant name
 		case SDL_SCANCODE_LALT: return KEY_LALT;       // GeneralsX @bugfix BenderAI 13/02/2026 Fix key constant name
 		case SDL_SCANCODE_RALT: return KEY_RALT;       // GeneralsX @bugfix BenderAI 13/02/2026 Fix key constant name
-
+		
 		// Arrow keys
 		case SDL_SCANCODE_UP: return KEY_UP;
 		case SDL_SCANCODE_DOWN: return KEY_DOWN;
 		case SDL_SCANCODE_LEFT: return KEY_LEFT;
 		case SDL_SCANCODE_RIGHT: return KEY_RIGHT;
-
+		
 		// Function keys
 		case SDL_SCANCODE_F1: return KEY_F1;
 		case SDL_SCANCODE_F2: return KEY_F2;
@@ -293,7 +285,7 @@ KeyVal SDL3Keyboard::translateScanCodeToKeyVal(unsigned char scan)
 		case SDL_SCANCODE_F10: return KEY_F10;
 		case SDL_SCANCODE_F11: return KEY_F11;
 		case SDL_SCANCODE_F12: return KEY_F12;
-
+		
 		// Numbers
 		case SDL_SCANCODE_1: return KEY_1;
 		case SDL_SCANCODE_2: return KEY_2;
@@ -305,7 +297,7 @@ KeyVal SDL3Keyboard::translateScanCodeToKeyVal(unsigned char scan)
 		case SDL_SCANCODE_8: return KEY_8;
 		case SDL_SCANCODE_9: return KEY_9;
 		case SDL_SCANCODE_0: return KEY_0;
-
+		
 		// Letters (A-Z)
 		case SDL_SCANCODE_A: return KEY_A;
 		case SDL_SCANCODE_B: return KEY_B;
@@ -368,7 +360,7 @@ KeyVal SDL3Keyboard::translateScanCodeToKeyVal(unsigned char scan)
 		case SDL_SCANCODE_KP_8: return KEY_KP8;
 		case SDL_SCANCODE_KP_9: return KEY_KP9;
 		case SDL_SCANCODE_KP_0: return KEY_KP0;
-
+		
 		default:
 			// TODO: Phase 2 - Complete mapping
 			return KEY_NONE;

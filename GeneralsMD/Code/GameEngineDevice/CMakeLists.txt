@@ -81,11 +81,7 @@ set(GAMEENGINEDEVICE_SRC
 #    Include/Win32Device/Common/Win32GameEngine.h
 #    Include/Win32Device/Common/Win32LocalFile.h
 #    Include/Win32Device/Common/Win32LocalFileSystem.h
-    # Linux SDL3 devices (Phase 1 - TheSuperHackers @feature CnC_Generals_Linux 07/02/2026)
-    Include/SDL3GameEngine.h
-    # Linux SDL3 input devices (Phase 1.5 - TheSuperHackers @build 10/02/2026 Bender)
-    Include/SDL3Device/GameClient/SDL3Mouse.h
-    Include/SDL3Device/GameClient/SDL3Keyboard.h
+    # Linux SDL3 devices are provided by corei_gx_platform_private via corei_gameenginedevice_private
 #    Source/MilesAudioDevice/MilesAudioManager.cpp
 #    Source/VideoDevice/Bink/BinkVideoPlayer.cpp
 #    Source/W3DDevice/Common/System/W3DFunctionLexicon.cpp
@@ -197,12 +193,7 @@ if(WIN32 AND NOT SAGE_USE_SDL3)
         ${CMAKE_SOURCE_DIR}/Core/GameEngineDevice/Source/Win32Device/GameClient/Win32Mouse.cpp
     )
 else()
-    # SDL3 windowing/input (Linux, macOS, WebGPU, and SDL3-enabled Windows builds)
-    list(APPEND GAMEENGINEDEVICE_SRC
-        Source/SDL3GameEngine.cpp
-        Source/SDL3Device/GameClient/SDL3Mouse.cpp
-        Source/SDL3Device/GameClient/SDL3Keyboard.cpp
-    )
+    # SDL3 windowing/input sources are provided by corei_gx_platform_private via corei_gameenginedevice_private
 
     if(NOT WIN32)
         list(APPEND GAMEENGINEDEVICE_SRC

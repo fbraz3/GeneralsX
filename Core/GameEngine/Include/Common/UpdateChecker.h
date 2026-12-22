@@ -27,14 +27,13 @@
 // ---------------------------------------------------------------------------
 // UpdateChecker
 //
-// Spawns a background SDL_Thread to query the GitHub Releases API and detect
+// Spawns a background std::thread to query the GitHub Releases API and detect
 // if a newer release tag is available. Only runs for clean release builds
 // (no uncommitted changes and at least one release marker: GitTag or
 // GitCommitTimeStamp).
 //
-// NOTE: SDL3 types are intentionally NOT exposed here to avoid propagating
-// SDL3 headers to every translation unit that includes this header.
-// All implementation state lives as file-statics in UpdateChecker.cpp.
+// NOTE: Threading/HTTP implementation details are kept as file-statics in
+// UpdateChecker.cpp to avoid leaking headers to every consumer.
 // ---------------------------------------------------------------------------
 class UpdateChecker
 {

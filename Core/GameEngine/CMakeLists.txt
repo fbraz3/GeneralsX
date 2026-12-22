@@ -1220,6 +1220,7 @@ target_link_libraries(corei_gameengine_public INTERFACE
     corei_platform
     corei_audio_driver_public
     corei_generalsx_ai_public
+    corei_gx_platform_public
     corei_graphics_driver_public
     deps_icu
     d3d8lib
@@ -1229,11 +1230,10 @@ target_link_libraries(corei_gameengine_public INTERFACE
 )
 # GeneralsX @feature BenderAI 21/04/2026 UpdateChecker shared implementation (SAGE_UPDATE_CHECK builds only)
 # Compiled into both g_gameengine and z_gameengine via INTERFACE source propagation.
-# SDL3::SDL3 is added as a public dependency so that MainMenu.cpp (which calls SDL_OpenURL)
-# can find SDL3/SDL.h even though gameengine does not otherwise depend on the device layer.
+# GeneralsX @refactor Mr. Meeseeks 21/12/2026 UpdateChecker uses C++ stdlib; URL opening goes through corei_gx_platform_public.
 if(SAGE_UPDATE_CHECK)
     target_sources(corei_gameengine_private INTERFACE
         ${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/UpdateChecker.cpp
     )
-    target_link_libraries(corei_gameengine_public INTERFACE CURL::libcurl SDL3::SDL3)
+    target_link_libraries(corei_gameengine_public INTERFACE CURL::libcurl)
 endif()

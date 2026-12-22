@@ -29,7 +29,7 @@
 #if defined(SAGE_USE_SDL3) || !defined(_WIN32)
 
 // GeneralsX @bugfix BenderAI 13/02/2026 Fix include path (fighter19 pattern)
-#include "SDL3Device/GameClient/SDL3Mouse.h"
+#include "SDL3Platform/SDL3Mouse.h"
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -136,7 +136,7 @@ SDL3Mouse::SDL3Mouse(SDL_Window* window)
 	  m_Window(window),
 	  m_IsCaptured(false),
 	  m_IsVisible(true),
-	  m_LostFocus(false),           // GeneralsX @bugfix felipebraz 18/02/2026 Track window focus state
+	  m_LostFocus(false),           // GeneralsX @bugfix felipebraz 18/02/2026 Initialize focus state
 	  m_nextFreeIndex(0),   // Fighter19 pattern: write position for new events
 	  m_nextGetIndex(0),    // Fighter19 pattern: read position for events
 	  m_LeftButtonDownTime(0),
@@ -554,10 +554,10 @@ void SDL3Mouse::setCursorDirection(MouseCursor cursor)
 
 /**
  * Set cursor visibility
- * GeneralsX @bugfix BenderAI 10/03/2026 - Call parent to keep m_visible in sync.
- * Without the parent call, m_visible stays FALSE forever (initialized to FALSE in Mouse constructor).
- * setCursor() checks !m_visible → always uses default NORMAL cursor, breaking attack-move and force-fire
- * cursor feedback, and preventing cursor from showing after ESC menu is dismissed.
+ * GeneralsX @bugfix BenderAI 07/03/2026 - On SDL3, the cursor IS the SDL system cursor
+ * (no W3D rendering). We must always tell the parent that cursor is visible, otherwise
+ * setCursor() checks !m_visible and falls back to NORMAL cursor for all types (attack,
+ * move, etc. all show the same default cursor).
  */
 void SDL3Mouse::setVisibility(Bool visible)
 {

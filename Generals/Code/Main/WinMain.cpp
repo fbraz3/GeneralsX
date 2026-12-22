@@ -59,13 +59,12 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/IMEManager.h"
 #ifdef SAGE_USE_SDL3
-#include <SDL3/SDL.h>
-#include "SDL3GameEngine.h"
+#include "Platform/PlatformInput.h"
+#include "Platform/PlatformWindow.h"
 #else
 #include "Win32Device/GameClient/Win32Mouse.h"
 #include "Win32Device/Common/Win32GameEngine.h"
 #endif
-#include "Win32Device/Common/GXD3DWin32.h"
 #include "Common/OptionPreferences.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 #include "Common/version.h"
@@ -80,9 +79,7 @@
 // GLOBALS ////////////////////////////////////////////////////////////////////
 HINSTANCE ApplicationHInstance = nullptr;  ///< our application instance
 HWND ApplicationHWnd = nullptr;  ///< our application window handle
-#ifdef SAGE_USE_SDL3
-SDL_Window* TheSDL3Window = nullptr;  ///< SDL3 window when SAGE_USE_SDL3 is active
-#else
+#ifndef SAGE_USE_SDL3
 Win32Mouse *TheWin32Mouse = nullptr;  ///< for the WndProc() only
 #endif
 DWORD TheMessageTime = 0;	///< For getting the time that a message was posted from Windows.
@@ -868,9 +865,18 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 			GeneralsX::Graphics::preInitGraphicsDriver();
 		}
 #ifdef SAGE_USE_SDL3
-		if(!TheGlobalData->m_headless && gxwin32::initializeSDL3Window(hInstance, "Command and Conquer Generals", IDI_ApplicationIcon, TheSDL3Window, ApplicationHWnd, GeneralsX::Graphics::getActiveGraphicsWindowFlags()) == false)
+		if (!TheGlobalData->m_headless)
 		{
-			return exitcode;
+			GeneralsX::Platform::WindowInitConfig windowConfig;
+			windowConfig.title = "Command and Conquer Generals";
+			windowConfig.width = 1024;
+			windowConfig.height = 768;
+			windowConfig.win32Instance = hInstance;
+			windowConfig.win32IconResourceId = static_cast<uint16_t>(IDI_ApplicationIcon);
+			if (!GeneralsX::Platform::initializeWindow(windowConfig, reinterpret_cast<void **>(&ApplicationHWnd)))
+			{
+				return exitcode;
+			}
 		}
 #else
 		if(!TheGlobalData->m_headless && initializeAppWindows(hInstance, nCmdShow, TheGlobalData->m_windowed) == false)
@@ -912,7 +918,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 			DEBUG_LOG(("Generals is already running...Bail!"));
 #ifdef SAGE_USE_SDL3
-			gxwin32::shutdownSDL3Window(TheSDL3Window, ApplicationHWnd);
+			GeneralsX::Platform::shutdownWindow(reinterpret_cast<void **>(&ApplicationHWnd));
 #endif
 			delete TheVersion;
 			TheVersion = nullptr;
@@ -925,7 +931,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		if (!TheGlobalData->m_headless)
 		{
 #ifdef SAGE_USE_SDL3
-			gx::SDL3SplashScreen::show("Command and Conquer Generals");
+			GeneralsX::Platform::showSplashScreen("Command and Conquer Generals");
 #endif
 		}
 
@@ -933,7 +939,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		exitcode = GameMain();
 
 #ifdef SAGE_USE_SDL3
-		gxwin32::shutdownSDL3Window(TheSDL3Window, ApplicationHWnd);
+		GeneralsX::Platform::shutdownWindow(reinterpret_cast<void **>(&ApplicationHWnd));
 #endif
 
 		delete TheVersion;
@@ -974,7 +980,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 GameEngine *CreateGameEngine()
 {
 #ifdef SAGE_USE_SDL3
-	return NEW SDL3GameEngine();
+	return GeneralsX::Platform::createGameEngine();
 #else
 	Win32GameEngine *engine;
 

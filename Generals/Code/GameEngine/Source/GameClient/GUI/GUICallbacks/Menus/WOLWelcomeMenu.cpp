@@ -71,7 +71,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
-#include <SDL3/SDL.h>
+#include "Platform/PlatformOS.h"
 #endif
 
 #include <map>
@@ -85,13 +85,13 @@ static const char *nextScreen = nullptr;
 // GeneralsX @feature fbraz3 03/09/2026 Map MOTD listbox rows to clickable URLs
 static std::map<Int, std::string> s_motdRowUrls;
 
-// GeneralsX @refactor fbraz3 08/09/2026 Platform URL opening (ShellExecute on Windows, SDL_OpenURL on POSIX)
+// GeneralsX @refactor fbraz3 08/09/2026 Platform URL opening (ShellExecute on Windows, PlatformOS on POSIX)
 static void OpenBrowserURL(const std::string& url)
 {
 #if defined(_WIN32)
 	ShellExecuteA(NULL, "open", url.c_str(), NULL, NULL, SW_SHOWNORMAL);
 #else
-	SDL_OpenURL(url.c_str());
+	GeneralsX::Platform::openBrowserURL(url.c_str());
 #endif
 }
 

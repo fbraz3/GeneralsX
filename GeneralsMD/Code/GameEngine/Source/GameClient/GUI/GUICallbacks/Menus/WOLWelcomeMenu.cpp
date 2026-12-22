@@ -76,7 +76,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
-#include <SDL3/SDL.h>
+#include "Platform/PlatformOS.h"
 #endif
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -90,7 +90,7 @@ static bool motdRendered = false;  // GeneralsX @feature Track if NGMP MOTD was 
 // GeneralsX @feature fbraz3 03/09/2026 Map MOTD listbox rows to clickable URLs
 static std::map<Int, std::string> s_motdRowUrls;
 
-// GeneralsX @refactor fbraz3 08/09/2026 Use NGMP::OpenURL, ShellExecute, or SDL_OpenURL for URL opening
+// GeneralsX @refactor fbraz3 08/09/2026 Use NGMP::OpenURL, ShellExecute, or PlatformOS for URL opening
 static void OpenBrowserURL(const std::string& url)
 {
 #if defined(SAGE_USE_NGMP)
@@ -98,7 +98,7 @@ static void OpenBrowserURL(const std::string& url)
 #elif defined(_WIN32)
 	ShellExecuteA(NULL, "open", url.c_str(), NULL, NULL, SW_SHOWNORMAL);
 #else
-	SDL_OpenURL(url.c_str());
+	GeneralsX::Platform::openBrowserURL(url.c_str());
 #endif
 }
 
