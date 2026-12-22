@@ -1201,6 +1201,7 @@ target_link_libraries(corei_gameengine_private INTERFACE
     corei_always
     corei_gx_ui_private
     corei_gx_services_private
+    corei_gx_diagnostics_private
 )
 
 target_compile_definitions(corei_gameengine_private INTERFACE
@@ -1224,6 +1225,7 @@ target_link_libraries(corei_gameengine_public INTERFACE
     corei_generalsx_ai_public
     corei_gx_platform_public
     corei_gx_services_public
+    corei_gx_diagnostics_public
     corei_graphics_driver_public
     deps_icu
     d3d8lib
