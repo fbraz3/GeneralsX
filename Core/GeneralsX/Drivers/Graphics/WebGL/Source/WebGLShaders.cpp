@@ -204,7 +204,8 @@ vec4 computeStageUV(uint stage, uint fvfFlags, bool preTransformed, vec4 cameraP
             coords = vec4(coords.xy, 1.0, 0.0);
         }
     }
-    if ((transformFlags & 0xffu) != 0u)
+    // GeneralsX @bugfix Mr. Meeseeks 22/12/2026 D3D8 pre-transformed (XYZRHW) vertices skip D3DTS_TEXTURE* matrix transforms
+    if (!preTransformed && (transformFlags & 0xffu) != 0u)
     {
         coords = u_vs.textureMatrices[stage] * coords;
     }

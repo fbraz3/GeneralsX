@@ -310,7 +310,8 @@ static float4 computeStageUV(
             coords = float4(coords.xy, 1.0f, 0.0f);
         }
     }
-    if ((transformFlags & 0xffu) != 0u)
+    // GeneralsX @bugfix Mr. Meeseeks 22/12/2026 D3D8 pre-transformed (XYZRHW) vertices skip D3DTS_TEXTURE* matrix transforms
+    if (!preTransformed && (transformFlags & 0xffu) != 0u)
     {
         coords = u_vs.textureMatrices[stage] * coords;
     }

@@ -823,7 +823,8 @@ fn compute_stage_uv(input: FfpVertexInput, stage: u32, preTransformed: bool, cam
             coords = vec4<f32>(coords.x, coords.y, 1.0, 0.0);
         }
     }
-    if (transformFlags != 0u) {
+    // GeneralsX @bugfix Mr. Meeseeks 22/12/2026 D3D8 pre-transformed (XYZRHW) vertices skip D3DTS_TEXTURE* matrix transforms
+    if (!preTransformed && (transformFlags & 0xffu) != 0u) {
         coords = u_vs.textureMatrices[stage] * coords;
     }
     let projected = ((transformFlags & 256u) != 0u);

@@ -199,7 +199,8 @@ float4 computeStageUV(VSInput input, uint stage, uint fvfFlags, bool preTransfor
             coords.zw = float2(1.0, 0.0);
         }
     }
-    if (transformFlags != 0u)
+    // GeneralsX @bugfix Mr. Meeseeks 22/12/2026 D3D8 pre-transformed (XYZRHW) vertices skip D3DTS_TEXTURE* matrix transforms
+    if (!preTransformed && (transformFlags & 0xffu) != 0u)
     {
         coords = mul(u_textureMatrices[stage], coords);
     }
