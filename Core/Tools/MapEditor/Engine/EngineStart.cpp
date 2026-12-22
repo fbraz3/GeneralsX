@@ -86,10 +86,6 @@ using Win32LocalFileSystem = StdLocalFileSystem;
 // Globals that the game's WinMain.cpp / SDL3Main.cpp defines and the engine libraries use.
 HWND ApplicationHWnd = nullptr;
 HINSTANCE ApplicationHInstance = nullptr;
-#ifdef SAGE_USE_SDL3
-struct SDL_Window;
-SDL_Window *TheSDL3Window = nullptr;
-#endif
 #ifndef _WIN32
 int __argc = 0;
 char **__argv = nullptr;

@@ -53,6 +53,8 @@ public:
 	virtual void skip( Int dataSize ) override;							///< skip xfer event
 
 	virtual void xferSnapshot( Snapshot *snapshot ) override;		///< entry point for xfering a snapshot
+	// GeneralsX @bugfix khiziresmars 20/12/2026 CRC every NaN with one bit pattern so platforms that agree a value is NaN also agree on its CRC.
+	virtual void xferReal( Real *realData ) override;
 
 	// Xfer CRC methods
 	virtual UnsignedInt getCRC();										///< get computed CRC, in network byte order for retail compatible CRC

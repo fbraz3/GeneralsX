@@ -98,7 +98,8 @@ modules:
           -DFETCHCONTENT_SOURCE_DIR_GAMESPY=/run/build/generalsxzh/gamespy-src \
           -DFETCHCONTENT_SOURCE_DIR_LZHL=/run/build/generalsxzh/lzhl-src/CompLibHeader \
           -DFETCHCONTENT_SOURCE_DIR_GAMEMATH=/run/build/generalsxzh/gamemath-src \
-          -DFETCHCONTENT_SOURCE_DIR_STB=/run/build/generalsxzh/stb-src
+          -DFETCHCONTENT_SOURCE_DIR_STB=/run/build/generalsxzh/stb-src \
+          -DFETCHCONTENT_SOURCE_DIR_JSON=/run/build/generalsxzh/nlohmann-json-src
       - cmake --build build-flatpak --target z_generals -j "${FLATPAK_BUILDER_N_JOBS:-4}"
       - cmake --build build-flatpak --target sage_patch -j "${FLATPAK_BUILDER_N_JOBS:-4}" || true
       - install -Dm755 build-flatpak/GeneralsMD/GeneralsXZH /app/bin/GeneralsXZH
@@ -274,3 +275,8 @@ modules:
         url: https://github.com/TheSuperHackers/stb.git
         commit: 5c205738c191bcb0abc65c4febfa9bd25ff35234
         dest: stb-src
+      - type: archive
+        url: https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+        sha256: d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+        dest: nlohmann-json-src
+        strip-components: 1

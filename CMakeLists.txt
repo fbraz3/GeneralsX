@@ -41,7 +41,7 @@ project(genzh LANGUAGES C CXX)
 # Linux port: Make CompatLib headers globally accessible so Core libraries (WWLib, WWMath, etc.)
 # can access platform compatibility types when building for non-Windows platforms
 if(UNIX)
-    include_directories(${CMAKE_SOURCE_DIR}/Generals/Code/CompatLib/Include)
+    include_directories(${CMAKE_SOURCE_DIR}/Core/GeneralsX/CompatLib/Include)
 endif()
 
 # Compiler cache (ccache) – must be included before compilers.cmake so the
@@ -144,12 +144,9 @@ add_subdirectory(resources)
 
 add_subdirectory(Core)
 
-# GeneralsX @bugfix GitHubCopilot 14/04/2026 CompatLib must be configured on UNIX (and Win64) even when
-# only Generals (not ZH) is built. On UNIX it sets up d3d8lib INTERFACE includes for DXVK headers;
-# on Win64 it builds static d3dx8 and strips x86 libs from d3d8lib. When ZH is built,
-# GeneralsMD/Code/CMakeLists.txt already includes CompatLib via add_subdirectory.
-if((UNIX OR (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)) AND NOT RTS_BUILD_ZEROHOUR)
-    add_subdirectory(GeneralsMD/Code/CompatLib)
+# GeneralsX @refactor Mr. Meeseeks 21/12/2026 Unified CompatLib (sets up corei_gx_compatlib_headers, d3dx8, d3d8lib, and CompatLib)
+if(UNIX OR (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8))
+    add_subdirectory(Core/GeneralsX/CompatLib)
 endif()
 
 # SagePatch (casual QoL extras: screenshot, cursor lock, brightness, etc.)

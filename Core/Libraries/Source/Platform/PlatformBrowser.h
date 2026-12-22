@@ -18,40 +18,22 @@
 
 // PlatformBrowser.h - Cross-platform default web browser dispatch
 // GeneralsX @feature fbraz3 27/09/2026 Platform abstraction for browser launching
+// GeneralsX @refactor Mr. Meeseeks 21/12/2026 Delegate to Platform/PlatformOS.h (no SDL3 header leak)
 
 #pragma once
 
-#if defined(SAGE_USE_SDL3)
-#include <SDL3/SDL.h>
-#elif defined(_WIN32)
-#include <windows.h>
-#include <shellapi.h>
-#endif
+#include "Platform/PlatformOS.h"
 
 namespace Platform {
 
 inline bool OpenBrowserURL(const char *url)
 {
-	if (!url || url[0] == '\0') {
-		return false;
-	}
-#if defined(SAGE_USE_SDL3)
-	return SDL_OpenURL(url);
-#elif defined(_WIN32)
-	HINSTANCE hInst = ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
-	return (reinterpret_cast<intptr_t>(hInst) > 32);
-#else
-	return false;
-#endif
+	return GeneralsX::Platform::openBrowserURL(url);
 }
 
 inline bool CanOpenBrowser()
 {
-#if defined(SAGE_USE_SDL3) || defined(_WIN32)
-	return true;
-#else
-	return false;
-#endif
+	return GeneralsX::Platform::canOpenBrowser();
 }
 
 } // namespace Platform

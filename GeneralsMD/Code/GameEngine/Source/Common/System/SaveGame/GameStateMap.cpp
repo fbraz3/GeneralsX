@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"
+#include <memory>
 
 #include "Common/file.h"
 #include "Common/FileSystem.h"
@@ -47,26 +48,6 @@ GameStateMap *TheGameStateMap = nullptr;
 
 
 // METHODS ////////////////////////////////////////////////////////////////////////////////////////
-
-// ------------------------------------------------------------------------------------------------
-// ------------------------------------------------------------------------------------------------
-GameStateMap::GameStateMap()
-{
-
-}
-
-// ------------------------------------------------------------------------------------------------
-// ------------------------------------------------------------------------------------------------
-GameStateMap::~GameStateMap()
-{
-
-	//
-	// clear the save directory of any temporary "scratch pad" maps that were extracted
-	// from any previously loaded save game files
-	//
-	clearScratchPadMaps();
-
-}
 
 // ------------------------------------------------------------------------------------------------
 /** Embed the pristine map into the xfer stream */
@@ -184,60 +165,21 @@ static void embedInUseMap( AsciiString map, Xfer *xfer )
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Extract the map from the xfer stream and save as a file with filename 'mapToSave' */
-// ------------------------------------------------------------------------------------------------
-static void extractAndSaveMap( AsciiString mapToSave, Xfer *xfer )
+// GeneralsX @bugfix Captain97r 12/12/2026 Finish reading before creating a file. Never overwrite another session's map.
+void GameStateMap::extractAndSaveMap(AsciiString &mapToSave, Xfer *xfer)
 {
-	UnsignedInt dataSize;
+	const Int dataSize = xfer->beginBlock();
+	if (dataSize <= 0)
+		throw SC_INVALID_DATA;
+
+	std::unique_ptr<char[]> buffer(new char[dataSize]);
+	xfer->xferUser(buffer.get(), dataSize);
+	xfer->endBlock();
 
 	// An external save can be the first save loaded with this profile.
 	TheFileSystem->createDirectory(TheGameState->getSaveDirectory());
-	// open handle to output file
-	FILE *fp = fopen( mapToSave.str(), "w+b" );
-	if( fp == nullptr )
-	{
-
-		DEBUG_CRASH(( "extractAndSaveMap - Unable to open file '%s'", mapToSave.str() ));
+	if (!m_scratchMap.write(mapToSave, TheGameState->getSaveDirectory(), buffer.get(), dataSize))
 		throw SC_INVALID_DATA;
-
-	}
-
-	// read data size from file
-	dataSize = xfer->beginBlock();
-
-	// allocate buffer big enough for the entire map file
-	char *buffer = new char[ dataSize ];
-	if( buffer == nullptr )
-	{
-
-		DEBUG_CRASH(( "extractAndSaveMap - Unable to allocate buffer for file '%s'", mapToSave.str() ));
-		throw SC_INVALID_DATA;
-
-	}
-
-	// read map file
-	xfer->xferUser( buffer, dataSize );
-
-	// write contents of buffer to new file
-	if( fwrite( buffer, 1, dataSize, fp ) != dataSize )
-	{
-
-		delete[] buffer;
-
-		DEBUG_CRASH(( "extractAndSaveMap - Error writing to file '%s'", mapToSave.str() ));
-		throw SC_INVALID_DATA;
-
-	}
-
-	// close the new file
-	fclose( fp );
-
-	// end of data block
-	xfer->endBlock();
-
-	// delete the buffer
-	delete [] buffer;
-
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -364,9 +306,6 @@ void GameStateMap::xfer( Xfer *xfer )
 			throw SC_INVALID_DATA;
 		}
 
-		// set this map as the map to load in the global data
-		TheWritableGlobalData->m_mapName = saveGameInfo->saveGameMapName;
-
 		// read the pristine map filename
 		xfer->xferAsciiString( &saveGameInfo->pristineMapName );
 		saveGameInfo->pristineMapName = TheGameState->portableMapPathToRealMapPath(saveGameInfo->pristineMapName);
@@ -403,7 +342,8 @@ void GameStateMap::xfer( Xfer *xfer )
 			// that was extracted from the save game file during the last load and embedd
 			// that into the save game file
 			//
-			embedInUseMap( saveGameInfo->saveGameMapName, xfer );
+			// GeneralsX @bugfix Captain97r 20/12/2026 Read the live extraction path, keeping its private directory out of the save.
+			embedInUseMap( TheGlobalData->m_mapName, xfer );
 
 		}
 
@@ -416,6 +356,7 @@ void GameStateMap::xfer( Xfer *xfer )
 		// in the save directory temporarily
 		//
 		extractAndSaveMap( saveGameInfo->saveGameMapName, xfer );
+		TheWritableGlobalData->m_mapName = saveGameInfo->saveGameMapName;
 
 	}
 
@@ -470,85 +411,5 @@ void GameStateMap::xfer( Xfer *xfer )
 	{
 		TheGameLogic->startNewGame( TRUE );
 	}
-
-}
-
-// ------------------------------------------------------------------------------------------------
-/** Delete any scratch pad maps in the save directory.  Scratch pad maps are maps that
-	* were embedded in previously loaded save game files and temporarily written out as
-	* their own file so that those map files could be loaded as a part of the load game
-	* process */
-// ------------------------------------------------------------------------------------------------
-void GameStateMap::clearScratchPadMaps()
-{
-
-	// remember the current directory
-	char currentDirectory[ _MAX_PATH ];
-	GetCurrentDirectory( _MAX_PATH, currentDirectory );
-
-	// switch into the save directory
-	// GeneralsX @bugfix Captain97r 26/11/2026 Never remove scratch maps from the launch directory when the save directory is missing.
-	if (!SetCurrentDirectory(TheGameState->getSaveDirectory().str()))
-		return;
-
-	// iterate all items in the directory
-	AsciiString fileToDelete;
-	WIN32_FIND_DATA item;  // search item
-	HANDLE hFile = INVALID_HANDLE_VALUE;  // handle for search resources
-	Bool done = FALSE;
-	Bool first = TRUE;
-	while( done == FALSE )
-	{
-
-		// first, clear flag for deleting file
-		fileToDelete.clear();
-
-		// if our first time through we need to start the search
-		if( first )
-		{
-
-			// start search
-			hFile = FindFirstFile( "*", &item );
-			if( hFile == INVALID_HANDLE_VALUE )
-			{
-				SetCurrentDirectory(currentDirectory);
-				return;
-			}
-
-			// we are no longer on our first item
-			first = FALSE;
-
-		}
-
-		// see if this is a file, and therefore a possible .map file
-		if( !(item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) )
-		{
-
-			// see if there is a ".map" at end of this filename
-			Char *c = strrchr( item.cFileName, '.' );
-			if( c && stricmp( c, ".map" ) == 0 )
-				fileToDelete.set( item.cFileName );  // we want to delete this one
-
-		}
-
-		//
-		// find the next file before we delete this one, this is probably not necessary
-		// to structure things this way so that the find next occurs before the file
-		// delete, but it seems more correct to do so
-		//
-		if( FindNextFile( hFile, &item ) == 0 )
-			done = TRUE;
-
-		// delete file if set
-		if( fileToDelete.isEmpty() == FALSE )
-			DeleteFile( fileToDelete.str() );
-
-	}
-
-	// close search resources
-	FindClose( hFile );
-
-	// restore our directory to the current directory
-	SetCurrentDirectory( currentDirectory );
 
 }

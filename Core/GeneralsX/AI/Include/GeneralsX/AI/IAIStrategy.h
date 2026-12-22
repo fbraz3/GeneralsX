@@ -74,6 +74,8 @@ public:
 	virtual Bool shouldCheckCurrentBuildPlan() const = 0;
 	virtual ScienceAction evaluateSciencePurchase( const Player &player, ScienceType science ) const = 0;
 	virtual void adjustTeamTimer( UnsignedInt cash, Int &teamTimer, Bool isSkirmish ) const = 0;
+	// GeneralsX @bugfix fbraz3 19/12/2026 Allow AIPlayer to defer team building/recruitment while strategy offense is suppressed
+	virtual Bool isOffenseSuppressed() const = 0;
 	virtual Bool shouldAllowGatheringWorkerFallback() const = 0;
 	virtual Bool usesFogFilteredSuperweapons() const = 0;
 

@@ -30,6 +30,7 @@
 #pragma once
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+#include "Common/ScratchMapFile.h"
 #include "Common/Snapshot.h"
 #include "Common/SubsystemInterface.h"
 
@@ -44,12 +45,9 @@ class GameStateMap : public SubsystemInterface,
 
 public:
 
-	GameStateMap();
-	virtual ~GameStateMap() override;
-
 	// subsystem interface methods
 	virtual void init() override { }
-	virtual void reset() override { }
+	virtual void reset() override { m_scratchMap.clear(); }
 	virtual void update() override { }
 
 	// snapshot methods
@@ -57,11 +55,10 @@ public:
 	virtual void xfer( Xfer *xfer ) override;
 	virtual void loadPostProcess() override { }
 
-	void clearScratchPadMaps();		///< clear any scratch pad maps from the save directory
-
-protected:
-
-
+private:
+	// GeneralsX @bugfix Captain97r 12/12/2026 Remember the extracted map independently of the active simulation rate.
+	void extractAndSaveMap(AsciiString &mapToSave, Xfer *xfer);
+	ScratchMapFile m_scratchMap;
 };
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
