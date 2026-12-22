@@ -14,7 +14,7 @@ GeneralsX isolates SDL3 windowing, input, splash screen, and OS utilities inside
   - `PlatformInput.h`: `createGameEngine()`, `createKeyboard()`, `createMouse()`.
 - `Core/GeneralsX/Platform/SDL3/` — Private SDL3 implementation:
   - `Include/SDL3Platform/`: `SDL3GameEngine.h`, `SDL3Keyboard.h`, `SDL3Mouse.h`, `SDL3SplashScreen.h`.
-  - `Source/`: `PlatformOS.cpp`, `SDL3Window.cpp`, `SDL3GameEngine.cpp`, `SDL3EmscriptenBridge.cpp`, `SDL3Keyboard.cpp`, `SDL3Mouse.cpp`, `SDL3PlatformFactory.cpp`.
+  - `Source/`: `PlatformOS.cpp`, `SDL3Window.cpp`, `SDL3OSDisplay.cpp`, `SDL3GameEngine.cpp`, `SDL3EmscriptenBridge.cpp`, `SDL3Keyboard.cpp`, `SDL3Mouse.cpp`, `SDL3PlatformFactory.cpp`.
 
 ## Golden Rules
 

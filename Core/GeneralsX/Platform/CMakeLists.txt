@@ -50,6 +50,11 @@ if(SAGE_USE_SDL3 OR NOT WIN32)
             ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3EmscriptenBridge.cpp
         )
     endif()
+    if(NOT WIN32)
+        target_sources(corei_gx_platform_private INTERFACE
+            ${CMAKE_CURRENT_SOURCE_DIR}/SDL3/Source/SDL3OSDisplay.cpp
+        )
+    endif()
     if(SAGE_USE_SDL3)
         target_link_libraries(corei_gx_platform_private INTERFACE sdl3lib)
     endif()

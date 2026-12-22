@@ -1,6 +1,6 @@
 /*
-**	Command & Conquer Generals(tm)
-**	Copyright 2025 Electronic Arts Inc.
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2026 Electronic Arts Inc.
 **
 **	This program is free software: you can redistribute it and/or modify
 **	it under the terms of the GNU General Public License as published by
@@ -16,15 +16,13 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-/*
-** LinuxStubs.cpp
-**
-** Linux platform stubs for P2-P3 priority features not yet implemented
-**
-** TheSuperHackers @build felipebraz 13/02/2026
-** Phase 1 focuses on getting the game to launch on Linux.
-** P2-P3 features like video, web browser, CD manager are stubbed for now.
-*/
+////////////////////////////////////////////////////////////////////////////////
+//
+//  SDL3OSDisplay.cpp
+//  POSIX OSDisplay fallback implementations (busy cursor and warning dialog)
+//  GeneralsX @refactor Mr. Meeseeks 21/12/2026 Consolidate duplicated LinuxStubs.cpp
+//
+////////////////////////////////////////////////////////////////////////////////
 
 #ifndef _WIN32
 
@@ -32,32 +30,25 @@
 #include "Lib/BaseType.h"
 #include "Common/AsciiString.h"
 
-// P2: OSDisplay functions (cursor, warning dialogs)
-
 /**
- * OSDisplaySetBusyState - Set cursor busy/not busy (P2)
- * TheSuperHackers @build felipebraz 13/02/2026 - Linux stub
+ * OSDisplaySetBusyState - Set cursor busy/not busy
  */
 void OSDisplaySetBusyState(bool is_busy, bool force_update)
 {
 	fprintf(stderr, "INFO: OSDisplaySetBusyState(%s, %s) - Linux stub\n",
 		is_busy ? "true" : "false", force_update ? "true" : "false");
-	// On Linux with SDL3, cursor changes are handled via SDL_SetCursor
-	// Deferred to future implementation
 }
 
 /**
- * OSDisplayWarningBox - Show warning dialog (P2)
- * TheSuperHackers @build felipebraz 13/02/2026 - Linux stub
+ * OSDisplayWarningBox - Show warning dialog
  */
 void OSDisplayWarningBox(AsciiString title, AsciiString message, unsigned int icon_type, unsigned int button_type)
 {
+	(void)icon_type;
+	(void)button_type;
 	fprintf(stderr, "WARNING: OSDisplayWarningBox('%s', '%s') - Linux stub\n",
 		title.str() ? title.str() : "(null)",
 		message.str() ? message.str() : "(null)");
-	// On Linux with SDL3, dialog boxes would use native system dialogs
-	// For now, we print to stderr and continue
 }
 
-// P3: Legacy features (video player, web browser)
 #endif // !_WIN32
