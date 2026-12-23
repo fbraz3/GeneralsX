@@ -42,7 +42,8 @@ public:
 	// Access functions
 	AsciiString getIPstring() { return m_IPstring; }
 	void setIPstring( AsciiString name ) { m_IPstring = name; }
-	UnsignedInt getIP() { return m_IP; }
+	// GeneralsX @bugfix fbraz3 22/12/2026 Mark getIP() const so IPEnumeration::addNewIP's comparator compiles on all platforms.
+	UnsignedInt getIP() const { return m_IP; }
 	void setIP( UnsignedInt IP ) { m_IP = IP; }
 	Bool isHostRouteTunnel() const { return m_isHostRouteTunnel; }
 	void setIsHostRouteTunnel( Bool isTunnel ) { m_isHostRouteTunnel = isTunnel; }
