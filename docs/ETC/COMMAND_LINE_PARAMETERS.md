@@ -82,7 +82,7 @@ GENERALSX_LAN_PEERS="10.8.0.2 10.8.0.3" ./GeneralsXZH -win
 ```
 Shows the lobby players and hosted games at `10.8.0.2` and `10.8.0.3` in the LAN lobby.
 
-- Every player selects the tunnel address as the LAN IP in the options menu, as for Direct Connect. That is the address the others join at.
+- Every player selects the tunnel address as the LAN IP in the options menu, as for Direct Connect. That is the address the others join at. On Linux and macOS, a point-to-point tunnel address with a `/32` netmask is not offered in that list, and on macOS `utun` interfaces are never offered. Setups that need these addresses are not supported by this option.
 - A hosted game and the lobby player list show up as soon as one of the two players lists the other, and the game can be joined. Lobby chat only reaches the players on the sender's own list, so both sides list each other to chat both ways.
 - List only players who are not on the same local network. A peer that also receives the broadcasts gets every lobby packet twice and sees lobby chat lines twice.
 - The tunnel has to pass UDP port 8086 (lobby) and the game ports between the players, as for Direct Connect.
