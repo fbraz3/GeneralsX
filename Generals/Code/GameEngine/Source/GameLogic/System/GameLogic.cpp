@@ -47,14 +47,9 @@
 #include "Common/GameLOD.h"
 #include "Common/GameState.h"
 
-// GeneralsX @feature Meeseeks 28/08/2026 Deep CRC platform headers for system telemetry
+// GeneralsX @refactor Mr. Meeseeks 21/12/2026 Delegate DeepCRC dump to Core/GeneralsX/Diagnostics
 #if DEEP_CRC_TO_MEMORY
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <sys/utsname.h>
-#include <SDL3/SDL.h>
-#endif
+#include "GeneralsX/Diagnostics/DeepCRC.h"
 #endif
 #include "Common/GameUtility.h"
 #include "Common/INI.h"
@@ -3405,9 +3400,11 @@ void GameLogic::update()
 #endif
 	// GeneralsX @bugfix Captain97r 26/11/2026 Use the file's interval only during playback, so the next game retains its configured cadence.
 	const bool isPlayback = TheRecorder && TheRecorder->isPlaybackMode();
-	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL);
+	// GeneralsX @feature Captain97r 12/12/2026 Use the same time between checksums in both offline modes.
+	const Int normalInterval = GameInfo::crcIntervalForRate(getSimulationRate());
+	const Int soloCRCInterval = isPlayback ? TheRecorder->getGameInfo()->getCRCInterval() : GameInfo::clampCRCInterval(REPLAY_CRC_INTERVAL, normalInterval);
 #ifdef DEBUG_CRC
-	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % GameInfo::defaultCRCInterval == 0)) ||
+	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame % normalInterval == 0)) ||
 		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % soloCRCInterval) == 0)));
 #else
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % soloCRCInterval) == 0);
@@ -5105,111 +5102,6 @@ void GameLogic::storeCRCBuffer(size_t size)
 
 void GameLogic::writeCRCBuffersToDisk(UnsignedInt frame) const
 {
-	AsciiString str;
-	// GeneralsX @feature Meeseeks 28/08/2026 Generate OS/Arch header with Windows support
-	AsciiString headerStr;
-#ifdef _WIN32
-	SYSTEM_INFO sysInfo;
-	typedef VOID (WINAPI *PFN_GetNativeSystemInfo)(LPSYSTEM_INFO);
-	HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
-	PFN_GetNativeSystemInfo pGetNativeSystemInfo = kernel32 ? (PFN_GetNativeSystemInfo)GetProcAddress(kernel32, "GetNativeSystemInfo") : nullptr;
-	if (pGetNativeSystemInfo)
-	{
-		pGetNativeSystemInfo(&sysInfo);
-	}
-	else
-	{
-		GetSystemInfo(&sysInfo);
-	}
-
-	MEMORYSTATUSEX memStatus;
-	memStatus.dwLength = sizeof(memStatus);
-	BOOL memOk = GlobalMemoryStatusEx(&memStatus);
-	int totalRamMB = memOk ? (int)(memStatus.ullTotalPhys / (1024 * 1024)) : 0;
-	const char* archName = (sysInfo.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) ? "x86_64" :
-	                       (sysInfo.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) ? "arm64" : "x86";
-	headerStr.format("GeneralsX: Windows\nArch: %s\nCPU Cores: %u\nRAM: %d MB\n\n",
-	                 archName, (unsigned int)sysInfo.dwNumberOfProcessors, totalRamMB);
-#else
-	struct utsname sysInfo;
-	if (uname(&sysInfo) == 0) {
-		headerStr.format("GeneralsX: %s %s (%s)\nArch: %s\nCPU Cores: %d\nRAM: %d MB\n\n",
-						 sysInfo.sysname, sysInfo.release, sysInfo.version, sysInfo.machine,
-						 SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
-	} else {
-		headerStr = "GeneralsX: Unknown OS/Arch\n\n";
-	}
-#endif
-
-	// Format filename as deep_crc_YYYY-MM-DD-HH-MM-SS_f<frame>.bin inside user data Debug dir
-	time_t t = time(nullptr);
-	struct tm *tm_info = localtime(&t);
-	char timebuf[32];
-	strftime(timebuf, 32, "%Y-%m-%d-%H-%M-%S", tm_info);
-
-	// TheGlobalData->getPath_UserData() gives standard document path
-	// Let's create Debug dir if not exists (in cross-platform way, handled by file system)
-	AsciiString logDir;
-	logDir.format("%sDebug", TheGlobalData->getPath_UserData().str());
-	TheFileSystem->createDirectory(logDir);
-
-#ifdef _WIN32
-	str.format("%s\\deep_crc_%s_f%u.bin", logDir.str(), timebuf, frame);
-#else
-	str.format("%s/deep_crc_%s_f%u.bin", logDir.str(), timebuf, frame);
-#endif
-
-	FILE* fp = fopen(str.str(), "wb");
-	if (fp)
-	{
-		constexpr const char version[] = "[ DEEP CRC DATA (VERSION 1.0.0) ]\n";
-
-		if (fwrite(&version[0], ARRAY_SIZE(version) - 1, 1, fp) != 1)
-		{
-			fclose(fp);
-			return;
-		}
-
-		if (fwrite(headerStr.str(), headerStr.getLength(), 1, fp) != 1)
-		{
-			fclose(fp);
-			return;
-		}
-
-		// GeneralsX @tweak Meeseeks 28/08/2026 Count and report actual serialized non-empty frames written
-		size_t framesWritten = 0;
-		size_t oldest = (m_crcBufferIndex >= ARRAY_SIZE(m_crcBuffers)) ? m_crcBufferIndex % ARRAY_SIZE(m_crcBuffers) : 0;
-		for (size_t i = 0; i < ARRAY_SIZE(m_crcBuffers); ++i)
-		{
-			size_t readIndex = (oldest + i) % ARRAY_SIZE(m_crcBuffers);
-			const std::vector<UnsignedByte>& vec = m_crcBuffers[readIndex];
-
-			if (vec.size() > 0)
-			{
-				if (fwrite(vec.data(), vec.size(), 1, fp) != 1)
-				{
-					fclose(fp);
-					return;
-				}
-				++framesWritten;
-			}
-		}
-
-		if (fclose(fp) == 0)
-		{
-			fprintf(stderr, "[DeepCRC] Desync detected! Wrote %zu frames of state telemetry to %s\n", framesWritten, str.str());
-			fflush(stderr);
-		}
-		else
-		{
-			fprintf(stderr, "[DeepCRC] Failed to flush and close %s\n", str.str());
-			fflush(stderr);
-		}
-	}
-	else
-	{
-		fprintf(stderr, "[DeepCRC] Failed to open %s for writing desync memory dump\n", str.str());
-		fflush(stderr);
-	}
+	GeneralsX::Diagnostics::writeCRCBuffersToDisk(frame, m_crcBuffers, ARRAY_SIZE(m_crcBuffers), m_crcBufferIndex);
 }
 #endif

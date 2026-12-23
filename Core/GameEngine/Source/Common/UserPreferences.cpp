@@ -198,6 +198,38 @@ Bool UserPreferences::write()
 	}
 #endif
 
+#if !defined(_MSC_VER) || (_MSC_VER >= 1914)
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Write to a temporary file and rename it over the old one, so a crash, kill or full
+	// disk during the write can no longer leave a truncated Options.ini (which silently reset resolution,
+	// keys and other settings), and report write errors instead of always returning true.
+	AsciiString tempFilename = m_filename;
+	tempFilename.concat(".tmp");
+	FILE *fp = fopen(tempFilename.str(), "w");
+	if (!fp)
+		return false;
+
+	Bool ok = true;
+	for (PreferenceMap::const_iterator it = begin(); it != end(); ++it)
+	{
+		if (fprintf(fp, "%s = %s\n", it->first.str(), it->second.str()) < 0)
+			ok = false;
+	}
+	if (fflush(fp) != 0)
+		ok = false;
+	if (fclose(fp) != 0)
+		ok = false;
+
+	std::error_code renameError;
+	if (ok)
+		std::filesystem::rename(std::filesystem::path(tempFilename.str()), filePath, renameError);
+	if (!ok || renameError)
+	{
+		std::error_code removeError;
+		std::filesystem::remove(std::filesystem::path(tempFilename.str()), removeError);
+		return false;
+	}
+	return true;
+#else
 	FILE *fp = fopen(m_filename.str(), "w");
 	if (fp)
 	{
@@ -211,6 +243,7 @@ Bool UserPreferences::write()
 		return true;
 	}
 	return false;
+#endif
 }
 
 Bool UserPreferences::getBool(AsciiString key, Bool defaultValue) const

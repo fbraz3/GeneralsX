@@ -222,6 +222,8 @@ public:
 	// GeneralsX @bugfix Captain97r 26/11/2026 Keep the default CRC period in game time and allow shorter intervals in simulation ticks.
 	static constexpr Int retailCRCInterval = 100;
 	static constexpr Int defaultCRCInterval = retailCRCInterval * (DefaultSimulationRate / BaseFps);
+	// GeneralsX @feature Captain97r 12/12/2026 Scale the replay interval for the recorded world independently of the network default.
+	static constexpr Int crcIntervalForRate(Int rate) { return retailCRCInterval * (rate / BaseFps); }
 	static Int clampCRCInterval(Int ticks, Int maximum = defaultCRCInterval) { return ticks > 0 ? min(ticks, maximum) : maximum; }
 	void setCRCInterval(Int val, Int maximum = defaultCRCInterval) { m_crcInterval = clampCRCInterval(val, maximum); }
 	Int getCRCInterval() const { return m_crcInterval; }

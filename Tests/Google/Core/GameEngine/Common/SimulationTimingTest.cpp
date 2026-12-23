@@ -8,6 +8,22 @@
 #include "Common/AudioEventRTS.h"
 #include "Common/AudioRequest.h"
 
+// GeneralsX @feature Captain97r 12/12/2026 Game speed remains independent of the offline simulation rate.
+TEST(SimulationTiming, SkirmishSpeedScalesWithEachWorld)
+{
+	FramePacer pacer;
+	for (Int rate : {30, 60, 30})
+	{
+		prepareSimulationRateForGame(rate);
+		for (Int speed : {15, 30, 60, 0})
+		{
+			pacer.configureSkirmishLogicRate(speed);
+			EXPECT_EQ(speed > 0 ? speed * rate / BaseFps : rate, pacer.getLogicTimeScaleFps());
+		}
+	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
+}
+
 TEST(SimulationTiming, ModUnitsUseWallClockSeconds)
 {
 	const float steps = LOGICFRAMES_PER_SECONDS_REAL;
@@ -58,7 +74,46 @@ TEST(SimulationTiming, WeaponBonusesPreserveRetailShotAndReloadCadence)
 	EXPECT_EQ(3 * ticks, weaponCooldownInLogicFrames(5, 1.5f));
 }
 
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
+// GeneralsX @bugfix Captain97r 12/12/2026 Reloading a paused game must preserve the hotkey speed in native ticks.
+TEST(SimulationTiming, RestoreOfflineSpeedAfterPause)
+{
+	for (Int rate : {30, 60})
+	{
+		prepareSimulationRateForGame(rate);
+		FramePacer pacer;
+		pacer.setFramesPerSecondLimit(120);
+		pacer.configureSkirmishLogicRate(30);
+		pacer.changeOfflineLogicTimeScale(FpsValueChange_Decrease);
+		pacer.setGameHalted(true);
+		const Int speed = pacer.getOfflineTickRate();
+		EXPECT_EQ(rate - 5, speed);
+
+		pacer.configureGameLogicRate(rate);
+		pacer.setFramesPerSecondLimit(60);
+		pacer.configureOfflineTickRate(speed);
+		pacer.setGameHalted(false);
+		EXPECT_EQ(speed, pacer.getLogicTimeScaleFps());
+		EXPECT_TRUE(pacer.isLogicTimeScaleEnabled());
+	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
+}
+
+TEST(SimulationTiming, RestoreOfflineSpeedBoundToRenderCap)
+{
+	prepareSimulationRateForGame(30);
+	FramePacer pacer;
+	pacer.setFramesPerSecondLimit(75);
+	pacer.enableLogicTimeScale(false);
+	const Int speed = pacer.getOfflineTickRate();
+	EXPECT_EQ(75, speed);
+	pacer.setFramesPerSecondLimit(60);
+	pacer.configureOfflineTickRate(speed);
+	EXPECT_EQ(75, pacer.getFramesPerSecondLimit());
+	EXPECT_FALSE(pacer.isLogicTimeScaleEnabled());
+	prepareSimulationRateForGame(DefaultSimulationRate);
+}
+
+// GeneralsX @bugfix Captain97r 12/12/2026 Exercise the runtime 60 Hz clock with either build default.
 TEST(SimulationTiming, OfflineSimulationTracksWallTimeAtDifferentRenderRates)
 {
 	class OfflinePacer : public FramePacer
@@ -70,9 +125,11 @@ TEST(SimulationTiming, OfflineSimulationTracksWallTimeAtDifferentRenderRates)
 			return takeOfflineLogicFrames(false);
 		}
 	};
+	prepareSimulationRateForGame(60);
 	for (Int renderFps : {30, 45, 60, 120})
 	{
 		OfflinePacer pacer;
+		pacer.setFramesPerSecondLimit(renderFps);
 		pacer.configureGameLogicRate(LOGICFRAMES_PER_SECOND);
 		Int frames = 0;
 		for (Int i = 0; i < renderFps * 10; ++i)
@@ -85,8 +142,8 @@ TEST(SimulationTiming, OfflineSimulationTracksWallTimeAtDifferentRenderRates)
 		pacer.setTimeFrozen(true); // Script countdowns still run while the world is frozen.
 		EXPECT_EQ(1, pacer.advance(1.0f / LOGICFRAMES_PER_SECOND));
 	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
 }
-#endif
 
 TEST(SimulationTiming, SoundLoopsKeepTheRetailImmediateRestartThreshold)
 {

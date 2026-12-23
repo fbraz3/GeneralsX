@@ -58,7 +58,7 @@
 #include "GameClient/GameWindowTransitions.h"
 
 #include "GameNetwork/GameSpy/GSConfig.h"
-#include "Common/UpdateChecker.h"
+#include "GeneralsX/Services/UpdateChecker.h"
 #include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/PeerThread.h"
@@ -846,6 +846,9 @@ void WOLLoginMenuUpdate( WindowLayout * layout, void *userData)
 #else
 				GSMessageBoxOk(UnicodeString(L"Update Required"), msg);
 #endif
+			} else if (ev.payload == "Account Banned") {
+				// GeneralsX @bugfix khiziresmars 20/12/2026 NGMP_OnlineServicesManager::update() already shows the ban notice;
+				// opening the connection error box here would replace it before it is drawn.
 			} else {
 				GSMessageBoxOk(TheGameText->fetch("GUI:ConnectionErrorTitle"), TheGameText->fetch("GUI:ConnectionError"));
 			}
