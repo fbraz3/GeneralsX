@@ -41,6 +41,12 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Gadget.h"
 #include "W3DDevice/GameLogic/W3DGameLogic.h"
+#include "GameLogic/GameLogic.h"
+#include "GameNetwork/LANAPICallbacks.h"
+#include "GameNetwork/NetworkDefs.h"
+#if defined(RTS_ZEROHOUR) && defined(SAGE_USE_NGMP)
+#include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
+#endif
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/Common/W3DModuleFactory.h"
 #include "W3DDevice/Common/W3DThingFactory.h"
@@ -210,13 +216,88 @@ void SDL3GameEngine::reset(void)
 	GameEngine::reset();
 }
 
+// GeneralsX @bugfix khiziresmars 20/12/2026 Set when pollSDL3Events() turns a quit request into
+// MSG_META_DEMO_INSTANT_QUIT, so the hidden-window idle loop in update() hands control back to
+// GameEngine::update() to process it. Reset at the start of every update().
+static Bool s_quitMessageQueued = FALSE;
+
 /**
  * From GameEngine: update() - per-frame update
  */
 void SDL3GameEngine::update(void)
 {
+	s_quitMessageQueued = FALSE;
 	pollSDL3Events();
 	GameEngine::update();
+
+#if !defined(__EMSCRIPTEN__)
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Idle while the window is not visible, as Win32GameEngine::update()
+	// does for an iconic window. Without this the loop kept simulating and drawing at full speed. macOS reports a
+	// window sent to the Dock as occluded rather than minimized, so check all three flags.
+	// Anything networked keeps running (W3DDisplay::draw() still skips the frame): a game in progress, a pending
+	// LAN start (TheNetwork exists before GameLogic switches mode) and a logged-in online session.
+	const SDL_WindowFlags notVisibleFlags = SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED;
+	static Bool s_windowWasHidden = FALSE;
+	const Bool windowHidden = m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) != 0;
+	if (windowHidden != s_windowWasHidden)
+	{
+		fprintf(stderr, windowHidden ? "INFO: SDL3GameEngine - window not visible, idling\n"
+			: "INFO: SDL3GameEngine - window visible again, resuming\n");
+		fflush(stderr);
+		s_windowWasHidden = windowHidden;
+	}
+
+	static constexpr Uint64 kIdleAudioUpdateIntervalMs = 33;
+	Uint64 lastAudioUpdateMs = SDL_GetTicks();
+	while (m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) != 0)
+	{
+		// A quit request polled during this update became MSG_META_DEMO_INSTANT_QUIT, which only
+		// GameEngine::update() processes. In a game it may only open the quit menu; the flag is reset at
+		// the start of every update(), so a declined quit does not keep the loop from idling later.
+		if (getQuitting() || s_quitMessageQueued || TheNetwork != nullptr ||
+			(TheGameLogic && (TheGameLogic->isInInternetGame() || TheGameLogic->isInLanGame())))
+		{
+			break;
+		}
+#if defined(RTS_ZEROHOUR) && defined(SAGE_USE_NGMP)
+		// Online services (lobby websocket, matchmaking) are serviced from GameEngine::update().
+		if (NGMP_OnlineServicesManager::getInstance().isLoggedIn())
+		{
+			break;
+		}
+#endif
+
+		SDL_Delay(5);
+		pollSDL3Events();
+		if (s_quitMessageQueued)
+		{
+			break;
+		}
+
+		// Keep background audio (fades, queued requests) going at ~30 Hz instead of every 5 ms poll
+		// so frame-based fades in MiniAudioManager keep their normal cadence while hidden.
+		const Uint64 nowMs = SDL_GetTicks();
+		if (TheAudio != nullptr && (nowMs - lastAudioUpdateMs) >= kIdleAudioUpdateIntervalMs)
+		{
+			lastAudioUpdateMs = nowMs;
+			TheAudio->UPDATE();
+		}
+
+		if (TheLAN != nullptr)
+		{
+			TheLAN->setIsActive(isActive());
+			TheLAN->update();
+		}
+
+#if defined(RTS_ZEROHOUR) && defined(SAGE_USE_NGMP)
+		// Dispatch online-service events (e.g. falling back to browser login) before login completes.
+		if (!TheGlobalData || !TheGlobalData->m_headless)
+		{
+			NGMP_OnlineServicesManager::getInstance().update();
+		}
+#endif
+	}
+#endif
 }
 
 /**
@@ -286,6 +367,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 				if (!m_quitting) {
 					if (TheMessageStream && TheMessageStream->isReadyForMessages()) {
 						TheMessageStream->appendMessage(GameMessage::MSG_META_DEMO_INSTANT_QUIT);
+						s_quitMessageQueued = TRUE;
 					} else {
 						m_quitting = true;
 					}

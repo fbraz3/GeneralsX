@@ -2030,6 +2030,18 @@ void W3DDisplay::draw()
 	if (ApplicationHWnd && ::IsIconic(ApplicationHWnd)) {
 		return;
 	}
+#ifdef SAGE_USE_SDL3
+	// GeneralsX @bugfix khiziresmars 20/12/2026 IsIconic() is a stub off Windows. Skip drawing a frame nobody
+	// sees: the window is minimized, hidden or fully occluded (macOS reports a window sent to the Dock as
+	// occluded rather than minimized), or the graphics driver cannot present (zero-size drawable).
+	// GeneralsX @bugfix fbraz3 22/12/2026 Query visibility via PlatformWindow facade to avoid requiring SDL3 headers here.
+	if (ApplicationHWnd && !GeneralsX::Platform::isWindowVisible()) {
+		return;
+	}
+	if (!GeneralsX::Graphics::canSubmitFrame()) {
+		return;
+	}
+#endif
 
 	if (TheGlobalData->m_headless)
 		return;
