@@ -1103,14 +1103,17 @@ Bool MiniAudioManager::handleSoundCompletion(PlayingAudio *playing)
 	const AudioEventInfo *info = playing->m_audioEventRTS->getAudioEventInfo();
 	if (!info) return FALSE;
 
-	if (getDisallowSpeech() && info->m_soundType == AT_Streaming)
+	if (getDisallowSpeech() && info->m_soundType == AT_Streaming && playing->m_audioEventRTS->getUninterruptible())
 		setDisallowSpeech(FALSE);
 
 	if (playing->m_type != PAT_Sample && playing->m_type != PAT_3DSample) return FALSE;
 
 	if (info->m_control & AC_LOOP) {
-		if (playing->m_audioEventRTS->getNextPlayPortion() == PP_Attack)
+		if (playing->m_audioEventRTS->getNextPlayPortion() == PP_Attack) {
+			// GeneralsX @bugfix fbraz3 22/12/2026 Play the already-selected main portion after attack before consuming a loop count.
 			playing->m_audioEventRTS->setNextPlayPortion(PP_Sound);
+			return playCurrentPortion(playing);
+		}
 		if (playing->m_audioEventRTS->getNextPlayPortion() == PP_Sound) {
 			playing->m_audioEventRTS->decreaseLoopCount();
 			if (startNextLoop(playing)) return TRUE;
@@ -1599,7 +1602,9 @@ Bool MiniAudioManager::startNextLoop(PlayingAudio *looping)
 
 		AudioRequest *req = allocateAudioRequest();
 		req->m_pendingEvent = looping->m_audioEventRTS;
-		req->m_requiresCheckForSample = true;
+		// GeneralsX @bugfix fbraz3 22/12/2026 Skip limit check for loop continuations so the outgoing voice
+		// still in m_playingSounds is not double-counted against the event's Limit.
+		req->m_requiresCheckForSample = false;
 		appendAudioRequest(req);
 		return true;
 	}
@@ -1623,6 +1628,13 @@ Bool MiniAudioManager::playCurrentPortion(PlayingAudio *playing)
 	if (playing->m_sound && fileToPlay == playing->m_loadedFile) {
 		ma_sound_seek_to_pcm_frame(playing->m_sound, 0);
 		adjustPlayingVolume(playing);
+		// GeneralsX @bugfix fbraz3 22/12/2026 Refresh 3D position on rewind so moving emitters do not stay pinned.
+		if (playing->m_type == PAT_3DSample) {
+			const Coord3D *pos = getCurrentPositionFromEvent(event);
+			if (pos) {
+				ma_sound_set_position(playing->m_sound, pos->x, pos->y, pos->z);
+			}
+		}
 		return ma_sound_start(playing->m_sound) == MA_SUCCESS;
 	}
 
