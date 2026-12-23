@@ -46,7 +46,10 @@ bool NGMP_OnlineServicesManager::isStaleMatchmakingEvent(const NGMPEvent& ev) co
 
 // GeneralsX @bugfix fbraz3 22/12/2026 Drop lobby create/join events whose generation was invalidated by leave (caller holds m_eventMutex)
 bool NGMP_OnlineServicesManager::isStaleLobbyEventLocked(const NGMPEvent& ev) const {
-    return (ev.type == NGMPEvent::EVENT_LOBBY_CREATED || ev.type == NGMPEvent::EVENT_LOBBY_JOINED) &&
+    return (ev.type == NGMPEvent::EVENT_LOBBY_CREATED ||
+            ev.type == NGMPEvent::EVENT_LOBBY_JOINED ||
+            ev.type == NGMPEvent::EVENT_LOBBY_CREATE_FAILED ||
+            ev.type == NGMPEvent::EVENT_LOBBY_JOIN_FAILED) &&
            ev.generation != 0 &&
            ev.generation != m_lobbyDetailsGeneration;
 }
@@ -762,6 +765,7 @@ void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const
             fflush(stderr);
             NGMPEvent ev;
             ev.type = NGMPEvent::EVENT_LOBBY_CREATE_FAILED;
+            ev.generation = requestGeneration;
             postEvent(ev);
         }
     }).detach();
@@ -867,6 +871,7 @@ void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::stri
             fflush(stderr);
             NGMPEvent ev;
             ev.type = NGMPEvent::EVENT_LOBBY_JOIN_FAILED;
+            ev.generation = requestGeneration;
             postEvent(ev);
         }
     }).detach();
