@@ -83,6 +83,20 @@ static bool HasSubnetNetmask(const struct ifaddrs *ifa)
 	return HostNetmaskOf(ifa, &mask) && mask != 0 && mask != 0xFFFFFFFFu;
 }
 // GeneralsX @refactor Mr. Meesseeks 17/09/2026 Common interface suitability predicate for address enumeration and broadcast discovery.
+static bool IsExcludedVirtualInterfaceName(const char *name)
+{
+	if (name == nullptr)
+	{
+		return false;
+	}
+	return strncmp(name, "docker", 6) == 0 ||
+		strncmp(name, "veth", 4) == 0 ||
+		strncmp(name, "virbr", 5) == 0 ||
+		strncmp(name, "awdl", 4) == 0 ||
+		strncmp(name, "llw", 3) == 0 ||
+		IsDockerUserBridgeName(name);
+}
+
 static bool IsUsableInterface(const struct ifaddrs *ifa)
 {
 	if (ifa == nullptr || ifa->ifa_addr == nullptr)
@@ -124,13 +138,10 @@ static bool IsUsableInterface(const struct ifaddrs *ifa)
 	if (ifa->ifa_name != nullptr)
 	{
 		const char *name = ifa->ifa_name;
-		if (strncmp(name, "docker", 6) == 0 ||
-			strncmp(name, "veth", 4) == 0 ||
-			strncmp(name, "virbr", 5) == 0 ||
-			strncmp(name, "awdl", 4) == 0 ||
-			strncmp(name, "llw", 3) == 0 ||
-			strncmp(name, "utun", 4) == 0 ||
-			IsDockerUserBridgeName(name))
+		if (IsExcludedVirtualInterfaceName(name) ||
+			// GeneralsX @bugfix khiziresmars 20/12/2026 macOS creates utun* for WireGuard/Tailscale as well as system VPNs;
+			// keep a subnetted utun tunnel (like a Linux wg0) and exclude the rest as before.
+			(strncmp(name, "utun", 4) == 0 && !isSubnetP2PLink))
 		{
 			return false;
 		}
@@ -153,6 +164,38 @@ static bool IsWirelessInterfaceName(const char *name)
 	}
 
 	return false;
+}
+// GeneralsX @bugfix khiziresmars 20/12/2026 True for an active point-to-point tunnel that carries a single host address (/32),
+// such as Tailscale or WireGuard on macOS (utun*, "100.x.y.z --> 100.x.y.z netmask 0xffffffff").
+// IsUsableInterface rejects these because they have no subnet to broadcast to, but the address is still
+// this machine's: without it a join accept or a hosted game announced on the tunnel IP is not recognised
+// as local. Such addresses are only listed as local addresses, never used for broadcast discovery.
+static bool IsHostRouteTunnel(const struct ifaddrs *ifa)
+{
+	if (ifa == nullptr || ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_INET)
+	{
+		return false;
+	}
+	const unsigned int required = IFF_UP | IFF_RUNNING | IFF_POINTOPOINT;
+	if ((ifa->ifa_flags & required) != required || (ifa->ifa_flags & (IFF_LOOPBACK | IFF_BROADCAST)) != 0)
+	{
+		return false;
+	}
+	UnsignedInt mask = 0;
+	if (!HostNetmaskOf(ifa, &mask) || mask != 0xFFFFFFFFu)
+	{
+		return false;
+	}
+	const UnsignedInt hostAddr = ntohl(reinterpret_cast<const sockaddr_in *>(ifa->ifa_addr)->sin_addr.s_addr);
+	if (hostAddr == 0 || (hostAddr >> 24) == 127)
+	{
+		return false;
+	}
+	if (IsExcludedVirtualInterfaceName(ifa->ifa_name))
+	{
+		return false;
+	}
+	return true;
 }
 #endif
 
@@ -223,6 +266,16 @@ Int StdLANInterface::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs)
 		}
 	}
 
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Pass 3: single-address VPN tunnels (Tailscale/WireGuard utun* on macOS),
+	// listed last so they never displace a physical adapter.
+	for (struct ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next)
+	{
+		if (IsHostRouteTunnel(ifa))
+		{
+			appendIfa(ifa);
+		}
+	}
+
 	freeifaddrs(ifaddr);
 	return count;
 #else
@@ -253,6 +306,37 @@ Bool StdLANInterface::isRealLocalInterfaceAddress(UnsignedInt ip)
 #endif
 
 	return FALSE;
+}
+
+// GeneralsX @bugfix khiziresmars 20/12/2026 Test if an IPv4 address belongs to a host-route tunnel accepted by getLocalHostAddresses pass 3.
+Bool StdLANInterface::isHostRouteTunnelAddress(UnsignedInt ip)
+{
+	if (ip == 0)
+	{
+		return FALSE;
+	}
+
+	struct ifaddrs *ifaddr = nullptr;
+	if (getifaddrs(&ifaddr) != 0)
+	{
+		return FALSE;
+	}
+
+	Bool found = FALSE;
+	for (struct ifaddrs *ifa = ifaddr; ifa != nullptr && !found; ifa = ifa->ifa_next)
+	{
+		// GeneralsX @bugfix fbraz3 22/12/2026 Also deprioritize subnetted utun* tunnels so physical adapters stay first.
+		const bool isSubnetUtun = (IsUsableInterface(ifa) && ifa->ifa_name != nullptr && strncmp(ifa->ifa_name, "utun", 4) == 0);
+		if (!IsHostRouteTunnel(ifa) && !isSubnetUtun)
+		{
+			continue;
+		}
+		const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+		found = (ntohl(sin->sin_addr.s_addr) == ip);
+	}
+
+	freeifaddrs(ifaddr);
+	return found;
 }
 
 // GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Test if an IPv4 address belongs to any active local interface on this machine.
@@ -394,4 +478,10 @@ Bool LANInterfaceDevice::isLocalHostAddress(UnsignedInt ip)
 Bool LANInterfaceDevice::isRealLocalInterfaceAddress(UnsignedInt ip)
 {
 	return StdLANInterface::isRealLocalInterfaceAddress(ip);
+}
+
+// GeneralsX @bugfix khiziresmars 20/12/2026 Bridge isHostRouteTunnelAddress to StdLANInterface on POSIX.
+Bool LANInterfaceDevice::isHostRouteTunnelAddress(UnsignedInt ip)
+{
+	return StdLANInterface::isHostRouteTunnelAddress(ip);
 }
