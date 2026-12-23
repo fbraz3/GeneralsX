@@ -325,7 +325,9 @@ Bool StdLANInterface::isHostRouteTunnelAddress(UnsignedInt ip)
 	Bool found = FALSE;
 	for (struct ifaddrs *ifa = ifaddr; ifa != nullptr && !found; ifa = ifa->ifa_next)
 	{
-		if (!IsHostRouteTunnel(ifa))
+		// GeneralsX @bugfix fbraz3 22/12/2026 Also deprioritize subnetted utun* tunnels so physical adapters stay first.
+		const bool isSubnetUtun = (IsUsableInterface(ifa) && ifa->ifa_name != nullptr && strncmp(ifa->ifa_name, "utun", 4) == 0);
+		if (!IsHostRouteTunnel(ifa) && !isSubnetUtun)
 		{
 			continue;
 		}
