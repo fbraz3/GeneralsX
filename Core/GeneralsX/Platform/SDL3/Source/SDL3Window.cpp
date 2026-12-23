@@ -386,6 +386,17 @@ void applyWindowMode(bool windowed, int renderWidth, int renderHeight)
 	}
 }
 
+// GeneralsX @bugfix fbraz3 22/12/2026 Expose SDL3 visibility flags via PlatformWindow facade.
+bool isWindowVisible()
+{
+	if (!TheSDL3Window)
+	{
+		return true;
+	}
+	return (SDL_GetWindowFlags(TheSDL3Window) &
+		(SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) == 0;
+}
+
 } // namespace Platform
 } // namespace GeneralsX
 

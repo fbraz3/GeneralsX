@@ -87,5 +87,11 @@ bool getWindowSizeInPixels(int &outW, int &outH, float &outDensity);
  */
 void applyWindowMode(bool windowed, int renderWidth, int renderHeight);
 
+/**
+ * Return false if the main SDL3 window is minimized, hidden, or fully occluded.
+ */
+// GeneralsX @bugfix fbraz3 22/12/2026 Expose window visibility through PlatformWindow facade so W3DDisplay needs no SDL3 headers.
+bool isWindowVisible();
+
 } // namespace Platform
 } // namespace GeneralsX

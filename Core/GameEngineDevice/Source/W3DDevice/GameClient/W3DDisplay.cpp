@@ -2034,8 +2034,8 @@ void W3DDisplay::draw()
 	// GeneralsX @bugfix khiziresmars 20/12/2026 IsIconic() is a stub off Windows. Skip drawing a frame nobody
 	// sees: the window is minimized, hidden or fully occluded (macOS reports a window sent to the Dock as
 	// occluded rather than minimized), or the graphics driver cannot present (zero-size drawable).
-	if (ApplicationHWnd && (SDL_GetWindowFlags((SDL_Window *)ApplicationHWnd) &
-			(SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED)) != 0) {
+	// GeneralsX @bugfix fbraz3 22/12/2026 Query visibility via PlatformWindow facade to avoid requiring SDL3 headers here.
+	if (ApplicationHWnd && !GeneralsX::Platform::isWindowVisible()) {
 		return;
 	}
 	if (!GeneralsX::Graphics::canSubmitFrame()) {
