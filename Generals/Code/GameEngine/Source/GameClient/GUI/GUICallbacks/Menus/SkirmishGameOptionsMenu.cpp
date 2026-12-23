@@ -69,6 +69,8 @@
 #include "GameNetwork/IPEnumeration.h"
 #include "WWDownload/Registry.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 SkirmishGameInfo *TheSkirmishGameInfo = nullptr;
 
@@ -349,7 +351,7 @@ Int SkirmishPreferences::getSkirmishTickRate() const
 		Int rate = atoi(it->second.str());
 		if (rate > 0)
 		{
-			return clamp(5, rate, 120);
+			return std::clamp(rate, 5, 120);
 		}
 	}
 
@@ -1264,13 +1266,6 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	ParseAsciiStringToGameInfo(TheSkirmishGameInfo, prefs.getSlotList());
 	TheSkirmishGameInfo->setSeed(GetTickCount());
 
-	UnsignedInt isPreorder = 0;
-	GetUnsignedIntFromRegistry("", "Preorder", isPreorder);
-	if (isPreorder != 0)
-	{
-		TheSkirmishGameInfo->markPlayerAsPreorder(0);
-	}
-
   TheSkirmishGameInfo->setMap(prefs.getPreferredMap());
 	const MapMetaData *md = TheMapCache->findMap(TheSkirmishGameInfo->getMap());
 	if (!md)
@@ -1300,7 +1295,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
 	// GeneralsX @tweak felipebraz 20/06/2026 Set up the skirmish slider to represent rendering FPS limit (30..120+)
 	GadgetSliderSetMinMax( sliderGameSpeed, 30, 121 );
-	Int sliderPos = max(30,min(121,prefs.getInt("FPS", TheGlobalData->m_framesPerSecondLimit)));
+	Int sliderPos = std::max(30, std::min(121, prefs.getInt("FPS", TheGlobalData->m_framesPerSecondLimit)));
 	GadgetSliderSetPosition( sliderGameSpeed, sliderPos );
 	setFPSTextBox(sliderPos);
 	buttonStart->winSetText(TheGameText->fetch("GUI:Start"));
@@ -1880,12 +1875,4 @@ void populateSkirmishBattleHonors()
 			BATTLE_HONOR_CHALLENGE, row, column);
 	}
 	*/
-
-	UnsignedInt isPreorder = 0;
-	GetUnsignedIntFromRegistry("", "Preorder", isPreorder);
-	if (isPreorder != 0)
-	{
-		InsertBattleHonor(list, TheMappedImageCollection->findImageByName("OfficersClub"), TRUE,
-			BATTLE_HONOR_OFFICERSCLUB, row, column);
-	}
 }

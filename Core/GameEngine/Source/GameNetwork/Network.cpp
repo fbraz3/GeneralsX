@@ -52,6 +52,8 @@
 #include "Common/Recorder.h"
 #include "GameClient/MessageBox.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 #if defined(DEBUG_CRC) && !RETAIL_COMPATIBLE_NETWORKING
 Int NET_CRC_INTERVAL = 1;
@@ -337,7 +339,7 @@ void Network::init()
 	m_lastFrame = 0;
 	// GeneralsX @feature Codex 22/11/2026 Start all peers with the same one-second command horizon and tick rate.
 	m_frameRate = LOGICFRAMES_PER_SECOND;
-	m_runAhead = clamp<Int>(MIN_RUNAHEAD, m_frameRate, MAX_FRAMES_AHEAD / 2);
+	m_runAhead = std::clamp(m_frameRate, MIN_RUNAHEAD, MAX_FRAMES_AHEAD / 2);
 	m_lastExecutionFrame = m_runAhead - 1; // subtract 1 since we're starting on frame 0
 	m_lastFrameCompleted = m_runAhead - 1; // subtract 1 since we're starting on frame 0
 	m_frameDataReady = FALSE;

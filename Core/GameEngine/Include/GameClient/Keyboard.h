@@ -74,7 +74,7 @@ struct KeyboardIO
 
 	UnsignedByte	key;										// KeyDefType, key data
 	UnsignedByte	status;									// StatusType, above
-	UnsignedShort	state;									// KEY_STATE_* in KeyDefs.h
+	KeyState			state;									// KEY_STATE_* in KeyDefs.h
 
 };
 
@@ -112,7 +112,7 @@ public:
 	Bool isAlt();
 	// GeneralsX @feature fbraz3 20/11/2026 Expose macOS Command modifier without leaking platform headers
 	virtual Bool isCommand() const { return FALSE; }
-	Int getModifierFlags() { return m_modifiers; }
+	KeyState getModifierFlags() { return m_modifiers; }
 
 	// access methods for key data
 	void resetKeys();												///< reset the state of the keys
@@ -136,10 +136,10 @@ protected:
 	void updateKeys();  ///< update the state of our key data
 	Bool checkKeyRepeat();  ///< check for repeating keys
 	UnsignedByte getKeyStatusData( KeyDefType key );  ///< get key status
-	Bool getKeyStateBit( KeyDefType key, Int bit );  ///< get key state bit
-	void setKeyStateData( KeyDefType key, UnsignedByte data );  ///< get key state
+	Bool getKeyStateBit( KeyDefType key, KeyState bit );  ///< get key state bit
+	void setKeyStateData( KeyDefType key, KeyState data );  ///< set key state
 
-	UnsignedShort m_modifiers;
+	KeyState m_modifiers;
 	// internal keyboard data members
 	//Bool m_capsState;			// 1 if caps lock is on
 	//Bool m_shiftState;		// 1 if either shift key is pressed

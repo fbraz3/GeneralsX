@@ -1,9 +1,19 @@
 add_executable(z_generals WIN32)
 
+# RTS.RC is compiled only with MSVC, see below. Other compilers get the generated FileInfo.rc on its own.
+if(MSVC)
+    set(rts_rc_file RC_FILE RTS.RC)
+endif()
+
 # Use a binary name that doesn't conflict with original game.
 # GeneralsX @build BenderAI 15/02/2026 Linux branding update
 # GeneralsX @build fbraz3 19/08/2026 Standardize executable name across all platforms
-set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
+set_target_file_info(z_generals
+    OUTPUT_NAME GeneralsXZH
+    DESCRIPTION "Game App"
+    ${rts_rc_file}
+    VERSION_HEADERS
+)
 
 # GeneralsX @build BenderAI 13/02/2026 Windows-specific libraries
 if(WIN32)
@@ -31,7 +41,6 @@ endif()
 
 # Cross-platform core libraries
 target_link_libraries(z_generals PRIVATE
-    core_profile_legacy
     d3dx8
     z_gameengine
     z_gameenginedevice
@@ -130,27 +139,6 @@ if(EMSCRIPTEN)
         )
     endforeach()
 endif()
-
-# TODO Originally referred to build host and user, replace with git info perhaps?
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/GeneratedVersion.h
-"#pragma once
-
-#define VERSION_LOCALBUILDNUM 0
-#define VERSION_BUILDUSER \"\"
-#define VERSION_BUILDLOC \"\"
-"
-)
-
-# Based on original binary values for these variables.
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/BuildVersion.h
-"#pragma once
-
-#define VERSION_MAJOR 1
-#define VERSION_MINOR 4
-#define VERSION_BUILDNUM 601
-"
-)
-
 if(MSVC)
     target_link_options(z_generals PRIVATE
         "/NODEFAULTLIB:libci.lib"
@@ -161,7 +149,6 @@ endif()
 
 target_include_directories(z_generals PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 target_sources(z_generals PRIVATE
@@ -171,7 +158,7 @@ target_sources(z_generals PRIVATE
     $<$<NOT:$<BOOL:${WIN32}>>:SDL3Main.cpp>
 )
 
-# RC files optional for MinGW builds
+# RTS.RC is optional for MinGW builds
 # Icon: LoadIcon() handles missing resource gracefully (uses default system icon)
 # Manifest: DPI awareness metadata (nice to have but not essential)
 if(MSVC)

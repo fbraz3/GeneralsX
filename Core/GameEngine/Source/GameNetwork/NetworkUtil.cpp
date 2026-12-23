@@ -27,6 +27,8 @@
 
 #include "GameNetwork/networkutil.h"
 
+#include <Utility/algorithm_adapter.h>
+
 // TheSuperHackers @tweak Mauller 26/08/2025 reduce the minimum runahead from 10
 // This lets network games run at latencies down to 133ms when the network conditions allow
 // GeneralsX @feature Codex 22/11/2026 Preserve the buffering and latency windows in seconds at either tick rate.
@@ -40,9 +42,9 @@ Int FRAMES_TO_KEEP = (MAX_FRAMES_AHEAD/2) + 1;
 Int clampNetworkFrameRate(Int measuredFps, Int renderLimit)
 {
 	const Int ceiling = LOGICFRAMES_PER_SECOND == BaseFps && renderLimit > 0
-		? clamp<Int>(MIN_LOGIC_FRAMES, renderLimit, LOGICFRAMES_PER_SECOND)
+		? std::clamp(renderLimit, MIN_LOGIC_FRAMES, LOGICFRAMES_PER_SECOND)
 		: LOGICFRAMES_PER_SECOND;
-	return clamp<Int>(MIN_LOGIC_FRAMES, measuredFps, ceiling);
+	return std::clamp(measuredFps, MIN_LOGIC_FRAMES, ceiling);
 }
 
 #ifdef DEBUG_LOGGING
@@ -62,7 +64,7 @@ void dumpBufferToLog(const void *vBuf, Int len, const char *fname, Int line)
 		Int offset = dumpindex*8;
 		DEBUG_LOG_RAW(("\t%5.5d\t", offset));
 		Int dumpindex2;
-		Int numBytesThisLine = min(8, len - offset);
+		Int numBytesThisLine = std::min(len - offset, 8);
 		for (dumpindex2 = 0; dumpindex2 < numBytesThisLine; ++dumpindex2)
 		{
 			Int c = (buf[offset + dumpindex2] & 0xff);

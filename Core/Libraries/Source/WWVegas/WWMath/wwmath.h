@@ -45,6 +45,7 @@
 
 #if USE_DETERMINISTIC_MATH
 #include <gmath.h>
+#include <Utility/algorithm_adapter.h>
 #endif
 
 /*
@@ -1077,7 +1078,7 @@ WWINLINE float WWMath::Normalize_Angle(float angle)
 WWINLINE float WWMath::Div_Safe(float dividend, float divisor, float epsilon)
 {
 #if USE_DETERMINISTIC_MATH
-	return dividend / max(divisor, epsilon);
+	return dividend / std::max(epsilon, divisor);
 #else
 	return dividend / divisor;
 #endif
@@ -1086,7 +1087,7 @@ WWINLINE float WWMath::Div_Safe(float dividend, float divisor, float epsilon)
 WWINLINE double WWMath::Div_Safe(double dividend, double divisor, double epsilon)
 {
 #if USE_DETERMINISTIC_MATH
-	return dividend / max(divisor, epsilon);
+	return dividend / std::max(epsilon, divisor);
 #else
 	return dividend / divisor;
 #endif

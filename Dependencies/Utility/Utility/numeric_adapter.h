@@ -1,6 +1,6 @@
 /*
 **	Command & Conquer Generals Zero Hour(tm)
-**	Copyright 2025 TheSuperHackers
+**	Copyright 2026 TheSuperHackers
 **
 **	This program is free software: you can redistribute it and/or modify
 **	it under the terms of the GNU General Public License as published by
@@ -15,14 +15,34 @@
 **	You should have received a copy of the GNU General Public License
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
-#include "gitinfo.h"
 
-const char GitSHA1[] = "@GIT_HEAD_SHA1@";
-const char GitShortSHA1[] = "@GIT_HEAD_SHORT_SHA1@";
-const char GitCommitDate[] = "@GIT_COMMIT_DATE_ISO8601@";
-const char GitCommitAuthorName[] = "@GIT_AUTHOR_NAME@";
-const char GitTag[] = "@GIT_TAG@";
-time_t GitCommitTimeStamp = @GIT_COMMIT_TSTAMP@;
-bool GitUncommittedChanges = @GIT_IS_DIRTY@;
-bool GitHaveInfo = @GIT_RETRIEVED_STATE@;
-int GitRevision = @GIT_REV_LIST_COUNT@;
+// This file provides std::gcd. The <numeric> of VC6 and STLport 4.5.3 does not have it.
+//
+// The VC6 function differs from the standard function in that both arguments must have the same type.
+
+#pragma once
+
+#if defined(_MSC_VER) && _MSC_VER < 1300
+
+namespace std
+{
+template <class T>
+inline T gcd(T a, T b)
+{
+	while (b != 0)
+	{
+		const T remainder = a % b;
+		a = b;
+		b = remainder;
+	}
+
+	// The remainder keeps the sign of the dividend, so the result can be negative.
+	return a < 0 ? T(0) - a : a;
+}
+}
+
+#else
+
+#include <numeric>
+
+#endif

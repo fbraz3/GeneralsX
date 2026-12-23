@@ -63,6 +63,8 @@
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/ContainModule.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 
 //-------------------------------------------------------------------------------------------------
@@ -715,7 +717,7 @@ Bool SpecialAbilityUpdate::isWithinStartAbilityRange() const
 	//stopping.
 	Real range = data->m_startAbilityRange;
 	const Real UNDERSIZE = PATHFIND_CELL_SIZE_F * 0.25f;
-	range = __max( 0.0f, range - UNDERSIZE );
+	range = std::max( range - UNDERSIZE, 0.0f );
 
 	if( m_withinStartAbilityRange )
 	{
@@ -796,7 +798,7 @@ Bool SpecialAbilityUpdate::isWithinAbilityAbortRange() const
 	//stopping.
 	Real range = data->m_startAbilityRange;
 	const Real UNDERSIZE = PATHFIND_CELL_SIZE_F * 0.25f;
-	range = __max( 0.0f, range - UNDERSIZE );
+	range = std::max( range - UNDERSIZE, 0.0f );
 
 	Real fDistSquared = 0.0f;
 	Object *target = nullptr;
@@ -1101,7 +1103,7 @@ Bool SpecialAbilityUpdate::continuePreparation()
 				{
 					Bool lastPhase = ( ((Int)m_captureFlashPhase) & 1 );// were we in a flashy phase last frame?
 
-					Real denominator = MAX(1, data->m_preparationFrames);
+					Real denominator = std::max<UnsignedInt>(data->m_preparationFrames, 1U);
 					Real increment = 1.0f - ((Real)m_prepFrames / denominator );
 					m_captureFlashPhase += increment / 3.0f;
 
@@ -1354,7 +1356,7 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
 				UnsignedInt desiredAmount = data->m_effectValue;
 #endif
 				//Check to see if they have the cash, otherwise, take the remainder!
-				cash = min( desiredAmount, cash );
+				cash = std::min( cash, desiredAmount );
 				if( cash > 0 )
 				{
 					//Steal the cash

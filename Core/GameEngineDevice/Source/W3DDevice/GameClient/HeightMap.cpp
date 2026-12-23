@@ -47,6 +47,8 @@
 //-----------------------------------------------------------------------------
 #include "W3DDevice/GameClient/HeightMap.h"
 
+#include <Utility/algorithm_adapter.h>
+
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
 
 #include <stdlib.h>
@@ -89,6 +91,7 @@
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
+#include <algorithm>
 
 
 #define no_OPTIMIZED_HEIGHTMAP_LIGHTING	01
@@ -1477,9 +1480,7 @@ void HeightMapRenderObjClass::On_Frame_Update()
 				}
 			} else {
 				// wrap occurred, so we are outside of this range.
-				int tmp=yCoordMin;
-				yCoordMin = yCoordMax;
-				yCoordMax = tmp;
+				std::swap(yCoordMin, yCoordMax);
 				for (k=0; k<numDynaLights; k++) {
 					if (enabledLights[k]->m_minY <=  yCoordMin ||
 						enabledLights[k]->m_maxY >= yCoordMax) {
@@ -1523,9 +1524,7 @@ void HeightMapRenderObjClass::On_Frame_Update()
 					}
 				} else {
 					// wrap occurred, so we are outside of this range.
-					int tmp=xCoordMin;
-					xCoordMin = xCoordMax;
-					xCoordMax = tmp;
+					std::swap(xCoordMin, xCoordMax);
 					for (k=0; k<numDynaLights; k++) {
 						if (enabledLights[k]->m_minX <=  xCoordMin ||
 							enabledLights[k]->m_maxX >= xCoordMax) {
@@ -2037,7 +2036,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
  		W3DShaderManager::setTexture(3,m_stageThreeTexture);//noise
 		//Disable writes to destination alpha channel (if there is one)
 		if (Renderer::Get_Back_Buffer_Format() == WW3D_FORMAT_A8R8G8B8)
-			DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
+			Renderer::Set_Color_Write_Mask(RenderColorWrite_RGB);
 	}
 
 	Int pass;

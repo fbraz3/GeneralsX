@@ -581,7 +581,7 @@ void MetaEventTranslator::onMouseEvent(const GameMessage *msg)
 void MetaEventTranslator::onKeyEvent(const GameMessage *msg, GameMessageDisposition &disp)
 {
 	const Int systemKey = msg->getArgument(0)->integer;
-	const Int systemKeyState = msg->getArgument(1)->integer;
+	const KeyState systemKeyState = (KeyState)msg->getArgument(1)->integer;
 
 	const MappableKeyType key = (MappableKeyType)systemKey;
 
@@ -603,6 +603,7 @@ void MetaEventTranslator::onKeyEvent(const GameMessage *msg, GameMessageDisposit
 	{
 		newModState |= ALT;
 	}
+
 
 	for (const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map; map = map->m_next)
 	{

@@ -234,7 +234,7 @@ unsigned DDSFileClass::Calculate_DXTC_Surface_Size
 )
 {
 	// GeneralsX @bugfix Copilot 24/08/2026 Count at least one compressed block on each axis for narrow rectangular DDS levels.
-	unsigned level_size=max((width+3)/4,1u)*max((height+3)/4,1u);
+	unsigned level_size=std::max((width+3)/4,1u)*std::max((height+3)/4,1u);
 	switch (format)
 	{
 	case WW3D_FORMAT_DXT1:
@@ -1070,7 +1070,7 @@ bool DDSFileClass::Get_4x4_Block(
 	// or we don't.
 	case WW3D_FORMAT_DXT1:
 		{
-			const unsigned blocks_per_row=max((Get_Width(level)+3)/4,1u);
+			const unsigned blocks_per_row=std::max((Get_Width(level)+3)/4,1u);
 			const unsigned char* block_memory=Get_Memory_Pointer(level)+(source_x/4)*8+((source_y/4)*blocks_per_row)*8;
 
 			unsigned col0=RGB565_To_ARGB8888(*(unsigned short*)&block_memory[0]);
@@ -1138,7 +1138,7 @@ bool DDSFileClass::Get_4x4_Block(
 	case WW3D_FORMAT_DXT5:
 		{
 			// Init alphas
-			const unsigned blocks_per_row=max((Get_Width(level)+3)/4,1u);
+			const unsigned blocks_per_row=std::max((Get_Width(level)+3)/4,1u);
 			const unsigned char* alpha_block=Get_Memory_Pointer(level)+(source_x/4)*16+((source_y/4)*blocks_per_row)*16;
 
 			unsigned alphas[8];

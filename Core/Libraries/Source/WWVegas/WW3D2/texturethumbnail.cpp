@@ -183,8 +183,8 @@ ThumbnailClass::ThumbnailClass(ThumbnailManagerClass* manager, const StringClass
 		Width=dds_file.Get_Width(level);
 		Height=dds_file.Get_Height(level);
 		while (Width>32 || Height>32) {
-			Width=max(Width>>1,1u);
-			Height=max(Height>>1,1u);
+			Width=std::max(Width>>1,1u);
+			Height=std::max(Height>>1,1u);
 		}
 		Bitmap=W3DNEWARRAY unsigned char[Width*Height*2];
 		Allocated=true;
