@@ -467,6 +467,22 @@ static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
 #endif
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix khiziresmars 20/12/2026 File for the portion (attack, sound, decay) an event plays next, as the OpenAL and Miles caches pick it.
+static AsciiString getPortionFilename(AudioEventRTS *event)
+{
+	switch (event->getNextPlayPortion())
+	{
+	case PP_Attack:
+		return event->getAttackFilename();
+	case PP_Decay:
+		return event->getDecayFilename();
+	case PP_Done:
+		return AsciiString::TheEmptyString;
+	default:
+		return event->getFilename();
+	}
+}
+
 void MiniAudioManager::playAudioEvent(AudioRequest *req)
 {
 	AudioEventRTS *event = req->m_pendingEvent.Peek();
@@ -480,6 +496,15 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 	}
 
 	AsciiString fileToPlay = event->getFilename();
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Sound effects start with their attack portion when they have one;
+	// otherwise advance to PP_Sound so completion does not replay the main sample.
+	if (info->m_soundType == AT_SoundEffect && event->getNextPlayPortion() == PP_Attack) {
+		if (!event->getAttackFilename().isEmpty()) {
+			fileToPlay = event->getAttackFilename();
+		} else {
+			event->setNextPlayPortion(PP_Sound);
+		}
+	}
 	DEBUG_LOG(("MINIAUDIO: playAudioEvent '%s' type=%d file='%s'\n",
 		event->getEventName().str(), info->m_soundType, fileToPlay.str()));
 
@@ -570,6 +595,7 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 	}
 
 	audio->m_sound = sound;
+	audio->m_loadedFile = fileToPlay;
 #else
 	ma_sound *sound = (ma_sound *)malloc(sizeof(ma_sound));
 	ma_result result = ma_sound_init_from_file(&m_engine, fileToPlay.str(), flags, groupToUse, NULL, sound);
@@ -669,14 +695,26 @@ void MiniAudioManager::stopAudioEvent(AudioHandle handle)
 		}
 	}
 
-	// Find and mark the audio event for stopping
+	// Find and mark every playing audio entry for the handle for stopping
+	// GeneralsX @bugfix fbraz3 22/12/2026 Do not stop at the first match so a loop replacement coexisting for one frame is also stopped.
 	for (it = m_playingSounds.begin(); it != m_playingSounds.end(); ++it) {
 		PlayingAudio *audio = (*it);
 		if (!audio || !audio->m_audioEventRTS) continue;
 		if (audio->m_audioEventRTS->getPlayingHandle() == handle) {
 			audio->m_requestStop = true;
-			break;
 		}
+	}
+
+	// GeneralsX @bugfix fbraz3 22/12/2026 Cancel any queued delayed loop continuation for the stopped handle.
+	for (auto ait = m_audioRequests.begin(); ait != m_audioRequests.end(); ) {
+		AudioRequest *req = (*ait);
+		if (req && req->m_isLoopContinuation && req->m_pendingEvent &&
+			req->m_pendingEvent->getPlayingHandle() == handle) {
+			deleteInstance(req);
+			ait = m_audioRequests.erase(ait);
+			continue;
+		}
+		++ait;
 	}
 }
 
@@ -690,7 +728,10 @@ void MiniAudioManager::killAudioEventImmediately(AudioHandle audioEvent)
 	for (ait = m_audioRequests.begin(); ait != m_audioRequests.end(); ait++)
 	{
 		AudioRequest *req = (*ait);
-		if (req && req->m_request == AR_Play && req->m_handleToInteractOn == audioEvent)
+		// GeneralsX @bugfix fbraz3 22/12/2026 Match queued continuations by m_pendingEvent's playing handle as well.
+		if (req && req->m_request == AR_Play &&
+			(req->m_handleToInteractOn == audioEvent ||
+			 (req->m_isLoopContinuation && req->m_pendingEvent && req->m_pendingEvent->getPlayingHandle() == audioEvent)))
 		{
 			deleteInstance(req);
 			ait = m_audioRequests.erase(ait);
@@ -750,6 +791,7 @@ void MiniAudioManager::releaseMiniAudioHandles(PlayingAudio *release)
 	}
 #endif
 	release->m_type = PAT_INVALID;
+	release->m_loadedFile.clear();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1063,19 +1105,41 @@ void MiniAudioManager::notifyOfAudioCompletion(UnsignedInt audioCompleted, Unsig
 	ScopedFPUGuard fpuGuard;
 	PlayingAudio *playing = findPlayingAudioFrom(audioCompleted, flags);
 	if (!playing) return;
-	if (!playing->m_audioEventRTS || !playing->m_audioEventRTS->getAudioEventInfo()) return;
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Shared with processPlayingList, which detects finished sounds itself.
+	handleSoundCompletion(playing);
+}
 
-	if (getDisallowSpeech() && playing->m_audioEventRTS->getAudioEventInfo()->m_soundType == AT_Streaming)
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix khiziresmars 20/12/2026 Port of the OpenAL/Miles completion logic: start the next loop of an AC_LOOP event, or the next
+// attack/sound/decay portion. Returns TRUE when the sound is playing again and must stay in the playing list.
+Bool MiniAudioManager::handleSoundCompletion(PlayingAudio *playing)
+{
+	if (!playing || !playing->m_audioEventRTS) return FALSE;
+	const AudioEventInfo *info = playing->m_audioEventRTS->getAudioEventInfo();
+	if (!info) return FALSE;
+
+	if (getDisallowSpeech() && info->m_soundType == AT_Streaming && playing->m_audioEventRTS->getUninterruptible())
 		setDisallowSpeech(FALSE);
 
-	if (playing->m_audioEventRTS->getAudioEventInfo()->m_control & AC_LOOP) {
-		if (playing->m_audioEventRTS->getNextPlayPortion() == PP_Attack)
+	if (playing->m_type != PAT_Sample && playing->m_type != PAT_3DSample) return FALSE;
+
+	if (info->m_control & AC_LOOP) {
+		if (playing->m_audioEventRTS->getNextPlayPortion() == PP_Attack) {
+			// GeneralsX @bugfix fbraz3 22/12/2026 Play the already-selected main portion after attack before consuming a loop count.
 			playing->m_audioEventRTS->setNextPlayPortion(PP_Sound);
+			return playCurrentPortion(playing);
+		}
 		if (playing->m_audioEventRTS->getNextPlayPortion() == PP_Sound) {
 			playing->m_audioEventRTS->decreaseLoopCount();
-			if (startNextLoop(playing)) return;
+			if (startNextLoop(playing)) return TRUE;
 		}
 	}
+
+	playing->m_audioEventRTS->advanceNextPlayPortion();
+	if (playing->m_audioEventRTS->getNextPlayPortion() != PP_Done) {
+		return playCurrentPortion(playing);
+	}
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1183,7 +1247,9 @@ Bool MiniAudioManager::doesViolateLimit(AudioEventRTS *event) const
 	}
 	for (auto arIt = m_audioRequests.begin(); arIt != m_audioRequests.end(); ++arIt) {
 		AudioRequest *req = (*arIt);
+		// GeneralsX @bugfix fbraz3 22/12/2026 Avoid counting an event against itself when checking limits.
 		if (req && req->m_pendingEvent &&
+			req->m_pendingEvent.Peek() != event &&
 			req->m_pendingEvent->getEventName() == event->getEventName()) {
 			totalRequestCount++;
 			totalCount++;
@@ -1361,7 +1427,8 @@ void MiniAudioManager::processRequestList(void)
 			continue;
 		}
 
-		if (!req->m_requiresCheckForSample || checkForSample(req))
+		// GeneralsX @bugfix fbraz3 22/12/2026 Always admit explicit loop continuations even if readiness flipped m_requiresCheckForSample.
+		if (req->m_isLoopContinuation || !req->m_requiresCheckForSample || checkForSample(req))
 			processRequest(req);
 
 		deleteInstance(req);
@@ -1392,6 +1459,12 @@ void MiniAudioManager::processPlayingList(void)
 
 		// GeneralsX @bugfix elmeriniemela 17/10/2026 Paused sounds are stopped but not finished.
 		if (playing->m_sound && !playing->m_paused && !ma_sound_is_playing(playing->m_sound)) {
+			// GeneralsX @bugfix khiziresmars 20/12/2026 Loop or continue to the next portion instead of dropping the sound
+			// (miniaudio has no end-of-sample callback, so completion is detected here as OpenAL does).
+			if (handleSoundCompletion(playing)) {
+				++it;
+				continue;
+			}
 			it = m_playingSounds.erase(it);
 			releasePlayingAudio(playing);
 			continue;
@@ -1547,31 +1620,96 @@ Bool MiniAudioManager::startNextLoop(PlayingAudio *looping)
 
 		AudioRequest *req = allocateAudioRequest();
 		req->m_pendingEvent = looping->m_audioEventRTS;
-		req->m_requiresCheckForSample = true;
+		// GeneralsX @bugfix fbraz3 22/12/2026 Mark loop continuations explicitly so appendAudioRequest() /
+		// isReadyToProcess() flipping m_requiresCheckForSample back to true cannot drop the repeat.
+		req->m_requiresCheckForSample = false;
+		req->m_isLoopContinuation = true;
 		appendAudioRequest(req);
 		return true;
 	}
 
-	// Re-initialize the sound from the new file
-	if (looping->m_sound) {
-		ma_sound_uninit(looping->m_sound);
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Re-open the next loop through the game file system (sounds live in .big archives, so
+	// ma_sound_init_from_file could not find them) and replace the finished sound and its buffer.
+	return playCurrentPortion(looping);
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix khiziresmars 20/12/2026 Replace a finished sound effect with a new sound for the event's current portion.
+Bool MiniAudioManager::playCurrentPortion(PlayingAudio *playing)
+{
+	if (playing->m_type != PAT_Sample && playing->m_type != PAT_3DSample) return FALSE;
+	AudioEventRTS *event = playing->m_audioEventRTS.Peek();
+	if (!event) return FALSE;
+	AsciiString fileToPlay = getPortionFilename(event);
+	if (fileToPlay.isEmpty()) return FALSE;
+
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Same file again (most loops): rewind the finished sound instead of decoding it again.
+	if (playing->m_sound && fileToPlay == playing->m_loadedFile) {
+		ma_sound_seek_to_pcm_frame(playing->m_sound, 0);
+		adjustPlayingVolume(playing);
+		// GeneralsX @bugfix fbraz3 22/12/2026 Refresh 3D position on rewind so moving emitters do not stay pinned.
+		if (playing->m_type == PAT_3DSample) {
+			const Coord3D *pos = getCurrentPositionFromEvent(event);
+			if (pos) {
+				ma_sound_set_position(playing->m_sound, pos->x, pos->y, pos->z);
+			}
+		}
+		return ma_sound_start(playing->m_sound) == MA_SUCCESS;
 	}
 
-	AsciiString fileToPlay = looping->m_audioEventRTS->getFilename();
-	ma_uint32 flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_PITCH;
-	if (looping->m_type == PAT_3DSample) flags = 0;
+	const Bool is3D = (playing->m_type == PAT_3DSample);
+	ma_uint32 flags = is3D ? 0 : (MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_PITCH);
+	ma_sound_group *group = is3D ? &m_sound3DGroup : &m_soundGroup;
+	ma_sound *sound = (ma_sound *)malloc(sizeof(ma_sound));
+	if (!sound) return FALSE;
+	ma_audio_buffer *buffer = NULL;
 
-	ma_result result = ma_sound_init_from_file(&m_engine, fileToPlay.str(), flags,
-		(looping->m_type == PAT_3DSample) ? &m_sound3DGroup : &m_soundGroup,
-		NULL, looping->m_sound);
-
-	if (result == MA_SUCCESS) {
-		// GeneralsX @bugfix Mr. Meeseeks 19/06/2026 - Initialize loop volume using adjustPlayingVolume
-		adjustPlayingVolume(looping);
-		ma_sound_start(looping->m_sound);
-		return true;
+#ifdef RTS_HAS_FFMPEG
+	File *file = gxOpenAudioFile(fileToPlay.str());
+	if (file) buffer = decodeSampleBuffer(file, fileToPlay.str());
+	ma_result result = buffer
+		? ma_sound_init_from_data_source(&m_engine, buffer, flags, group, sound)
+		: MA_ERROR;
+#else
+	ma_result result = ma_sound_init_from_file(&m_engine, fileToPlay.str(), flags, group, NULL, sound);
+#endif
+	if (result != MA_SUCCESS) {
+		DEBUG_LOG(("MiniAudio: Failed to play next portion '%s'\n", fileToPlay.str()));
+		free(sound);
+		if (buffer) {
+			ma_audio_buffer_uninit(buffer);
+			free(buffer);
+		}
+		return FALSE;
 	}
-	return false;
+
+	// The old sound has finished; release it (sound before its buffer) and take over the new one.
+	const PlayingAudioType type = playing->m_type;
+	releaseMiniAudioHandles(playing);
+	playing->m_type = type;
+	playing->m_sound = sound;
+	playing->m_audioBuffer = buffer;
+	playing->m_loadedFile = fileToPlay;
+
+	if (is3D) {
+		const AudioEventInfo *info = event->getAudioEventInfo();
+		if (info && (info->m_type & ST_GLOBAL)) {
+			ma_sound_set_min_distance(sound, TheAudio->getAudioSettings()->m_globalMinRange);
+			ma_sound_set_max_distance(sound, TheAudio->getAudioSettings()->m_globalMaxRange);
+		}
+		else if (info) {
+			ma_sound_set_min_distance(sound, info->m_minDistance);
+			ma_sound_set_max_distance(sound, info->m_maxDistance);
+		}
+		const Coord3D *pos = event->getCurrentPosition();
+		if (pos) {
+			ma_sound_set_position(sound, pos->x, pos->y, pos->z);
+		}
+	}
+
+	// GeneralsX @bugfix Mr. Meeseeks 19/06/2026 - Initialize loop volume using adjustPlayingVolume
+	adjustPlayingVolume(playing);
+	return ma_sound_start(sound) == MA_SUCCESS;
 }
 
 //-------------------------------------------------------------------------------------------------
