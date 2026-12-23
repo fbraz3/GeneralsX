@@ -695,13 +695,13 @@ void MiniAudioManager::stopAudioEvent(AudioHandle handle)
 		}
 	}
 
-	// Find and mark the audio event for stopping
+	// Find and mark every playing audio entry for the handle for stopping
+	// GeneralsX @bugfix fbraz3 22/12/2026 Do not stop at the first match so a loop replacement coexisting for one frame is also stopped.
 	for (it = m_playingSounds.begin(); it != m_playingSounds.end(); ++it) {
 		PlayingAudio *audio = (*it);
 		if (!audio || !audio->m_audioEventRTS) continue;
 		if (audio->m_audioEventRTS->getPlayingHandle() == handle) {
 			audio->m_requestStop = true;
-			break;
 		}
 	}
 
