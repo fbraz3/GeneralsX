@@ -1,5 +1,5 @@
 ---
-applyTo: 'scripts/build/linux/**,scripts/env/docker/**,GeneralsMD/Code/CompatLib/**'
+applyTo: 'scripts/build/linux/**,scripts/env/docker/**,Core/GeneralsX/CompatLib/**'
 ---
 
 ## Linux Build Environment
@@ -36,11 +36,11 @@ mkdir -p logs && gdb -batch -ex "run -win" -ex "bt full" -ex "thread apply all b
 
 - **Case-sensitive filesystem**: Include paths must match exact case. Use `scripts/tooling/cpp/maintenance/fixIncludesCase.sh`.
 - **WorldBuilderX (`Core/Tools/MapEditor/`)**: Requires `qt6-base-dev` and `qt6-svg-dev` (provided by `generalsx/linux-builder:latest` and `org.kde.Sdk//6.10` for Flatpak). `WorldBuilderX` defaults to `QT_QPA_PLATFORM=xcb` and `SDL_VIDEODRIVER=x11` on Wayland sessions when `DISPLAY` is set so the Qt `Viewport3D` X11 window embeds cleanly.
-- **Modular graphics drivers**: Supports `Vulkan (Native)` (default when `libvulkan-dev` is present, `-graphicsDriver vulkan`), `DXVK` (`-graphicsDriver dxvk`), and `OpenGL 3.3` (`-graphicsDriver opengl`) via `Core/Drivers/Graphics/`.
+- **Modular graphics drivers**: Supports `Vulkan (Native)` (default when `libvulkan-dev` is present, `-graphicsDriver vulkan`), `DXVK` (`-graphicsDriver dxvk`), and `OpenGL 3.3` (`-graphicsDriver opengl`) via `Core/GeneralsX/Drivers/Graphics/`.
 - **DXVK / Vulkan require Vulkan runtime & build headers**: `libvulkan-dev` at build time (auto-enables `SAGE_GFX_VULKAN=ON` via `find_package(Vulkan)` in both native and Docker builds); `vulkan-tools`, `mesa-vulkan-drivers`, or proprietary GPU drivers at runtime.
 - **SDL3**: fetched via CMake FetchContent — no system package needed.
 - **DXVK source policy**: fixes go in `generalsx-dxvk`, never in `build/_deps/...`.
-- **CompatLib**: `GeneralsMD/Code/CompatLib/` provides Win32 API compatibility shims (`windows_compat.h`).
+- **CompatLib**: `Core/GeneralsX/CompatLib/` provides Win32 API compatibility shims (`windows_compat.h`).
 - **No native POSIX calls**: use SDL3 abstractions for timers, threads, file I/O. No raw `pthread_*`, `open()`.
 - **`-logToCon`**: only available in debug builds (`RTS_BUILD_OPTION_DEBUG=ON`).
 - **Diagnostics**: prefer `fprintf(stderr, ...)` probes; capture stderr and grep targeted markers.

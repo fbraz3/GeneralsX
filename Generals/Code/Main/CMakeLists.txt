@@ -26,7 +26,7 @@ if(WIN32)
     endif()
 endif()
 
-# GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend is wired via Core/Drivers/Graphics/D3D8To9/
+# GeneralsX @refactor Mr. Meeseeks 08/12/2026 d3d8to9 backend is wired via Core/GeneralsX/Drivers/Graphics/D3D8To9/
 
 # Cross-platform core libraries
 target_link_libraries(g_generals PRIVATE
@@ -92,8 +92,6 @@ target_sources(g_generals PRIVATE
     $<$<BOOL:${WIN32}>:WinMain.h>
     # Linux SDL3 entry point
     $<$<NOT:$<BOOL:${WIN32}>>:SDL3Main.cpp>
-    # Linux stubs
-    $<$<NOT:$<BOOL:${WIN32}>>:LinuxStubs.cpp>
 )
 
 # RC files are optional for MinGW builds

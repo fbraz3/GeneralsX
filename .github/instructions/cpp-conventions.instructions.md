@@ -6,7 +6,7 @@ applyTo: '**/*.{cpp,h,hpp,c}'
 
 - **Scope discipline**: Focus on cross-platform port (SDL3, DXVK, MiniAudio). Avoid unrelated refactors.
 - **Root cause**: Fix underlying issues, not symptoms. No lazy workarounds.
-- **Isolation**: Platform-specific code stays in platform layers (`Core/GameEngineDevice/`, `Core/Libraries/Source/Platform/`)
+- **Isolation**: Platform-specific code stays in platform layers (`Core/GeneralsX/`, `Core/GameEngineDevice/`, `Core/Libraries/Source/Platform/`)
 - **Fallback paths**: Keep legacy Windows paths (DX8, Miles) intact behind `#ifdef` guards for VC6 baseline.
 - **Determinism**: Never break gameplay determinism. Rendering/audio changes must not affect logic.
 - **Audio Architecture**: MiniAudio is the primary cross-platform audio backend across all platforms (Linux and macOS). OpenAL is legacy/deprecated and no longer maintained. All audio improvements and fixes should be implemented in MiniAudio.

@@ -846,12 +846,20 @@ void copyReplay()
 	AsciiString filename;
 	filename.translate(getReplayPathFromListbox(listboxReplayFiles, selected));
 
+	AsciiString newFilename;
+#ifdef _WIN32
 	char path[1024];
 	LPITEMIDLIST pidl;
 	SHGetSpecialFolderLocation(nullptr, CSIDL_DESKTOPDIRECTORY, &pidl);
 	SHGetPathFromIDList(pidl,path);
-	AsciiString newFilename;
 	newFilename.set(path);
+#else
+	// GeneralsX @bugfix khiziresmars 20/12/2026 The shell folder stubs fail on POSIX and leave path uninitialized;
+	// copy to $HOME/Desktop instead.
+	const char *home = getenv("HOME");
+	newFilename.set(home ? home : ".");
+	newFilename.concat("/Desktop");
+#endif
 	// GeneralsX @bugfix copilot 12/03/2026 Use POSIX separator on non-Windows to avoid creating literal backslash filenames.
 #ifdef _WIN32
 	newFilename.concat("\\");

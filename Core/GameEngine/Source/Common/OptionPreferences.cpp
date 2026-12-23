@@ -1163,6 +1163,25 @@ Int OptionPreferences::getSkirmishTickRate() const
 	return clamp(5, rate, 120);
 }
 
+// GeneralsX @feature Captain97r 12/12/2026 Use the build default until a supported offline simulation rate is selected.
+Int OptionPreferences::getNativeSimulationRate() const
+{
+	const_iterator it = find("NativeSimulationRate");
+	if (it != end())
+	{
+		if (it->second == "30")
+			return 30;
+		if (it->second == "60")
+			return 60;
+	}
+	return DefaultSimulationRate;
+}
+
+void OptionPreferences::setNativeSimulationRate(Int rate)
+{
+	(*this)["NativeSimulationRate"] = rate == 60 ? "60" : "30";
+}
+
 // GeneralsX @feature fbraz3 08/10/2026 Enhanced graphics & lighting options helpers
 static Bool parsePrefBool(OptionPreferences::const_iterator it, OptionPreferences::const_iterator endIt, Bool defaultVal)
 {

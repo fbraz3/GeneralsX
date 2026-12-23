@@ -176,14 +176,8 @@ if(WIN32 AND NOT SAGE_USE_SDL3)
         ${CMAKE_SOURCE_DIR}/Core/GameEngineDevice/Source/Win32Device/GameClient/Win32Mouse.cpp
     )
 else()
-    # SDL3 windowing/input (Linux, macOS, and SDL3-enabled Windows builds)
+    # SDL3 windowing/input sources are provided by corei_gx_platform_private via corei_gameenginedevice_private
     list(APPEND GAMEENGINEDEVICE_SRC
-        Source/SDL3GameEngine.cpp
-        Include/SDL3GameEngine.h
-        Source/SDL3Device/GameClient/SDL3Mouse.cpp
-        Include/SDL3Device/GameClient/SDL3Mouse.h
-        Source/SDL3Device/GameClient/SDL3Keyboard.cpp
-        Include/SDL3Device/GameClient/SDL3Keyboard.h
     )
 
     if(NOT WIN32)

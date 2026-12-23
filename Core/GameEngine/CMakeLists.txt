@@ -688,6 +688,7 @@ set(GAMEENGINE_SRC
 #    Source/Common/System/registry.cpp
 #    Source/Common/System/SaveGame/GameState.cpp
 #    Source/Common/System/SaveGame/GameStateMap.cpp
+    Source/Common/System/SaveGame/ScratchMapFile.cpp
     Source/Common/System/Snapshot.cpp
 #    Source/Common/System/StackDump.cpp
     Source/Common/System/StreamingArchiveFile.cpp
@@ -1198,6 +1199,9 @@ target_include_directories(corei_gameengine_private INTERFACE
 
 target_link_libraries(corei_gameengine_private INTERFACE
     corei_always
+    corei_gx_ui_private
+    corei_gx_services_private
+    corei_gx_diagnostics_private
 )
 
 target_compile_definitions(corei_gameengine_private INTERFACE
@@ -1219,6 +1223,9 @@ target_link_libraries(corei_gameengine_public INTERFACE
     corei_platform
     corei_audio_driver_public
     corei_generalsx_ai_public
+    corei_gx_platform_public
+    corei_gx_services_public
+    corei_gx_diagnostics_public
     corei_graphics_driver_public
     deps_icu
     d3d8lib
@@ -1226,13 +1233,4 @@ target_link_libraries(corei_gameengine_public INTERFACE
     $<$<BOOL:${SAGE_USE_GAMESPY}>:gamespy::gamespy>
     stlport
 )
-# GeneralsX @feature BenderAI 21/04/2026 UpdateChecker shared implementation (SAGE_UPDATE_CHECK builds only)
-# Compiled into both g_gameengine and z_gameengine via INTERFACE source propagation.
-# SDL3::SDL3 is added as a public dependency so that MainMenu.cpp (which calls SDL_OpenURL)
-# can find SDL3/SDL.h even though gameengine does not otherwise depend on the device layer.
-if(SAGE_UPDATE_CHECK)
-    target_sources(corei_gameengine_private INTERFACE
-        ${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/UpdateChecker.cpp
-    )
-    target_link_libraries(corei_gameengine_public INTERFACE CURL::libcurl SDL3::SDL3)
-endif()
+# GeneralsX @refactor Mr. Meeseeks 21/12/2026 UpdateChecker moved to Core/GeneralsX/Services/UpdateChecker/

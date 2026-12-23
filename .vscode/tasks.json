@@ -370,6 +370,25 @@
 			"problemMatcher": []
 		},
 		{
+			"label": "[Linux] Setup Game Assets",
+			"type": "shell",
+			"command": "./scripts/env/setup-assets.sh",
+			"isBackground": false,
+			"group": "none",
+			"icon": {
+				"color": "terminal.ansiCyan",
+				"id": "folder-library"
+			},
+			"presentation": {
+				"reveal": "always",
+				"panel": "dedicated",
+				"showReuseMessage": false,
+				"clear": true,
+				"focus": false
+			},
+			"problemMatcher": []
+		},
+		{
 			"label": "[Linux] Run GeneralsX",
 			"type": "shell",
 			"command": "./scripts/build/linux/run-linux.sh -win",

@@ -1,0 +1,173 @@
+name: Announce Release on Discord
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to announce on Discord"
+        required: true
+        type: string
+
+concurrency:
+  group: discord-announce-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compute tag cache key
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+        run: |
+          tag_hash=$(printf '%s' "$RELEASE_TAG" | sha256sum | cut -d' ' -f1)
+          echo "tag_hash=$tag_hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore delivery progress
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/discord-announce-state.json
+          key: discord-announce-${{ steps.tag.outputs.tag_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            discord-announce-${{ steps.tag.outputs.tag_hash }}-
+
+      - name: Post release announcement to Discord and clean up release body
+        id: announce
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          STATE_FILE: ${{ runner.temp }}/discord-announce-state.json
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.request
+
+          webhook_url = os.environ.get("DISCORD_RELEASE_WEBHOOK_URL", "").strip()
+          tag = os.environ["RELEASE_TAG"].strip()
+          state_file = os.environ["STATE_FILE"]
+          github_output = os.environ.get("GITHUB_OUTPUT")
+
+          if not webhook_url:
+              print("::warning::DISCORD_RELEASE_WEBHOOK_URL secret is not set; skipping Discord announcement.")
+              sys.exit(0)
+
+          res = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "body", "--jq", ".body"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          body = res.stdout
+
+          pattern = re.compile(
+              r"<!--\s*DISCORD_ANNOUNCEMENT_START\s*\n(.*?)\n\s*DISCORD_ANNOUNCEMENT_END\s*-->[ \t]*(?:\n|$)",
+              re.DOTALL,
+          )
+          match = pattern.search(body)
+          if not match:
+              print(f"::notice::No DISCORD_ANNOUNCEMENT block found in release {tag}; skipping.")
+              sys.exit(0)
+
+          announcement = match.group(1).strip()
+          if not announcement:
+              print(f"::notice::DISCORD_ANNOUNCEMENT block in release {tag} is empty; skipping.")
+              sys.exit(0)
+
+          # Discord enforces a 2000-character limit per message.
+          chunks = []
+          remaining = announcement
+          while len(remaining) > 2000:
+              split_at = remaining.rfind("\n", 0, 2000)
+              if split_at <= 0:
+                  split_at = 2000
+              chunks.append(remaining[:split_at].rstrip())
+              remaining = remaining[split_at:].lstrip("\n")
+          if remaining:
+              chunks.append(remaining)
+
+          sent_hashes = []
+          if os.path.exists(state_file):
+              try:
+                  with open(state_file, "r", encoding="utf-8") as f:
+                      data = json.load(f)
+                  if data.get("tag") == tag and isinstance(data.get("sent_hashes"), list):
+                      sent_hashes = data["sent_hashes"]
+              except (OSError, json.JSONDecodeError):
+                  sent_hashes = []
+
+          remaining_sent = list(sent_hashes)
+
+          def save_state() -> None:
+              with open(state_file, "w", encoding="utf-8") as f:
+                  json.dump({"tag": tag, "sent_hashes": sent_hashes}, f)
+              if github_output:
+                  with open(github_output, "a", encoding="utf-8") as f:
+                      f.write("has_state=true\n")
+
+          def update_release_body(new_body: str) -> None:
+              notes_path = "/tmp/cleaned_release_notes.md"
+              with open(notes_path, "w", encoding="utf-8") as f:
+                  f.write(new_body)
+              subprocess.run(
+                  ["gh", "release", "edit", tag, "--notes-file", notes_path],
+                  check=True,
+              )
+
+          send_url = webhook_url + ("&" if "?" in webhook_url else "?") + "wait=true"
+
+          for idx, chunk in enumerate(chunks, start=1):
+              chunk_hash = hashlib.sha256(chunk.encode("utf-8")).hexdigest()
+              if remaining_sent and remaining_sent[0] == chunk_hash:
+                  remaining_sent.pop(0)
+                  print(f"Skipping already delivered Discord chunk {idx}/{len(chunks)}.")
+                  continue
+              remaining_sent.clear()
+
+              payload = json.dumps({"content": chunk}).encode("utf-8")
+              req = urllib.request.Request(
+                  send_url,
+                  data=payload,
+                  headers={
+                      "Content-Type": "application/json",
+                      "User-Agent": "GeneralsX-Release-Bot/1.0",
+                  },
+                  method="POST",
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      print(f"Posted Discord chunk {idx}/{len(chunks)}: HTTP {resp.status}")
+                  sent_hashes.append(chunk_hash)
+                  save_state()
+              except (urllib.error.HTTPError, urllib.error.URLError) as err:
+                  if isinstance(err, urllib.error.HTTPError):
+                      err_body = err.read().decode("utf-8", errors="replace")
+                      print(f"::error::Discord webhook failed (HTTP {err.code}): {err_body}", file=sys.stderr)
+                  else:
+                      print(f"::error::Discord webhook transport failed: {err.reason}", file=sys.stderr)
+                  sys.exit(1)
+
+          cleaned_body = body[:match.start()] + body[match.end():]
+          update_release_body(cleaned_body)
+          print(f"Removed temporary DISCORD_ANNOUNCEMENT block from release {tag}.")
+          PY
+
+      - name: Save delivery progress
+        if: always() && steps.announce.outputs.has_state == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/discord-announce-state.json
+          key: discord-announce-${{ steps.tag.outputs.tag_hash }}-${{ github.run_id }}-${{ github.run_attempt }}

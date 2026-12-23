@@ -176,6 +176,8 @@ void populateSideInfo( UnicodeString side,ScoreGather *sg, Int pos, Color color)
 // GeneralsX @bugfix fbraz3 02/11/2026 Backport from ZH: Pop ScoreScreen without initializing uncovered menus (#328, #390).
 void startNextCampaignGame()
 {
+	// GeneralsX @feature Captain97r 12/12/2026 Retry and Continue inherit the completed mission's clock, even after an engine reset.
+	const Int missionRate = TheGameState->getSaveGameInfo()->simulationRate;
 	AsciiString nextMap = TheCampaignManager->getCurrentMap();
 	TheWritableGlobalData->m_pendingFile = nextMap;
 
@@ -185,6 +187,7 @@ void startNextCampaignGame()
 	// Re-assert the real pending file: prepareNewGame() copies m_pendingFile into m_mapName
 	TheWritableGlobalData->m_pendingFile = nextMap;
 
+	TheGameState->queueOfflineSimulationRate(missionRate);
 	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 	msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
 	msg->appendIntegerArgument(TheCampaignManager->getGameDifficulty());

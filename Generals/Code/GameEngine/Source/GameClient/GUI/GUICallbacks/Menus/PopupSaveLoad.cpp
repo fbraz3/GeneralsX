@@ -104,10 +104,6 @@ static void updateMenuActions()
 	// for loading only, disable the save button, otherwise enable it
 	GameWindow *saveButton = TheWindowManager->winGetWindowFromId( nullptr, buttonSaveKey );
 	DEBUG_ASSERTCRASH( saveButton, ("SaveLoadMenuInit: Unable to find save button") );
-	if( currentLayoutType == SLLT_LOAD_ONLY )
-		saveButton->winEnable( FALSE );
-	else
-		saveButton->winEnable( TRUE );
 
 	// get the games listbox
 	//GameWindow *listboxGames = TheWindowManager->winGetWindowFromId( nullptr, NAMEKEY( "PopupSaveLoad.wnd:ListboxGames" ) );
@@ -117,6 +113,11 @@ static void updateMenuActions()
 	GadgetListBoxGetSelected( listboxGames, &selected );
 	AvailableGameInfo *selectedGameInfo;
 	selectedGameInfo = (AvailableGameInfo *)GadgetListBoxGetItemData( listboxGames, selected );
+	// GeneralsX @feature Captain97r 12/12/2026 Other profiles can be loaded or deleted, but never overwritten.
+	const Bool canSave = !selectedGameInfo ||
+		(selectedGameInfo->saveGameInfo.simulationRate == getSimulationRate() &&
+		 TheGameState->isInSaveDirectory(selectedGameInfo->filename));
+	saveButton->winEnable(currentLayoutType != SLLT_LOAD_ONLY && canSave);
 	GameWindow *buttonLoad = TheWindowManager->winGetWindowFromId( nullptr, buttonLoadKey );
 	buttonLoad->winEnable( selectedGameInfo != nullptr );
 	GameWindow *buttonDelete = TheWindowManager->winGetWindowFromId( nullptr, buttonDeleteKey );
@@ -412,7 +413,8 @@ static void doLoadGame()
 	// loose these allocated user data pointers attached as listbox item data when the
 	// engine resets
 	//
-	result = TheGameState->loadGame( *selectedGameInfo );
+	// GeneralsX @bugfix Captain97r 12/12/2026 Only the pause menu has a live game speed to preserve.
+	result = TheGameState->loadGame( *selectedGameInfo, isPopup );
 
 	presentLoadResult( result, filename );
 	if (result != SC_OK)
@@ -701,11 +703,9 @@ WindowMsgHandledType SaveLoadMenuSystem( GameWindow *window, UnsignedInt msg,
 					AvailableGameInfo *selectedGameInfo;
 					selectedGameInfo = (AvailableGameInfo *)GadgetListBoxGetItemData( listboxGames, selected );
 
-					// construct path to filename
-					AsciiString filepath = TheGameState->getFilePathInSaveDirectory(selectedGameInfo->filename);
-
-					// delete the file
-					DeleteFile( filepath.str() );
+					// GeneralsX @feature Captain97r 12/12/2026 The entry identifies its exact slot in Save or 60HzSave.
+					if (selectedGameInfo)
+						DeleteFile(selectedGameInfo->filename.str());
 
 					// repopulate the listbox
 					TheGameState->populateSaveGameListbox( listboxGames, currentLayoutType );

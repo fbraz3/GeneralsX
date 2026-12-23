@@ -70,6 +70,7 @@
 #include "GameNetwork/GameSpy/LobbyUtils.h"
 #include "GameNetwork/RankPointValue.h"
 #include "GameNetwork/GeneralsOnline/NGMP_interfaces.h"
+#include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 
 void refreshGameList( Bool forceRefresh = FALSE );
 void refreshPlayerList( Bool forceRefresh = FALSE );
@@ -1413,17 +1414,14 @@ static void RefreshNGMPGameListBoxes(const std::vector<NGMPLobby>& lobbies)
 				continue;
 		}
 
-		AsciiString asciiName(lobby.name.c_str());
-		UnicodeString uName;
-		uName.translate(asciiName);
+		// GeneralsX @bugfix khiziresmars 19/12/2026 Decode UTF-8 from Generals Online so non-ASCII text (e.g. Cyrillic) is not garbled.
+		UnicodeString uName = NGMP::UTF8ToUnicode(lobby.name);
 
 		Int index = GadgetListBoxAddEntryText(win, uName, gameColor, -1, 0); // COLUMN_NAME
 		// GeneralsX @bugfix fbraz3 15/08/2026 Set ItemData to actual lobby.id for joining
 		GadgetListBoxSetItemData(win, reinterpret_cast<void*>(static_cast<std::uintptr_t>(lobby.id)), index);
 
-		AsciiString asciiMap(lobby.mapName.c_str());
-		UnicodeString uMap;
-		uMap.translate(asciiMap);
+		UnicodeString uMap = NGMP::UTF8ToUnicode(lobby.mapName);
 
 		GadgetListBoxAddEntryText(win, uMap, gameColor, index, 1); // COLUMN_MAP
 		GadgetListBoxAddEntryText(win, L" ", gameColor, index, 2); // COLUMN_LADDER
@@ -1496,9 +1494,8 @@ void WOLLobbyMenuUpdate( WindowLayout * layout, void *userData)
 			RefreshNGMPGameListBoxes(NGMP_OnlineServicesManager::getInstance().getLobbies());
 		}
 		else if (ev.type == NGMPEvent::EVENT_CHAT_MESSAGE_RECEIVED) {
-			AsciiString msg(ev.payload.c_str());
-			UnicodeString uMsg;
-			uMsg.translate(msg);
+			// GeneralsX @bugfix khiziresmars 19/12/2026 Decode UTF-8 from Generals Online so non-ASCII text (e.g. Cyrillic) is not garbled.
+			UnicodeString uMsg = NGMP::UTF8ToUnicode(ev.payload);
 			if (listboxLobbyChat) {
 				Int index = GadgetListBoxAddEntryText(listboxLobbyChat, uMsg, GameSpyColor[GSCOLOR_DEFAULT], -1, -1);
 				GadgetListBoxSetItemData(listboxLobbyChat, (void*)-1, index);
@@ -2191,9 +2188,8 @@ WindowMsgHandledType WOLLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 							}
 							if (targetLobby != nullptr)
 							{
-								UnicodeString uName;
-								AsciiString aName(targetLobby->name.c_str());
-								uName.translate(aName);
+								// GeneralsX @bugfix khiziresmars 19/12/2026 Decode UTF-8 from Generals Online so non-ASCII text (e.g. Cyrillic) is not garbled.
+								UnicodeString uName = NGMP::UTF8ToUnicode(targetLobby->name);
 								TheGameSpyGame->setGameName(uName);
 								
 								if (targetLobby->hasPassword)

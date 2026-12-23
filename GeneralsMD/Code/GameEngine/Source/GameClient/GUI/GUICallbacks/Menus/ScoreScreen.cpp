@@ -212,6 +212,8 @@ void populateSideInfo( UnicodeString side,ScoreGather *sg, Int pos, Color color)
 // leaving the player with no starting command center/units and causing immediate defeat during the intro cinematic.
 void startNextCampaignGame()
 {
+	// GeneralsX @feature Captain97r 12/12/2026 Retry and Continue inherit the completed mission's clock, even after an engine reset.
+	const Int missionRate = TheGameState->getSaveGameInfo()->simulationRate;
 	AsciiString nextMap = TheCampaignManager->getCurrentMap();
 	TheWritableGlobalData->m_pendingFile = nextMap;
 
@@ -245,6 +247,7 @@ void startNextCampaignGame()
 			TheGameLogic->clearGameData();
 	}
 
+	TheGameState->queueOfflineSimulationRate(missionRate);
 	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 	msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
 	msg->appendIntegerArgument(TheCampaignManager->getGameDifficulty());
