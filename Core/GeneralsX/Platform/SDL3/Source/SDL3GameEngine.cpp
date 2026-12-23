@@ -44,7 +44,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkDefs.h"
-#ifdef SAGE_USE_NGMP
+#if defined(RTS_ZEROHOUR) && defined(SAGE_USE_NGMP)
 #include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
 #endif
 #include "W3DDevice/GameClient/W3DGameClient.h"
@@ -247,6 +247,8 @@ void SDL3GameEngine::update(void)
 		s_windowWasHidden = windowHidden;
 	}
 
+	static constexpr Uint64 kIdleAudioUpdateIntervalMs = 33;
+	Uint64 lastAudioUpdateMs = SDL_GetTicks();
 	while (m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) != 0)
 	{
 		// A quit request polled during this update became MSG_META_DEMO_INSTANT_QUIT, which only
@@ -257,7 +259,7 @@ void SDL3GameEngine::update(void)
 		{
 			break;
 		}
-#ifdef SAGE_USE_NGMP
+#if defined(RTS_ZEROHOUR) && defined(SAGE_USE_NGMP)
 		// Online services (lobby websocket, matchmaking) are serviced from GameEngine::update().
 		if (NGMP_OnlineServicesManager::getInstance().isLoggedIn())
 		{
@@ -272,9 +274,12 @@ void SDL3GameEngine::update(void)
 			break;
 		}
 
-		// Keep background audio (fades, queued requests) going; GameEngine::update() normally drives it.
-		if (TheAudio != nullptr)
+		// Keep background audio (fades, queued requests) going at ~30 Hz instead of every 5 ms poll
+		// so frame-based fades in MiniAudioManager keep their normal cadence while hidden.
+		const Uint64 nowMs = SDL_GetTicks();
+		if (TheAudio != nullptr && (nowMs - lastAudioUpdateMs) >= kIdleAudioUpdateIntervalMs)
 		{
+			lastAudioUpdateMs = nowMs;
 			TheAudio->UPDATE();
 		}
 
@@ -284,7 +289,7 @@ void SDL3GameEngine::update(void)
 			TheLAN->update();
 		}
 
-#ifdef SAGE_USE_NGMP
+#if defined(RTS_ZEROHOUR) && defined(SAGE_USE_NGMP)
 		// Dispatch online-service events (e.g. falling back to browser login) before login completes.
 		if (!TheGlobalData || !TheGlobalData->m_headless)
 		{
