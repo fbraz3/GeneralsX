@@ -704,6 +704,18 @@ void MiniAudioManager::stopAudioEvent(AudioHandle handle)
 			break;
 		}
 	}
+
+	// GeneralsX @bugfix fbraz3 22/12/2026 Cancel any queued delayed loop continuation for the stopped handle.
+	for (auto ait = m_audioRequests.begin(); ait != m_audioRequests.end(); ) {
+		AudioRequest *req = (*ait);
+		if (req && req->m_isLoopContinuation && req->m_pendingEvent &&
+			req->m_pendingEvent->getPlayingHandle() == handle) {
+			deleteInstance(req);
+			ait = m_audioRequests.erase(ait);
+			continue;
+		}
+		++ait;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -716,7 +728,10 @@ void MiniAudioManager::killAudioEventImmediately(AudioHandle audioEvent)
 	for (ait = m_audioRequests.begin(); ait != m_audioRequests.end(); ait++)
 	{
 		AudioRequest *req = (*ait);
-		if (req && req->m_request == AR_Play && req->m_handleToInteractOn == audioEvent)
+		// GeneralsX @bugfix fbraz3 22/12/2026 Match queued continuations by m_pendingEvent's playing handle as well.
+		if (req && req->m_request == AR_Play &&
+			(req->m_handleToInteractOn == audioEvent ||
+			 (req->m_isLoopContinuation && req->m_pendingEvent && req->m_pendingEvent->getPlayingHandle() == audioEvent)))
 		{
 			deleteInstance(req);
 			ait = m_audioRequests.erase(ait);
@@ -1232,6 +1247,7 @@ Bool MiniAudioManager::doesViolateLimit(AudioEventRTS *event) const
 	}
 	for (auto arIt = m_audioRequests.begin(); arIt != m_audioRequests.end(); ++arIt) {
 		AudioRequest *req = (*arIt);
+		// GeneralsX @bugfix fbraz3 22/12/2026 Avoid counting an event against itself when checking limits.
 		if (req && req->m_pendingEvent &&
 			req->m_pendingEvent.Peek() != event &&
 			req->m_pendingEvent->getEventName() == event->getEventName()) {
@@ -1411,6 +1427,7 @@ void MiniAudioManager::processRequestList(void)
 			continue;
 		}
 
+		// GeneralsX @bugfix fbraz3 22/12/2026 Always admit explicit loop continuations even if readiness flipped m_requiresCheckForSample.
 		if (req->m_isLoopContinuation || !req->m_requiresCheckForSample || checkForSample(req))
 			processRequest(req);
 
