@@ -496,9 +496,14 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 	}
 
 	AsciiString fileToPlay = event->getFilename();
-	// GeneralsX @bugfix khiziresmars 20/12/2026 Sound effects start with their attack portion when they have one.
-	if (info->m_soundType == AT_SoundEffect && event->getNextPlayPortion() == PP_Attack && !event->getAttackFilename().isEmpty()) {
-		fileToPlay = event->getAttackFilename();
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Sound effects start with their attack portion when they have one;
+	// otherwise advance to PP_Sound so completion does not replay the main sample.
+	if (info->m_soundType == AT_SoundEffect && event->getNextPlayPortion() == PP_Attack) {
+		if (!event->getAttackFilename().isEmpty()) {
+			fileToPlay = event->getAttackFilename();
+		} else {
+			event->setNextPlayPortion(PP_Sound);
+		}
 	}
 	DEBUG_LOG(("MINIAUDIO: playAudioEvent '%s' type=%d file='%s'\n",
 		event->getEventName().str(), info->m_soundType, fileToPlay.str()));
@@ -771,6 +776,7 @@ void MiniAudioManager::releaseMiniAudioHandles(PlayingAudio *release)
 	}
 #endif
 	release->m_type = PAT_INVALID;
+	release->m_loadedFile.clear();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1655,13 +1661,14 @@ Bool MiniAudioManager::playCurrentPortion(PlayingAudio *playing)
 	playing->m_loadedFile = fileToPlay;
 
 	if (is3D) {
-		if (event->getAudioEventInfo()->m_type & ST_GLOBAL) {
+		const AudioEventInfo *info = event->getAudioEventInfo();
+		if (info && (info->m_type & ST_GLOBAL)) {
 			ma_sound_set_min_distance(sound, TheAudio->getAudioSettings()->m_globalMinRange);
 			ma_sound_set_max_distance(sound, TheAudio->getAudioSettings()->m_globalMaxRange);
 		}
-		else {
-			ma_sound_set_min_distance(sound, event->getAudioEventInfo()->m_minDistance);
-			ma_sound_set_max_distance(sound, event->getAudioEventInfo()->m_maxDistance);
+		else if (info) {
+			ma_sound_set_min_distance(sound, info->m_minDistance);
+			ma_sound_set_max_distance(sound, info->m_maxDistance);
 		}
 		const Coord3D *pos = event->getCurrentPosition();
 		if (pos) {
