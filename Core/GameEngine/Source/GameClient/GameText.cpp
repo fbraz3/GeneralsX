@@ -409,7 +409,7 @@ void GameTextManager::init()
 				if ( parseCSF(csfFile.str(), m_fallbackStringInfo, fallbackCount, fallbackMaxLabelLen, 1) )
 				{
 					m_fallbackTextCount = fallbackCount;
-					m_maxLabelLen = max(m_maxLabelLen, fallbackMaxLabelLen);
+					m_maxLabelLen = std::max(m_maxLabelLen, fallbackMaxLabelLen);
 
 					m_fallbackStringLUT = NEW StringLookUp[m_fallbackTextCount];
 

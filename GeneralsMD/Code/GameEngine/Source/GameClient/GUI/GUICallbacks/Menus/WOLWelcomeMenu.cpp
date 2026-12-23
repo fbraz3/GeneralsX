@@ -78,6 +78,7 @@
 #else
 #include "Platform/PlatformOS.h"
 #endif
+#include <Utility/algorithm_adapter.h>
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
 static Bool isShuttingDown = FALSE;
@@ -211,59 +212,6 @@ void updateServerDisplay(UnicodeString serverName)
 	}
 	gServerName = serverName;
 }
-
-/*
-void updateLocalPlayerScores(AsciiString name, const WOL::Ladder *ladder, const WOL::Highscore *highscore)
-{
-	if (ladder)
-	{
-		AsciiString a;
-		UnicodeString u;
-
-		a.format("%d", ladder->wins);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextLadderWins, u);
-
-		a.format("%d", ladder->losses);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextLadderLosses, u);
-
-		a.format("%d", ladder->rank);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextLadderRank, u);
-
-		a.format("%d", ladder->points);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextLadderPoints, u);
-
-		a.format("%d", ladder->disconnects);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextLadderDisconnects, u);
-	}
-	if (highscore)
-	{
-		AsciiString a;
-		UnicodeString u;
-
-		a.format("%d", highscore->wins);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextHighscoreWins, u);
-
-		a.format("%d", highscore->losses);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextHighscoreLosses, u);
-
-		a.format("%d", highscore->rank);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextHighscoreRank, u);
-
-		a.format("%d", highscore->points);
-		u.translate(a);
-		GadgetStaticTextSetText(staticTextHighscorePoints, u);
-	}
-}
-*/
-
 
 static void enableControls( Bool state )
 {
@@ -483,7 +431,7 @@ void HandleOverallStats( const char* szHTTPStats, unsigned len )
 		//      we want win% = team's wins / total # games played by all teams
 		const char* pTotal = FindNextNumber(pSide);
 		const char* pWins = FindNextNumber(pTotal);
-		float percent = atof(pWins) / std::max(1.0, atof(pTotal));  //max prevents divide by zero
+		float percent = atof(pWins) / std::max(atof(pTotal), 1.0);  //max prevents divide by zero
 		s_totalWinPercent += percent;
 
 		s_winStats.insert(std::make_pair( side, percent ));
@@ -601,10 +549,8 @@ void WOLWelcomeMenuInit( WindowLayout *layout, void *userData )
 
 	welcomeLayout = layout;
 
-	//TheWOL->reset();
 	fprintf(stderr, "[WOLWelcomeMenuInit] Getting window IDs...\n");
 	fflush(stderr);
-
 	parentWOLWelcomeID = TheNameKeyGenerator->nameToKey( "WOLWelcomeMenu.wnd:WOLWelcomeMenuParent" );
 	buttonBackID = TheNameKeyGenerator->nameToKey( "WOLWelcomeMenu.wnd:ButtonBack" );
 	parentWOLWelcome = TheWindowManager->winGetWindowFromId( nullptr, parentWOLWelcomeID );
@@ -1091,16 +1037,6 @@ WindowMsgHandledType WOLWelcomeMenuSystem( GameWindow *window, UnsignedInt msg,
 					TheShell->pop();
 
 					/// @todo: log out instead of disconnecting
-					//TheWOL->addCommand( WOL::WOLCOMMAND_LOGOUT );
-					/**
-					closeAllOverlays();
-					TheShell->pop();
-					delete TheWOL;
-					TheWOL = nullptr;
-					delete TheWOLGame;
-					TheWOLGame = nullptr;
-					**/
-
 				}
 				else if (controlID == buttonOptionsID)
 				{
@@ -1146,14 +1082,6 @@ WindowMsgHandledType WOLWelcomeMenuSystem( GameWindow *window, UnsignedInt msg,
 					TheGameSpyInfo->joinBestGroupRoom();
 					enableControls( FALSE );
 #endif
-
-
-					/*
-					TheWOL->setScreen(WOL::WOLAPI_MENU_CUSTOMLOBBY);
-					TheWOL->setGameMode(WOL::WOLTYPE_CUSTOM);
-					TheWOL->setState( WOL::WOLAPI_LOBBY );
-					TheWOL->addCommand( WOL::WOLCOMMAND_REFRESH_CHANNELS );
-					*/
 				}
 				else if (controlID == buttonBuddiesID)
 				{

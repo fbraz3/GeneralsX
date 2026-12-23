@@ -224,7 +224,7 @@ public:
 	static constexpr Int defaultCRCInterval = retailCRCInterval * (DefaultSimulationRate / BaseFps);
 	// GeneralsX @feature Captain97r 12/12/2026 Scale the replay interval for the recorded world independently of the network default.
 	static constexpr Int crcIntervalForRate(Int rate) { return retailCRCInterval * (rate / BaseFps); }
-	static Int clampCRCInterval(Int ticks, Int maximum = defaultCRCInterval) { return ticks > 0 ? min(ticks, maximum) : maximum; }
+	static Int clampCRCInterval(Int ticks, Int maximum = defaultCRCInterval) { return ticks > 0 ? std::min(ticks, maximum) : maximum; }
 	void setCRCInterval(Int val, Int maximum = defaultCRCInterval) { m_crcInterval = clampCRCInterval(val, maximum); }
 	Int getCRCInterval() const { return m_crcInterval; }
 
@@ -235,14 +235,10 @@ public:
 	Bool isMultiPlayer(); // TRUE if 2+ human are present
 	Bool isSandbox(); // TRUE if everybody is on the same team
 
-	Bool isPlayerPreorder(Int index);
-	void markPlayerAsPreorder(Int index);
-
   inline Bool oldFactionsOnly() const;
   inline void setOldFactionsOnly( Bool oldFactionsOnly );
 
 protected:
-	Int m_preorderMask;
 	Int m_crcInterval;
 	Bool m_inGame;
 	Bool m_inProgress;
@@ -305,6 +301,8 @@ protected:
 	virtual void loadPostProcess() override;
 
 public:
+	void restoreOriginalSetup();
+
 	SkirmishGameInfo()
 	{
 		for (Int i = 0; i< MAX_SLOTS; ++i)

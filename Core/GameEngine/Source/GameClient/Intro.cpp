@@ -23,6 +23,9 @@
 
 #include "GameClient/Display.h"
 #include "GameClient/GameWindowManager.h"
+#include "GameClient/GlobalLanguage.h"
+#include "GameClient/Image.h"
+#include <Utility/algorithm_adapter.h>
 
 
 Intro::Intro()
@@ -117,3 +120,4 @@ void Intro::doAsyncWait(UnsignedInt milliseconds)
 {
 	m_waitUntilMs = timeGetTime() + milliseconds;
 }
+

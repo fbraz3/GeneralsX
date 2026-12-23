@@ -54,6 +54,8 @@
 #include "Common/LocalFileSystem.h"
 #include "Common/PerfTimer.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 
 DECLARE_PERF_TIMER(FileSystem)
@@ -320,7 +322,7 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 			{
 				FastCriticalSectionClass::LockClass lock(m_fileExistMutex);
 				FileExistMap::mapped_type& value = m_fileExist[key];
-				value.instanceExists = max(value.instanceExists, requestedInstance);
+				value.instanceExists = std::max(value.instanceExists, requestedInstance);
 			}
 #endif
 			return TRUE;
@@ -336,7 +338,7 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 			{
 				FastCriticalSectionClass::LockClass lock(m_fileExistMutex);
 				FileExistMap::mapped_type& value = m_fileExist[key];
-				value.instanceExists = max(value.instanceExists, requestedInstance);
+				value.instanceExists = std::max(value.instanceExists, requestedInstance);
 			}
 #endif
 			return TRUE;
@@ -352,7 +354,7 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 		{
 			FastCriticalSectionClass::LockClass lock(m_fileExistMutex);
 			FileExistMap::mapped_type& value = m_fileExist[key];
-			value.instanceExists = max(value.instanceExists, requestedInstance);
+			value.instanceExists = std::max(value.instanceExists, requestedInstance);
 		}
 #endif
 		return TRUE;
@@ -362,7 +364,7 @@ Bool FileSystem::doesFileExist(const Char *filename, FileInstance instance) cons
 	{
 		FastCriticalSectionClass::LockClass lock(m_fileExistMutex);
 		FileExistMap::mapped_type& value = m_fileExist[key];
-		value.instanceDoesNotExist = min(value.instanceDoesNotExist, requestedInstance);
+		value.instanceDoesNotExist = std::min(value.instanceDoesNotExist, requestedInstance);
 	}
 #endif
 	return FALSE;

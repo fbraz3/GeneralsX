@@ -83,6 +83,8 @@
 
 #include "WW3D2/ww3d.h"
 
+#include <Utility/algorithm_adapter.h>
+
 #define VERY_TRANSPARENT_MATERIAL_PASS_OPACITY (0.001f)
 #define MATERIAL_PASS_OPACITY_FADE_SCALAR (0.8f)
 
@@ -346,7 +348,7 @@ void Drawable::saturateRGB(RGBColor& color, Real factor)
 
 //--- A MACRO TO APPLY TO TheTacticalView->getZoom() ------ To Clamp the return to a visually pleasing size
 //--- so that icons, emoticons, health bars, pips, etc, look reasonably solid and don't shimmer or tweed
-//#define CLAMP_ICON_ZOOM_FACTOR(n) (MAX(0.80f, MIN(1.00f, n)))
+//#define CLAMP_ICON_ZOOM_FACTOR(n) (std::max(std::min(n, 1.00f), 0.80f))
 #define CLAMP_ICON_ZOOM_FACTOR(n) (n)//nothing
 
 
@@ -1126,10 +1128,10 @@ void Drawable::setEffectiveOpacity( Real pulseFactor, Real explicitOpacity /* = 
 {
 	if( explicitOpacity != -1.0f )
 	{
-		m_stealthOpacity = MIN( 1.0f, MAX( 0.0f, explicitOpacity ) );
+		m_stealthOpacity = std::min(std::max(explicitOpacity, 0.0f), 1.0f);
 	}
 
-	Real pf = MIN(1.0f, MAX(0.0f, pulseFactor));
+	Real pf = std::min(std::max(pulseFactor, 0.0f), 1.0f);
 
 	Real pulseMargin = (1.0f - m_stealthOpacity);
 	Real pulseAmount = pulseMargin * pf;
@@ -1239,66 +1241,63 @@ void Drawable::updateDrawable(Real timeScale)
 		}
 	}
 
+	if (m_flashCount > 0)
 	{
-
-		if (m_flashCount > 0  && (TheGameClient->getFrame() % getDrawableFramesPerFlash()) == 0)
+		// TheSuperHackers @tweak bobtista 12/12/2026 Flash at most once per logic frame so the flash duration is independent of the render frame rate.
+		if (m_flashCount > 0 && TheGameLogic->hasUpdated() && (TheGameClient->getFrame() % getDrawableFramesPerFlash()) == 0)
 		{
 			RGBColor tmp;
 			tmp.setFromInt(m_flashColor);
 			colorFlash(&tmp);
-			m_flashCount--;
+			--m_flashCount;
+
+			// TheSuperHackers @bugfix Reset the previous tint status to restore the original color tint from before the flashing.
+			// The color tint may change on the next frame after the last flash, without waiting for the flash to finish.
+			m_prevTintStatus = 0;
 		}
 	}
-
-	//Lets figure out whether we should be changing colors right about now
-	// we'll use an ifelseif ladder since we are scanning bits
-	if( m_prevTintStatus != m_tintStatus )// edge test
+	else
 	{
-		if ( testTintStatus( TINT_STATUS_DISABLED ) )
-		{
-			if (m_colorTintEnvelope == nullptr)
-				m_colorTintEnvelope = newInstance(TintEnvelope);
-			m_colorTintEnvelope->play( &DARK_GRAY_DISABLED_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
-		}
-		else if( testTintStatus(TINT_STATUS_GAINING_SUBDUAL_DAMAGE) )
-		{
-			// Disabled has precedence, so it goes first
-			if (m_colorTintEnvelope == nullptr)
-				m_colorTintEnvelope = newInstance(TintEnvelope);
-			m_colorTintEnvelope->play( &SUBDUAL_DAMAGE_COLOR, 150, 150, SUSTAIN_INDEFINITELY);
-		}
-		else if( testTintStatus(TINT_STATUS_FRENZY) )
-		{
-			// Disabled has precedence, so it goes first
-			if (m_colorTintEnvelope == nullptr)
-				m_colorTintEnvelope = newInstance(TintEnvelope);
+		// TheSuperHackers @tweak Don't apply tint status changes while unit is flashing.
 
-      m_colorTintEnvelope->play( isKindOf( KINDOF_INFANTRY) ? &FRENZY_COLOR_INFANTRY:&FRENZY_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
-
-    }
-//		else if ( testTintStatus( TINT_STATUS_POISONED) )
-//		{
-//			if (m_colorTintEnvelope == nullptr)
-//				m_colorTintEnvelope = newInstance(TintEnvelope);
-//			m_colorTintEnvelope->play( &SICKLY_GREEN_POISONED_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
-//		}
-//		else if ( testTintStatus( TINT_STATUS_IRRADIATED) )
-//		{
-//			if (m_colorTintEnvelope == nullptr)
-//				m_colorTintEnvelope = newInstance(TintEnvelope);
-//			m_colorTintEnvelope->play( &RED_IRRADIATED_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
-//		}
-		else
+		// Lets figure out whether we should be changing colors right about now
+		// we'll use an if-else-if ladder since we are scanning bits
+		if (m_prevTintStatus != m_tintStatus) // edge test
 		{
-			// NO TINTING SHOULD BE PRESENT
 			if (m_colorTintEnvelope == nullptr)
+			{
 				m_colorTintEnvelope = newInstance(TintEnvelope);
-			m_colorTintEnvelope->release(); // head on back to normal, now
-		}
+			}
 
+			// check status in order of priority, starting with disabled
+			if (testTintStatus(TINT_STATUS_DISABLED))
+			{
+				m_colorTintEnvelope->play(&DARK_GRAY_DISABLED_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
+			}
+			else if (testTintStatus(TINT_STATUS_GAINING_SUBDUAL_DAMAGE))
+			{
+				m_colorTintEnvelope->play(&SUBDUAL_DAMAGE_COLOR, 150, 150, SUSTAIN_INDEFINITELY);
+			}
+			else if (testTintStatus(TINT_STATUS_FRENZY))
+			{
+				m_colorTintEnvelope->play(isKindOf(KINDOF_INFANTRY) ? &FRENZY_COLOR_INFANTRY : &FRENZY_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
+			}
+			//else if (testTintStatus(TINT_STATUS_POISONED))
+			//{
+			//	m_colorTintEnvelope->play(&SICKLY_GREEN_POISONED_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
+			//}
+			//else if (testTintStatus(TINT_STATUS_IRRADIATED))
+			//{
+			//	m_colorTintEnvelope->play(&RED_IRRADIATED_COLOR, 30, 30, SUSTAIN_INDEFINITELY);
+			//}
+			else
+			{
+				m_colorTintEnvelope->release(); // head on back to normal, now
+			}
+
+			m_prevTintStatus = m_tintStatus; // for next frame
+		}
 	}
-
-	m_prevTintStatus = m_tintStatus;//for next frame
 
 	if ( obj )
 	{
@@ -2709,7 +2708,7 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 	healthBoxHeight *= heightScale;
 
 	// do this so health bar doesn't get too skinny or fat after scaling
-	//healthBoxHeight = max(3.0f, healthBoxHeight);
+	//healthBoxHeight = std::max(healthBoxHeight, 3.0f);
 	healthBoxHeight = 3.0f;
 
 	// figure out the final region for the health box
@@ -3907,7 +3906,7 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 ///		Real scale = 1.3f / TheTacticalView->getZoom();
 		Real healthBoxWidth = healthBarRegion->hi.x - healthBarRegion->lo.x;
 
-		Real healthBoxHeight = max(3, healthBarRegion->hi.y - healthBarRegion->lo.y);
+		Real healthBoxHeight = std::max(healthBarRegion->hi.y - healthBarRegion->lo.y, 3);
 		Real healthBoxOutlineSize = 1.0f;
 
 		// draw the health box outline
@@ -5492,9 +5491,6 @@ TintEnvelope::TintEnvelope()
 }
 
 //-------------------------------------------------------------------------------------------------
-const Real FADE_RATE_EPSILON = (0.001f);
-
-//-------------------------------------------------------------------------------------------------
 void TintEnvelope::play(const RGBColor *peak, UnsignedInt attackFrames, UnsignedInt decayFrames, UnsignedInt sustainAtPeak )
 {
 	setPeakColor( peak );
@@ -5506,29 +5502,27 @@ void TintEnvelope::play(const RGBColor *peak, UnsignedInt attackFrames, Unsigned
 	m_sustainCounter = sustainAtPeak;
 	m_affect = TRUE;
 
-	Vector3 delta;
-	Vector3::Subtract(m_currentColor, m_peakColor, &delta);
+	const Vector3 delta = m_currentColor - m_peakColor;
 
-	if ( delta.Length() <= FADE_RATE_EPSILON ) // we are practically already at this color
+	if (delta.Length() <= 0.001f) // we are practically already at this color
+	{
+		m_currentColor = m_peakColor;
 		m_envState = ENVELOPE_STATE_SUSTAIN;
-
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
 void TintEnvelope::setAttackFrames(UnsignedInt frames)
 {
-	Real recipFrames = 1.0f / (Real)MAX(1,frames);
-	m_attackRate.Set( m_currentColor );
-	Vector3::Subtract( m_peakColor, m_attackRate, &m_attackRate);
-	m_attackRate.Scale( Vector3(recipFrames, recipFrames, recipFrames) );
+	Real recipFrames = 1.0f / (Real)std::max(frames, 1U);
+	m_attackRate = (m_peakColor - m_currentColor) * recipFrames;
 }
 
 //-------------------------------------------------------------------------------------------------
 void TintEnvelope::setDecayFrames( UnsignedInt frames )
 {
-	Real recipFrames = ( -1.0f ) / (Real)MAX(1,frames);
-	m_decayRate.Set( m_peakColor );
-	m_decayRate.Scale( Vector3(recipFrames, recipFrames, recipFrames) );
+	Real recipFrames = ( -1.0f ) / (Real)std::max(frames, 1U);
+	m_decayRate = m_peakColor * recipFrames;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5547,18 +5541,20 @@ void TintEnvelope::update()
 		}
 		case ( ENVELOPE_STATE_DECAY ) : // much more likely than attack
 		{
-			const Vector3 decayRate = m_decayRate * timeScale;
+			const Real decayMagnitude = (m_decayRate * timeScale).Length();
+			const Real curColorMagnitude = m_currentColor.Length();
 
-			if (decayRate.Length() > m_currentColor.Length() || m_currentColor.Length() <= FADE_RATE_EPSILON)
+			if (decayMagnitude >= curColorMagnitude)
 			{
-				// We are at rest
 				m_envState = ENVELOPE_STATE_REST;
+				m_currentColor.Set(0, 0, 0);
 				m_affect = FALSE;
 			}
 			else
 			{
-				// Add the decayRate to the current color
-				Vector3::Add( decayRate, m_currentColor, &m_currentColor );
+				// TheSuperHackers @bugfix Proportionally reduce the color to ensure all channels
+				// reach zero without overshooting, which would produce an undesirable color.
+				m_currentColor *= (curColorMagnitude - decayMagnitude) / curColorMagnitude;
 				m_affect = TRUE;
 			}
 			break;
@@ -5566,12 +5562,13 @@ void TintEnvelope::update()
 		case ( ENVELOPE_STATE_ATTACK ) :
 		{
 			const Vector3 attackRate = m_attackRate * timeScale;
-			Vector3 delta;
-			Vector3::Subtract(m_currentColor, m_peakColor, &delta);
+			const Vector3 delta = m_currentColor - m_peakColor;
 
-			if (attackRate.Length() > delta.Length() || delta.Length() <= FADE_RATE_EPSILON)
+			if (attackRate.Length() >= delta.Length())
 			{
-				// We are at the peak
+				// The peak is within this step: land on it
+				m_currentColor = m_peakColor;
+
 				if ( m_sustainCounter )
 				{
 					m_envState = ENVELOPE_STATE_SUSTAIN;
@@ -5583,11 +5580,9 @@ void TintEnvelope::update()
 			}
 			else
 			{
-				// Add the attackRate to the current color
-				Vector3::Add( attackRate, m_currentColor, &m_currentColor );
+				m_currentColor += attackRate;
 				m_affect = TRUE;
 			}
-
 			break;
 		}
 		case ( ENVELOPE_STATE_SUSTAIN ) :
@@ -5605,8 +5600,6 @@ void TintEnvelope::update()
 			break;
 		}
 	}
-	// here we transition the color from current to peak to release, according to
-
 }
 
 // ------------------------------------------------------------------------------------------------

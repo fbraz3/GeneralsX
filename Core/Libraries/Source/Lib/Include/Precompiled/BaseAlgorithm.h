@@ -52,14 +52,10 @@ inline bool isFinite(T val)
 #error max is defined
 #endif
 
-template <typename T>
-inline T min(T a, T b) { return (a < b) ? a : b; }
-
-template <typename T>
-inline T max(T a, T b) { return (a > b) ? a : b; }
-
+// Use std::clamp unless high can be below low. This one tests low first, so it returns low when value < low
+// and high otherwise.
 template <typename NUM>
-inline NUM clamp(NUM lo, NUM val, NUM hi)
+inline NUM clampLowFirst(NUM val, NUM lo, NUM hi)
 {
 	if (val < lo)
 		return lo;

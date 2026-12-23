@@ -55,7 +55,6 @@
 #include <mach-o/dyld.h>
 #endif
 
-
 static const char BIGFileIdentifier[] = { 'B', 'I', 'G', 'F' };
 
 struct BIGFileHeader {
@@ -722,6 +721,26 @@ void BIGFileSystem::init() {
 		return;
 	}
 
+	// TheSuperHackers @bugfix L3-M 12/12/2026 Load mod BIG files before game BIG files.
+	if (TheGlobalData != nullptr)
+	{
+		const std::vector<AsciiString>& modPaths = TheGlobalData->m_modPaths;
+		for (std::vector<AsciiString>::const_iterator it = modPaths.begin(); it != modPaths.end(); ++it)
+		{
+			if (isPathSeparator(it->back()))
+			{
+				if (!loadArchiveFilesFromDirectory(*it, "*.big", TRUE, FALSE))
+				{
+					DEBUG_LOG(("Mod dir '%s' has no .big files.", it->str()));
+				}
+			}
+			else
+			{
+				loadOneArchiveFile(*it, TRUE);
+			}
+		}
+	}
+
 	AsciiString primaryAssetsDirectory;
 	const Bool loadedPrimaryAssets = loadPrimaryGameAssets(this, &primaryAssetsDirectory);
 	DEBUG_ASSERTCRASH(loadedPrimaryAssets, ("No BIG files were loaded for the primary game assets."));
@@ -733,6 +752,20 @@ void BIGFileSystem::init() {
 	// When BIG loading succeeds from cwd, primaryAssetsDirectory is empty; passing it clears any stale
 	// fallback root previously set during initialization so the working directory remains authoritative.
 	TheLocalFileSystem->setAssetRootPath(primaryAssetsDirectory);
+
+	// TheSuperHackers @feature CryoTheRenegade 17/10/2026 Load the -dataDir folders in the listed order.
+	// Files in the working directory take priority over those in any -dataDir folder, and earlier folders take priority over later ones.
+	if (TheGlobalData != nullptr)
+	{
+		const std::vector<AsciiString>& dataDirs = TheGlobalData->m_dataDirs;
+		for (std::vector<AsciiString>::const_iterator it = dataDirs.begin(); it != dataDirs.end(); ++it)
+		{
+			if (!loadArchiveFilesFromDirectory(*it, "*.big"))
+			{
+				DEBUG_LOG(("Data dir '%s' has no .big files. Skipping it.", it->str()));
+			}
+		}
+	}
 
 #if RTS_ZEROHOUR
     loadBaseGeneralsAssetsForZH(this, primaryAssetsDirectory);
@@ -1003,7 +1036,6 @@ Bool BIGFileSystem::loadArchiveFilesFromDirectory(AsciiString dir, AsciiString f
 
 	return actuallyAdded;
 }
-
 void BIGFileSystem::loadMods()
 {
 	if (TheGlobalData->m_modBIG.isNotEmpty())

@@ -101,6 +101,8 @@
 
 #include "GameNetwork/GameInfo.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 //Grey for neutral.
 #define NEUTRAL_PLAYER_COLOR 0xffffffff
@@ -297,7 +299,6 @@ void PlayerRelationMap::loadPostProcess()
 //=============================================================================
 Player::Player( Int playerIndex )
 {
-	m_isPreorder = FALSE;
 	m_isPlayerDead = FALSE;
 
 	m_playerIndex = playerIndex;
@@ -356,7 +357,6 @@ void Player::init(const PlayerTemplate* pt)
 	m_skillPointsModifier = 1.0f;
 	m_attackedFrame = 0;
 
-	m_isPreorder = FALSE;
 	m_isPlayerDead = FALSE;
 
 	m_radarCount = 0;
@@ -824,10 +824,6 @@ void Player::initFromDict(const Dict* d)
 	if (d->getBool(TheKey_playerIsHuman) || forceHuman)
 	{
 		setPlayerType(PLAYER_HUMAN, false);
-		if (d->getBool(TheKey_playerIsPreorder, &exists))
-		{
-			m_isPreorder = TRUE;
-		}
 		if (TheSidesList->getNumSkirmishSides()>0) {
 			// Human player gets scripts from CIVILIAN player.
 			AsciiString  mySide = "Civilian";
@@ -2539,11 +2535,11 @@ Bool Player::addSkillPoints(Int delta)
 	if( delta == 0 )
 		return false;
 
-	Int levelCap = min( TheGameLogic->getRankLevelLimit(), TheRankInfoStore->getRankLevelCount() );
+	Int levelCap = std::min( TheRankInfoStore->getRankLevelCount(), TheGameLogic->getRankLevelLimit() );
 	Int pointCap = TheRankInfoStore->getRankInfo(levelCap)->m_skillPointsNeeded; // Cap at lowest point of cap level, not highest.
 
 	Bool levelGained = FALSE;
-	m_skillPoints = min( pointCap, (m_skillPoints + delta) );
+	m_skillPoints = std::min( (m_skillPoints + delta), pointCap );
 	while( m_skillPoints >= m_levelUp )
 	{
 		// LevelUp gets increased as a side effect of setRankLevel, and this won't infinitely loop,
@@ -3541,8 +3537,8 @@ void Player::changeBattlePlan( BattlePlanStatus plan, Int delta, const BattlePla
 		//First, inverse the bonuses
 		BattlePlanBonusesData invertedBonus = *bonus;
 
-		invertedBonus.m_armorScalar = 1.0f / std::max(bonus->m_armorScalar, 0.01f);
-		invertedBonus.m_sightRangeScalar = 1.0f / std::max(bonus->m_sightRangeScalar, 0.01f);
+		invertedBonus.m_armorScalar = 1.0f / std::max(0.01f, bonus->m_armorScalar);
+		invertedBonus.m_sightRangeScalar = 1.0f / std::max(0.01f, bonus->m_sightRangeScalar);
 		if (invertedBonus.m_bombardment > 0)
 		{
 			invertedBonus.m_bombardment = -1;
@@ -3673,8 +3669,8 @@ void Player::removeBattlePlanBonusesForObject( Object *obj ) const
 {
 	//Create inverted bonuses.
 	BattlePlanBonusesData bonus;
-	bonus.m_armorScalar = 1.0f / std::max( m_battlePlanBonuses->m_armorScalar, 0.01f );
-	bonus.m_sightRangeScalar = 1.0f / std::max( m_battlePlanBonuses->m_sightRangeScalar, 0.01f );
+	bonus.m_armorScalar = 1.0f / std::max( 0.01f, m_battlePlanBonuses->m_armorScalar );
+	bonus.m_sightRangeScalar = 1.0f / std::max( 0.01f, m_battlePlanBonuses->m_sightRangeScalar );
 	bonus.m_bombardment = -ALL_PLANS; //Safe to remove as it clears the weapon bonus flag
 	bonus.m_searchAndDestroy = -ALL_PLANS; //Safe to remove as it clears the weapon bonus flag
 	bonus.m_holdTheLine = -ALL_PLANS; //Safe to remove as it clears the weapon bonus flag
@@ -3709,11 +3705,11 @@ void Player::applyBattlePlanBonusesForPlayerObjects( const BattlePlanBonusesData
 		m_battlePlanBonuses->m_armorScalar					*= bonus->m_armorScalar;
 		m_battlePlanBonuses->m_sightRangeScalar			*= bonus->m_sightRangeScalar;
 		m_battlePlanBonuses->m_bombardment					+= bonus->m_bombardment;
-		m_battlePlanBonuses->m_bombardment					=	 MAX( 0, m_battlePlanBonuses->m_bombardment );
+		m_battlePlanBonuses->m_bombardment					=	 std::max(m_battlePlanBonuses->m_bombardment, 0);
 		m_battlePlanBonuses->m_holdTheLine					+= bonus->m_holdTheLine;
-		m_battlePlanBonuses->m_holdTheLine					=	 MAX( 0, m_battlePlanBonuses->m_holdTheLine );
+		m_battlePlanBonuses->m_holdTheLine					=	 std::max(m_battlePlanBonuses->m_holdTheLine, 0);
 		m_battlePlanBonuses->m_searchAndDestroy			+= bonus->m_searchAndDestroy;
-		m_battlePlanBonuses->m_searchAndDestroy			=	 MAX( 0, m_battlePlanBonuses->m_searchAndDestroy );
+		m_battlePlanBonuses->m_searchAndDestroy			=	 std::max(m_battlePlanBonuses->m_searchAndDestroy, 0);
 	}
 
 	DUMPBATTLEPLANBONUSES(m_battlePlanBonuses, this, nullptr);
@@ -4098,8 +4094,9 @@ void Player::xfer( Xfer *xfer )
 
 	if (version >= 7)
 	{
-		// preorder info
-		xfer->xferBool( & m_isPreorder );
+		// TheSuperHackers @info The preorder flag is no longer used, but remains in the save data for compatibility.
+		Bool obsoleteIsPreorder = FALSE;
+		xfer->xferBool( &obsoleteIsPreorder );
 	}
 
 	if (version >= 8)

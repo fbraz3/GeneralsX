@@ -63,6 +63,8 @@
 #include "wwshade/shdsubmesh.h"
 #endif
 
+#include <Utility/algorithm_adapter.h>
+
 
 // Global Variables and Functions /////////////////////////////////////////////
 
@@ -1847,7 +1849,7 @@ W3DVolumetricShadow::~W3DVolumetricShadow()
 // ============================================================================
 static Int silhouetteEntries( Int numVertices, Int numPolygons )
 {
-	return MAX( numVertices * 5, numPolygons * 6 );
+	return std::max( numVertices * 5, numPolygons * 6 );
 }
 
 void W3DVolumetricShadow::SetGeometry( W3DShadowGeometry *geometry )
@@ -3096,8 +3098,7 @@ void W3DVolumetricShadow::constructVolume( Vector3 *lightPosObject,Real shadowEx
 #ifdef RECORD_SHADOW_STRIP_STATS
 		//Continuing strip.
 		stripLength++;
-		// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX macro (cross-platform, defined in BaseTypeCore.h)
-		maxStripLength=MAX(maxStripLength,stripLength);
+		maxStripLength=std::max(stripLength, maxStripLength);
 #endif
 	}
 
@@ -3272,8 +3273,7 @@ void W3DVolumetricShadow::constructVolumeVB( Vector3 *lightPosObject,Real shadow
 	#ifdef RECORD_SHADOW_STRIP_STATS
 			//Continuing strip.
 			stripLength++;
-			// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX macro (cross-platform)
-			maxStripLength=MAX(maxStripLength,stripLength);
+			maxStripLength=std::max(stripLength, maxStripLength);
 	#endif
 		}
 	}

@@ -350,7 +350,6 @@ if(RTS_BUILD_MAPEDITOR_ENGINE AND TARGET z_gameenginedevice)
 		target_link_options(MapEditorEngine PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
 	endif()
 	target_link_libraries(MapEditorEngine PRIVATE
-		core_profile_legacy
 		d3dx8
 		z_gameengine
 		z_gameenginedevice

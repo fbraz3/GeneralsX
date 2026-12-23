@@ -44,6 +44,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 add_subdirectory(GeneralsX)
 target_link_libraries(corei_platform INTERFACE corei_gx_platform_public)
 
+# The Core tools belong to neither game, so they have their own version.
+set(CORE_FILEINFO_VERSION 1.0.0)
+
+set_common_file_info(
+    PRODUCT_NAME "Community C&C Generals Zero Hour Unified"
+    VERSION ${CORE_FILEINFO_VERSION}
+)
+
 # Base GameEngine library
 add_subdirectory(GameEngine)
 

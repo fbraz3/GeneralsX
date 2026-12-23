@@ -59,6 +59,8 @@
 #include "W3DDevice/GameClient/W3DShadow.h"
 #include "WWMath/wwmath.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 /** @todo: We're going to have a pool of a couple rendertargets to use
 in rare cases when dynamic shadows need to be generated.  Maybe we can
@@ -390,10 +392,10 @@ Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *
 
 		// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform, defined in BaseTypeCore.h)
 		//clip bounds to extents of heightmap
-		startX = MAX(startX,0);
-		endX = MIN(endX,hmap->getXExtent()-1);
-		startY = MAX(startY,0);
-		endY = MIN(endY,hmap->getYExtent()-1);
+		startX = std::max(0, startX);
+		endX = std::min(hmap->getXExtent()-1, endX);
+		startY = std::max(0, startY);
+		endY = std::min(hmap->getYExtent()-1, endY);
 
 		Int vertsPerRow=endX - startX+1;	//number of cells +1
 		Int vertsPerColumn=endY-startY+1;	//number of cells +1
@@ -1020,10 +1022,10 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 
 		// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform)
 		for (Int bi=1; bi<4; bi++)
-		{	max_x = MAX(max_x,boxCorners[bi].X);
-			min_x = MIN(min_x,boxCorners[bi].X);
-			max_y = MAX(max_y,boxCorners[bi].Y);
-			min_y = MIN(min_y,boxCorners[bi].Y);
+		{	max_x = std::max(boxCorners[bi].X, max_x);
+			min_x = std::min(boxCorners[bi].X, min_x);
+			max_y = std::max(boxCorners[bi].Y, max_y);
+			min_y = std::min(boxCorners[bi].Y, min_y);
 		}
 
 		if (stretch > 0.0001f && WWMath::Is_Valid_Float(stretch))
@@ -1100,16 +1102,15 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 		Int	startY=REAL_TO_INT_FLOOR(rawMinY) + borderSize;
 		Int endY=REAL_TO_INT_CEIL(rawMaxY) + borderSize;
 
-		// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX/MIN macros (cross-platform)
-		startX = MAX(startX,m_drawStartX);
-		startX = MIN(startX,m_drawEdgeX);
-		startY = MAX(startY,m_drawStartY);
-		startY = MIN(startY,m_drawEdgeY);
+		startX = std::max(m_drawStartX, startX);
+		startX = std::min(m_drawEdgeX, startX);
+		startY = std::max(m_drawStartY, startY);
+		startY = std::min(m_drawEdgeY, startY);
 
-		endX = MAX(endX,m_drawStartX);
-		endX = MIN(endX,m_drawEdgeX);
-		endY = MAX(endY,m_drawStartY);
-		endY = MIN(endY,m_drawEdgeY);
+		endX = std::max(m_drawStartX, endX);
+		endX = std::min(m_drawEdgeX, endX);
+		endY = std::max(m_drawStartY, endY);
+		endY = std::min(m_drawEdgeY, endY);
 
 		//Check if decal too large to fit inside 65536 index buffer.
 		//try clipping each direction to < 104 since that's more than
@@ -1185,8 +1186,7 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 					for (i=startX; i <= endX; i++)
 					{
 						hmapVertex.X=(float)(i-borderSize)*MAP_XY_FACTOR;
-						// GeneralsX @bugfix BenderAI 13/02/2026 Use MAX macro (cross-platform)
-						hmapVertex.Z=MAX((float)hmap->getHeight(i,j)*MAP_HEIGHT_SCALE,layerHeight);
+						hmapVertex.Z=std::max(layerHeight, (float)hmap->getHeight(i,j)*MAP_HEIGHT_SCALE);
 						pvVertices->x=hmapVertex.X;
 						pvVertices->y=hmapVertex.Y;
 						pvVertices->z=hmapVertex.Z;

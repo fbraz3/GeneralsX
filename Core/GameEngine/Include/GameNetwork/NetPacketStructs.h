@@ -21,6 +21,8 @@
 #include "GameNetwork/NetworkDefs.h"
 #include "Utility/stringex.h"
 
+#include <Utility/algorithm_adapter.h>
+
 class AsciiString;
 class UnicodeString;
 class GameMessage;
@@ -57,11 +59,95 @@ class NetLoadCompleteCommandMsg;
 class NetTimeOutGameStartCommandMsg;
 
 ////////////////////////////////////////////////////////////////////////////////
+// Helper class to pass buffer pointer and size
+// Does not take ownership of the buffer.
+////////////////////////////////////////////////////////////////////////////////
+
+class NetPacketBuf
+{
+public:
+	NetPacketBuf(const UnsignedByte *data, size_t size)
+		: m_data(data)
+		, m_size(size)
+	{}
+
+	const UnsignedByte *data() const
+	{
+		return m_data;
+	}
+
+	UnsignedByte operator[](size_t index) const
+	{
+		return m_data[index];
+	}
+
+	size_t size() const
+	{
+		return m_size;
+	}
+
+	NetPacketBuf offset(size_t size) const
+	{
+		const size_t safeSize = std::min(m_size, size);
+		return NetPacketBuf(m_data + safeSize, m_size - safeSize);
+	}
+
+private:
+	const UnsignedByte *m_data;
+	size_t m_size;
+};
+
+////////////////////////////////////////////////////////////////////////////////
 // Helper functions for raw byte data handling
 ////////////////////////////////////////////////////////////////////////////////
 
 namespace network
 {
+
+template<typename T>
+size_t readObject(T &value, NetPacketBuf src)
+{
+	const size_t readLen = std::min(src.size(), sizeof(value));
+	memcpy(&value, src.data(), readLen);
+	return readLen;
+}
+
+inline size_t readBytes(UnsignedByte *dest, size_t destLen, NetPacketBuf src)
+{
+	const size_t readLen = std::min(src.size(), destLen);
+	memcpy(dest, src.data(), readLen);
+	return readLen;
+}
+
+inline size_t readStringWithoutNull(UnicodeString &str, size_t maxStrLen, NetPacketBuf src)
+{
+	const size_t strLen = std::min(src.size() / sizeof(WideChar), maxStrLen);
+	const size_t cpyLen = strLen * sizeof(WideChar);
+
+	if (strLen > 0)
+	{
+		WideChar *strBuf = str.getBufferForRead(strLen);
+		memcpy(strBuf, src.data(), cpyLen);
+		strBuf[strLen] = 0;
+	}
+	return cpyLen;
+}
+
+inline size_t readStringWithNull(AsciiString &str, size_t maxStrLen, NetPacketBuf src)
+{
+	const size_t realStrLen = strnlen(reinterpret_cast<const char*>(src.data()), src.size());
+	const size_t usedStrLen = std::min(maxStrLen, realStrLen);
+	const size_t realCpyLen = realStrLen * sizeof(char);
+	const size_t usedCpyLen = usedStrLen * sizeof(char);
+
+	if (usedStrLen > 0)
+	{
+		char *strBuf = str.getBufferForRead(usedStrLen);
+		memcpy(strBuf, src.data(), usedCpyLen);
+		strBuf[usedStrLen] = 0;
+	}
+	return realCpyLen + sizeof(char);
+}
 
 template<typename T>
 size_t writePrimitive(UnsignedByte *dest, T value)

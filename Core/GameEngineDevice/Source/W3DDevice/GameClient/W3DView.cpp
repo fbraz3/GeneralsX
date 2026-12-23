@@ -101,6 +101,10 @@
 
 #include "W3DDevice/GameClient/CameraShakeSystem.h"
 
+#include <Utility/algorithm_adapter.h>
+
+// 30 fps
+Real TheW3DFrameLengthInMsec = MSEC_PER_LOGICFRAME_REAL; // default is 33msec/frame == 30fps. but we may change it depending on sys config.
 static const Real DRAWABLE_OVERSCAN = 75.0f;  ///< 3D world coords of how much to overscan in the 3D screen region
 
 constexpr const Real NearZ = MAP_XY_FACTOR; ///< Set the near to MAP_XY_FACTOR. Improves z buffer resolution.
@@ -185,10 +189,10 @@ Real W3DView::getHeightAroundPos(Real x, Real y, Real terrainSampleSize) const
 	else
 	{
 		// find best approximation of max terrain height we can see
-		terrainHeight = max(terrainHeight, TheTerrainLogic->getGroundHeight(x+terrainSampleSize, y-terrainSampleSize));
-		terrainHeight = max(terrainHeight, TheTerrainLogic->getGroundHeight(x-terrainSampleSize, y-terrainSampleSize));
-		terrainHeight = max(terrainHeight, TheTerrainLogic->getGroundHeight(x+terrainSampleSize, y+terrainSampleSize));
-		terrainHeight = max(terrainHeight, TheTerrainLogic->getGroundHeight(x-terrainSampleSize, y+terrainSampleSize));
+		terrainHeight = std::max(TheTerrainLogic->getGroundHeight(x+terrainSampleSize, y-terrainSampleSize), terrainHeight);
+		terrainHeight = std::max(TheTerrainLogic->getGroundHeight(x-terrainSampleSize, y-terrainSampleSize), terrainHeight);
+		terrainHeight = std::max(TheTerrainLogic->getGroundHeight(x+terrainSampleSize, y+terrainSampleSize), terrainHeight);
+		terrainHeight = std::max(TheTerrainLogic->getGroundHeight(x-terrainSampleSize, y+terrainSampleSize), terrainHeight);
 	}
 
 	return terrainHeight;
@@ -389,7 +393,7 @@ void W3DView::buildCameraPosition( Vector3& sourcePos, Vector3& targetPos )
 	// set position of camera itself
 	if (m_useRealZoomCam) //WST 10/10/2002 Real Zoom using FOV
 	{
-		Real cappedZoom = clamp(MIN_CAPPED_ZOOM, zoom, 1.0f);
+		Real cappedZoom = std::clamp(zoom, MIN_CAPPED_ZOOM, 1.0f);
 		m_FOV = DEG_TO_RADF(50.0f) * cappedZoom * cappedZoom;
 	}
 	else
@@ -442,7 +446,7 @@ void W3DView::buildCameraPosition( Vector3& sourcePos, Vector3& targetPos )
 
 		if (!TheDisplay->isLetterBoxed())
 		{
-			Real cappedZoom = clamp(MIN_CAPPED_ZOOM, zoom, 1.0f);
+			Real cappedZoom = std::clamp(zoom, MIN_CAPPED_ZOOM, 1.0f);
 			sourcePos.Z = sourcePos.Z * (0.5f + cappedZoom * 0.5f); // move camera down physically
 			pitchAdjust = cappedZoom; // adjust camera to pitch up
 		}
@@ -720,8 +724,8 @@ void W3DView::clipCameraIntoAreaConstraints()
 {
 	constexpr const Real eps = 0.1f;
 	Coord2D pos = getPosition2D();
-	pos.x = clamp(m_cameraAreaConstraints.lo.x + eps, pos.x, m_cameraAreaConstraints.hi.x - eps);
-	pos.y = clamp(m_cameraAreaConstraints.lo.y + eps, pos.y, m_cameraAreaConstraints.hi.y - eps);
+	pos.x = clampLowFirst(pos.x, m_cameraAreaConstraints.lo.x + eps, m_cameraAreaConstraints.hi.x - eps);
+	pos.y = clampLowFirst(pos.y, m_cameraAreaConstraints.lo.y + eps, m_cameraAreaConstraints.hi.y - eps);
 	setPosition2D(pos);
 }
 
@@ -1398,35 +1402,40 @@ static void renderAIDebug()
 // ------------------------------------------------------------------------------------------------
 Bool W3DView::updateCameraMovements()
 {
-	const Bool rotating = hasScriptedState(Scripted_Rotate);
-	Bool didUpdate = hasScriptedState(Scripted_Zoom | Scripted_Pitch | Scripted_Rotate);
-	if (rotating)
-		m_previousLookAtPosition = getPosition();
-	if (didUpdate)
+	// TheSuperHackers @tweak bobtista 14/08/2026 Advance scripted camera movements by elapsed logic time.
+	Real milliseconds = TheFramePacer->getLogicTimeStepMilliseconds(FramePacer::IgnoreFrozenTime);
+
+	// TheSuperHackers @info bobtista 17/12/2026 Fast forward updates logic on every render update, so advance one whole frame per update.
+	if (milliseconds > 0.0f && TheFramePacer->isLogicFastForwarding())
 	{
-		// GeneralsX @bugfix Codex 26/11/2026 Apply every elapsed camera step, including the last eased pose before a hold.
-		Int steps = 1;
-		if (getSimulationRate() == 60)
-		{
-			steps = takeScriptedCameraFrames(TheFramePacer->getActualLogicTimeScaleOverFpsRatio(FramePacer::IgnoreFrozenTime),
-				m_scriptedCameraFrameRemainder);
-		}
-		for (Int i = 0; i < steps; ++i)
-		{
-			if (hasScriptedState(Scripted_Zoom))
-				zoomCameraOneFrame();
-			if (hasScriptedState(Scripted_Pitch))
-				pitchCameraOneFrame();
-			if (hasScriptedState(Scripted_Rotate))
-				rotateCameraOneFrame();
-		}
+		milliseconds = TheW3DFrameLengthInMsec;
+	}
+
+	Bool didUpdate = false;
+
+	if (hasScriptedState(Scripted_Zoom))
+	{
+		zoomCameraOneFrame(milliseconds);
+		didUpdate = true;
+	}
+	if (hasScriptedState(Scripted_Pitch))
+	{
+		pitchCameraOneFrame(milliseconds);
+		didUpdate = true;
+	}
+	const Bool rotating = hasScriptedState(Scripted_Rotate);
+	if (rotating)
+	{
+		m_previousLookAtPosition = getPosition();
+		rotateCameraOneFrame(milliseconds);
+		didUpdate = true;
 	}
 	if (!rotating && hasScriptedState(Scripted_MoveOnWaypointPath))
 	{
 		m_previousLookAtPosition = getPosition();
 		// TheSuperHackers @tweak The scripted camera movement is now decoupled from the render update.
 		// The scripted camera will still move when the time is frozen, but not when the game is halted.
-		moveAlongWaypointPath(TheFramePacer->getLogicTimeStepMilliseconds(FramePacer::IgnoreFrozenTime));
+		moveAlongWaypointPath(milliseconds);
 		didUpdate = true;
 	}
 	if (hasScriptedState(Scripted_CameraLock))
@@ -2879,7 +2888,7 @@ void W3DView::initHeightForMap()
 	// jba - starting ground level can't exceed this height.
 	constexpr const Real MAX_GROUND_LEVEL = 120.0f;
 	const Real accurateGroundLevel = TheTerrainLogic->getGroundHeight(m_pos.x, m_pos.y);
-	m_initialGroundLevel = min(MAX_GROUND_LEVEL, accurateGroundLevel);
+	m_initialGroundLevel = std::min(accurateGroundLevel, MAX_GROUND_LEVEL);
 #endif
 
 	resetPivotToGround();
@@ -3497,9 +3506,10 @@ static Real makeQuadraticS(Real t)
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void W3DView::rotateCameraOneFrame()
+void W3DView::rotateCameraOneFrame(Real milliseconds)
 {
-	m_rcInfo.curFrame++;
+	const Real frames = milliseconds / TheW3DFrameLengthInMsec;
+	m_rcInfo.curFrame += frames;
 	if (TheGlobalData->m_disableCameraMovement) {
 		if (m_rcInfo.curFrame >= m_rcInfo.numFrames + m_rcInfo.numHoldFrames) {
 			removeScriptedState(Scripted_Rotate);
@@ -3510,51 +3520,55 @@ void W3DView::rotateCameraOneFrame()
 
 	if (m_rcInfo.trackObject)
 	{
-		if (m_rcInfo.curFrame <= m_rcInfo.numFrames + m_rcInfo.numHoldFrames)
+		const Object *obj = TheGameLogic->findObjectByID(m_rcInfo.target.targetObjectID);
+		if (obj)
 		{
-			const Object *obj = TheGameLogic->findObjectByID(m_rcInfo.target.targetObjectID);
-			if (obj)
-			{
-				// object has not been destroyed
-				m_rcInfo.target.targetObjectPos = *obj->getPosition();
+			// object has not been destroyed
+			m_rcInfo.target.targetObjectPos = *obj->getPosition();
+		}
+
+		const Vector2 dir(m_rcInfo.target.targetObjectPos.x - m_pos.x, m_rcInfo.target.targetObjectPos.y - m_pos.y);
+		const Real dirLength = dir.Length();
+		if (dirLength>=0.1f)
+		{
+			Real angle = WWMath::Acos(dir.X/dirLength);
+			if (dir.Y<0.0f) {
+				angle = -angle;
 			}
+			// Default camera is rotated 90 degrees, so match.
+			angle -= PI/2;
+			normAngle(angle);
 
-			const Vector2 dir(m_rcInfo.target.targetObjectPos.x - m_pos.x, m_rcInfo.target.targetObjectPos.y - m_pos.y);
-			const Real dirLength = dir.Length();
-			if (dirLength>=0.1f)
+			if (m_rcInfo.curFrame <= m_rcInfo.numFrames)
 			{
-				Real angle = WWMath::Acos(dir.X/dirLength);
-				if (dir.Y<0.0f) {
-					angle = -angle;
-				}
-				// Default camera is rotated 90 degrees, so match.
-				angle -= PI/2;
-				normAngle(angle);
-
-				if (m_rcInfo.curFrame <= m_rcInfo.numFrames)
-				{
-					Real factor = m_rcInfo.ease(((Real)m_rcInfo.curFrame)/m_rcInfo.numFrames);
-					Real angleDiff = angle - m_angle;
-					normAngle(angleDiff);
-					angleDiff *= factor;
-					View::setAngle(m_angle + angleDiff);
-					m_timeMultiplier = m_rcInfo.startTimeMultiplier + REAL_TO_INT_FLOOR(0.5 + (m_rcInfo.endTimeMultiplier-m_rcInfo.startTimeMultiplier)*factor);
-				}
-				else
-				{
-					View::setAngle(angle);
-				}
+				Real factor = m_rcInfo.ease(m_rcInfo.curFrame/m_rcInfo.numFrames);
+				// TheSuperHackers @tweak bobtista 04/12/2026 Scale the blend by the elapsed frames so tracked turns do not speed up with render rate.
+				const Real blend = (factor < 1.0f) ? 1.0f - WWMath::Powf(1.0f - factor, frames) : factor;
+				Real angleDiff = angle - m_angle;
+				normAngle(angleDiff);
+				angleDiff *= blend;
+				View::setAngle(m_angle + angleDiff);
+				m_timeMultiplier = m_rcInfo.startTimeMultiplier + REAL_TO_INT_FLOOR(0.5 + (m_rcInfo.endTimeMultiplier-m_rcInfo.startTimeMultiplier)*factor);
+			}
+			else
+			{
+				View::setAngle(angle);
 			}
 		}
 	}
 	else if (m_rcInfo.curFrame <= m_rcInfo.numFrames)
 	{
-		Real factor = m_rcInfo.ease(((Real)m_rcInfo.curFrame)/m_rcInfo.numFrames);
+		Real factor = m_rcInfo.ease(m_rcInfo.curFrame/m_rcInfo.numFrames);
 		Real angle = WWMath::Lerp(m_rcInfo.angle.startAngle, m_rcInfo.angle.endAngle, factor);
 		View::setAngle(angle);
 		m_timeMultiplier = m_rcInfo.startTimeMultiplier + REAL_TO_INT_FLOOR(0.5 + (m_rcInfo.endTimeMultiplier-m_rcInfo.startTimeMultiplier)*factor);
 	}
 
+
+	if (m_rcInfo.curFrame >= m_rcInfo.numFrames)
+	{
+		m_timeMultiplier = m_rcInfo.endTimeMultiplier;
+	}
 
 	if (m_rcInfo.curFrame >= m_rcInfo.numFrames + m_rcInfo.numHoldFrames) {
 		removeScriptedState(Scripted_Rotate);
@@ -3568,9 +3582,9 @@ void W3DView::rotateCameraOneFrame()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void W3DView::zoomCameraOneFrame()
+void W3DView::zoomCameraOneFrame(Real milliseconds)
 {
-	m_zcInfo.curFrame++;
+	m_zcInfo.curFrame += milliseconds / TheW3DFrameLengthInMsec;
 	if (TheGlobalData->m_disableCameraMovement) {
 		if (m_zcInfo.curFrame >= m_zcInfo.numFrames) {
 			removeScriptedState(Scripted_Zoom);
@@ -3580,7 +3594,7 @@ void W3DView::zoomCameraOneFrame()
 	if (m_zcInfo.curFrame <= m_zcInfo.numFrames)
 	{
 		// not just holding; do the camera adjustment
-		Real factor = m_zcInfo.ease(((Real)m_zcInfo.curFrame)/m_zcInfo.numFrames);
+		Real factor = m_zcInfo.ease(m_zcInfo.curFrame/m_zcInfo.numFrames);
 		m_zoom = WWMath::Lerp(m_zcInfo.startZoom, m_zcInfo.endZoom, factor);
 	}
 
@@ -3594,9 +3608,9 @@ void W3DView::zoomCameraOneFrame()
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-void W3DView::pitchCameraOneFrame()
+void W3DView::pitchCameraOneFrame(Real milliseconds)
 {
-	m_pcInfo.curFrame++;
+	m_pcInfo.curFrame += milliseconds / TheW3DFrameLengthInMsec;
 	if (TheGlobalData->m_disableCameraMovement) {
 		if (m_pcInfo.curFrame >= m_pcInfo.numFrames) {
 			removeScriptedState(Scripted_Pitch);
@@ -3606,7 +3620,7 @@ void W3DView::pitchCameraOneFrame()
 	if (m_pcInfo.curFrame <= m_pcInfo.numFrames)
 	{
 		// not just holding; do the camera adjustment
-		Real factor = m_pcInfo.ease(((Real)m_pcInfo.curFrame)/m_pcInfo.numFrames);
+		Real factor = m_pcInfo.ease(m_pcInfo.curFrame/m_pcInfo.numFrames);
 		m_FXPitch = WWMath::Lerp(m_pcInfo.startPitch, m_pcInfo.endPitch, factor);
 	}
 
@@ -3687,10 +3701,10 @@ void W3DView::moveAlongWaypointPath(Real milliseconds)
 		setPosition(pos);
 		// Note - assuming that the scripter knows what he is doing, we adjust the constraints so that
 		// the scripted action can occur.
-		m_cameraAreaConstraints.lo.x = min(m_cameraAreaConstraints.lo.x, pos.x);
-		m_cameraAreaConstraints.hi.x = max(m_cameraAreaConstraints.hi.x, pos.x);
-		m_cameraAreaConstraints.lo.y = min(m_cameraAreaConstraints.lo.y, pos.y);
-		m_cameraAreaConstraints.hi.y = max(m_cameraAreaConstraints.hi.y, pos.y);
+		m_cameraAreaConstraints.lo.x = std::min(pos.x, m_cameraAreaConstraints.lo.x);
+		m_cameraAreaConstraints.hi.x = std::max(pos.x, m_cameraAreaConstraints.hi.x);
+		m_cameraAreaConstraints.lo.y = std::min(pos.y, m_cameraAreaConstraints.lo.y);
+		m_cameraAreaConstraints.hi.y = std::max(pos.y, m_cameraAreaConstraints.hi.y);
 		return;
 	}
 
@@ -3794,10 +3808,10 @@ void W3DView::moveAlongWaypointPath(Real milliseconds)
 	setPosition(result);
 	// Note - assuming that the scripter knows what he is doing, we adjust the constraints so that
 	// the scripted action can occur.
-	m_cameraAreaConstraints.lo.x = min(m_cameraAreaConstraints.lo.x, result.x);
-	m_cameraAreaConstraints.hi.x = max(m_cameraAreaConstraints.hi.x, result.x);
-	m_cameraAreaConstraints.lo.y = min(m_cameraAreaConstraints.lo.y, result.y);
-	m_cameraAreaConstraints.hi.y = max(m_cameraAreaConstraints.hi.y, result.y);
+	m_cameraAreaConstraints.lo.x = std::min(result.x, m_cameraAreaConstraints.lo.x);
+	m_cameraAreaConstraints.hi.x = std::max(result.x, m_cameraAreaConstraints.hi.x);
+	m_cameraAreaConstraints.lo.y = std::min(result.y, m_cameraAreaConstraints.lo.y);
+	m_cameraAreaConstraints.hi.y = std::max(result.y, m_cameraAreaConstraints.hi.y);
 
 }
 

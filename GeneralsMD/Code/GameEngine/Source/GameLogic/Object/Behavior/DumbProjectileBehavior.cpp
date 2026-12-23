@@ -46,6 +46,8 @@
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Weapon.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
@@ -193,7 +195,7 @@ static Bool calcTrajectory(
 	{
 		Real t = horizDist / velocity;
 		Real vz = (dz/t + 0.5f*gravity*t);
-		Real sineOfAngle = clamp(-1.0f, vz / velocity, 1.0f);
+		Real sineOfAngle = std::clamp(vz / velocity, -1.0f, 1.0f);
 		theta = ASin(sineOfAngle)*0.5f;
 	}
 
@@ -212,8 +214,8 @@ static Bool calcTrajectory(
 	Real pitches[2];
 	Real cosPitches[2];
 	Real sinPitches[2];
-	Real theta_min = max(minPitch, -PI/2);
-	Real theta_max = min(maxPitch, PI/2);
+	Real theta_min = std::max(-PI/2, minPitch);
+	Real theta_max = std::min(PI/2, maxPitch);
 	const Real MIN_ANGLE_DIFF = (PI/(180.0f*16.0f));	// 1/16th of a degree. yes, we need that accuracy.
 //Int numLoops = 0;
 	while (theta_max > theta_min + MIN_ANGLE_DIFF)
@@ -235,8 +237,8 @@ static Bool calcTrajectory(
 		Real t0 = (horizDist / (velocity * cosPitches[0]));
 		Real t1 = (horizDist / (velocity * cosPitches[1]));
 
-		t0 = MAX(0,t0);
-		t1 = MAX(0,t1);
+		t0 = std::max(t0, 0.0f);
+		t1 = std::max(t1, 0.0f);
 
 
 		DEBUG_ASSERTCRASH(t0>=0&&t1>=0,("neg time"));
@@ -434,8 +436,8 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 	controlPoints[2].y = secondPointAlongLine.Y + controlPoints[0].y;
 
 	// Z's are determined using the highest intervening height so they won't hit hills, low end bounded by current Zs
-	highestInterveningTerrain = max( highestInterveningTerrain, controlPoints[0].z );
-	highestInterveningTerrain = max( highestInterveningTerrain, controlPoints[3].z );
+	highestInterveningTerrain = std::max( controlPoints[0].z, highestInterveningTerrain );
+	highestInterveningTerrain = std::max( controlPoints[3].z, highestInterveningTerrain );
 	controlPoints[1].z = highestInterveningTerrain + d->m_firstHeight;
 	controlPoints[2].z = highestInterveningTerrain + d->m_secondHeight;
 

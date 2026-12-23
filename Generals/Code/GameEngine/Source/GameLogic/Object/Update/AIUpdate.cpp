@@ -73,6 +73,8 @@
 #include "GameLogic/Weapon.h"
 #include "Common/Radar.h"									// For TheRadar
 
+#include <Utility/algorithm_adapter.h>
+
 #define SLEEPY_AI
 
 
@@ -356,7 +358,7 @@ void AIUpdateInterface::setGoalPositionClipped(const Coord3D* in, CommandSourceT
 			if (getObject()->isKindOf(KINDOF_AIRCRAFT) && getObject()->isSignificantlyAboveTerrain() && m_curLocomotor != nullptr)
 			{
 				// aircraft must stay further away from the map edges, to prevent getting "lost"
-				fudge = max(fudge, m_curLocomotor->getPreferredHeight());
+				fudge = std::max(m_curLocomotor->getPreferredHeight(), fudge);
 			}
 			Region3D mapRegion;
 			TheTerrainLogic->getExtent( &mapRegion );
@@ -4912,9 +4914,10 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 	xfer->xferAsciiString(&attackName);
 	if (xfer->getXferMode() == XFER_LOAD)
 	{
-		if (attackName.isNotEmpty()) {
-			m_attackInfo = TheScriptEngine->getAttackInfo(attackName);
-		}
+		// TheSuperHackers @bugfix elephancy 10/12/2026 Defer AttackPriorityInfo lookup to loadPostProcess
+		// because CHUNK_GameLogic loads before CHUNK_ScriptEngine.
+		m_xferAttackInfoName = attackName;
+		m_attackInfo = nullptr;
 	}
 
 	xfer->xferInt(&m_waypointCount);
@@ -5095,6 +5098,13 @@ void AIUpdateInterface::xfer( Xfer *xfer )
 void AIUpdateInterface::loadPostProcess()
 {
 	UpdateModule::loadPostProcess();
+
+	// TheSuperHackers @info Resolve saved AttackPriorityInfo after CHUNK_ScriptEngine has loaded.
+	if (m_xferAttackInfoName.isNotEmpty())
+	{
+		m_attackInfo = TheScriptEngine->getAttackInfo(m_xferAttackInfoName);
+		m_xferAttackInfoName.clear();
+	}
 
 	if (m_fixLocoInPostProcess && m_curLocomotorSet!=LOCOMOTORSET_INVALID)
 	{

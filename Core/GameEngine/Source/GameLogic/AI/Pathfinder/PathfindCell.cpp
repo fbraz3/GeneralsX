@@ -24,6 +24,8 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "WWMath/wwmath.h"
 
+#include <Utility/algorithm_adapter.h>
+
 /**
  * Constructor
  */
@@ -561,7 +563,7 @@ void PathfindCell::forwardInsertionSort(PathfindCellList& list)
 	}
 
 	// If the node needs inserting before the current list head
-	if (m_info->m_totalCost < list.m_head->m_info->m_totalCost) {
+	if (hasHigherPriority(m_info, list.m_head->m_info)) {
 		m_info->m_prevOpen = nullptr;
 		list.m_head->m_info->m_prevOpen = this->m_info;
 		m_info->m_nextOpen = list.m_head->m_info;
@@ -571,7 +573,7 @@ void PathfindCell::forwardInsertionSort(PathfindCellList& list)
 
 	// Traverse the list to find correct position
 	PathfindCell* current = list.m_head;
-	while (current->m_info->m_nextOpen && current->m_info->m_nextOpen->m_totalCost <= m_info->m_totalCost) {
+	while (current->m_info->m_nextOpen && !hasHigherPriority(m_info, current->m_info->m_nextOpen)) {
 		current = current->getNextOpen();
 	}
 
@@ -607,7 +609,7 @@ void PathfindCell::reverseInsertionSort(PathfindCellList& list)
 	}
 
 	// If the node needs inserting after the current list tail
-	if (m_info->m_totalCost >= list.m_tail->m_info->m_totalCost) {
+	if (!hasHigherPriority(m_info, list.m_tail->m_info)) {
 		m_info->m_prevOpen = list.m_tail->m_info;
 		list.m_tail->m_info->m_nextOpen = this->m_info;
 		m_info->m_nextOpen = nullptr;
@@ -617,7 +619,7 @@ void PathfindCell::reverseInsertionSort(PathfindCellList& list)
 
 	// Traverse the list to find correct position
 	PathfindCell* current = list.m_tail;
-	while (current->m_info->m_prevOpen && current->m_info->m_prevOpen->m_totalCost > m_info->m_totalCost) {
+	while (current->m_info->m_prevOpen && hasHigherPriority(m_info, current->m_info->m_prevOpen)) {
 		current = current->getPrevOpen();
 	}
 
@@ -855,28 +857,45 @@ Bool PathfindCell::isObstacleFence() const
 #endif
 }
 
+// TheSuperHackers @bugfix Mauller 21/11/2026 Improve distance to goal evaluation.
+// The octile distance uses the same 10/14 movement weights as the grid to prevent distance overestimation.
+static UnsignedInt octileDistance(const PathfindCell *start, const PathfindCell *finish)
+{
+	DEBUG_ASSERTCRASH(start->hasInfo() && finish->hasInfo(), ("Has to have info."));
+	const Int dx = abs(start->getXIndex() - finish->getXIndex());
+	const Int dy = abs(start->getYIndex() - finish->getYIndex());
+
+	return COST_ORTHOGONAL * std::max(dy, dx) + (COST_DIAGONAL - COST_ORTHOGONAL) * std::min(dy, dx);
+}
+
 UnsignedInt PathfindCell::costToGoal( PathfindCell *goal )
 {
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
-	Int dx = m_info->m_pos.x - goal->getXIndex();
-	Int dy = m_info->m_pos.y - goal->getYIndex();
+#if RETAIL_COMPATIBLE_PATHFINDING
+	if (!s_useFixedPathfinding)
+	{
+		Int dx = m_info->m_pos.x - goal->getXIndex();
+		Int dy = m_info->m_pos.y - goal->getYIndex();
 #define NO_REAL_DIST
 #ifdef REAL_DIST
-	Int cost = COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy));
+		Int cost = COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy));
 #else
-	if (dx<0) dx = -dx;
-	if (dy<0) dy = -dy;
-	Int cost;
-	if (dx>dy) {
-		cost= COST_ORTHOGONAL*dx + (COST_ORTHOGONAL*dy)/2;
-	}	else {
-		cost= COST_ORTHOGONAL*dy + (COST_ORTHOGONAL*dx)/2;
-	}
-
+		if (dx<0) dx = -dx;
+		if (dy<0) dy = -dy;
+		Int cost;
+		if (dx>dy) {
+			cost= COST_ORTHOGONAL*dx + (COST_ORTHOGONAL*dy)/2;
+		}	else {
+			cost= COST_ORTHOGONAL*dy + (COST_ORTHOGONAL*dx)/2;
+		}
 #endif
-
-
-	return cost;
+		return cost;
+	}
+	else
+#endif
+	{
+		return octileDistance(this, goal);
+	}
 }
 
 UnsignedInt PathfindCell::costToHierGoal( PathfindCell *goal )
@@ -886,10 +905,19 @@ UnsignedInt PathfindCell::costToHierGoal( PathfindCell *goal )
 		DEBUG_CRASH( ("Has to have info.") );
 		return 100000; //...patch hack 1.01
 	}
-	Int dx = m_info->m_pos.x - goal->getXIndex();
-	Int dy = m_info->m_pos.y - goal->getYIndex();
-	Int cost = REAL_TO_INT_FLOOR(COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy)) + 0.5f);
-	return cost;
+#if RETAIL_COMPATIBLE_PATHFINDING
+	if (!s_useFixedPathfinding)
+	{
+		Int dx = m_info->m_pos.x - goal->getXIndex();
+		Int dy = m_info->m_pos.y - goal->getYIndex();
+		Int cost = REAL_TO_INT_FLOOR(COST_ORTHOGONAL*WWMath::Sqrt((float)(dx*dx + dy*dy)) + 0.5f);
+		return cost;
+	}
+	else
+#endif
+	{
+		return octileDistance(this, goal);
+	}
 }
 
 UnsignedInt PathfindCell::costSoFar( PathfindCell *parent )
