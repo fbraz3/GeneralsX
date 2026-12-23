@@ -167,13 +167,22 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 	DEBUG_LOG(("IP: 0x%8.8X (%s)", ip, str.str()));
 	/* 	fprintf(stderr, "[LAN86] addNewIP accepted %s numeric=0x%8.8X\n", str.str(), ip); */
 
-	// GeneralsX @bugfix khiziresmars 20/12/2026 Keep host-route tunnel addresses (e.g. Tailscale) after all other addresses, so the first
-	// entry, which the options menu and LAN lobby fall back to, stays a physical adapter.
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Keep host-route tunnel addresses (e.g. Tailscale) after physical adapters,
+	// and loopback addresses last so automatic fallbacks never pick synthetic 127.x.y.z in multi-instance mode.
 	auto sortsBefore = [](const EnumeratedIP *lhs, const EnumeratedIP *rhs) -> Bool
 	{
-		if (lhs->isHostRouteTunnel() != rhs->isHostRouteTunnel())
+		auto rank = [](const EnumeratedIP *entry) -> Int
 		{
-			return !lhs->isHostRouteTunnel();
+			// GeneralsX @bugfix fbraz3 22/12/2026 Physical (0) < tunnel (1) < loopback (2).
+			if ((entry->getIP() >> 24) == 127) return 2;
+			if (entry->isHostRouteTunnel()) return 1;
+			return 0;
+		};
+		const Int lhsRank = rank(lhs);
+		const Int rhsRank = rank(rhs);
+		if (lhsRank != rhsRank)
+		{
+			return lhsRank < rhsRank;
 		}
 		return lhs->getIP() < rhs->getIP();
 	};
