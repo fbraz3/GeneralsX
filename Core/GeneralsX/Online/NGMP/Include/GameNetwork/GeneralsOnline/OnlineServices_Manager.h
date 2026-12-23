@@ -27,6 +27,8 @@
 #include <unordered_map>
 #include <type_traits>
 
+struct LobbyEntry;
+
 class NGMP_OnlineServices_AuthInterface;
 class NGMP_OnlineServices_LobbyInterface;
 class NGMP_OnlineServices_RoomsInterface;
@@ -191,6 +193,11 @@ public:
     int64_t getCurrentLobbyId() const { return m_currentLobbyId; }
     void setCurrentLobbyId(int64_t id) { m_currentLobbyId = id; }
     bool isLobbyOwner() const { return m_isLobbyOwner; }
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Main thread only: apply lobby details staged by worker threads now
+    // (also called right before a guest launches, so START_GAME never reads an older snapshot).
+    void applyPendingLobbyDetails();
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Drop staged lobby details/roster when leaving the lobby.
+    int64_t invalidatePendingLobbyData();
 
     void requestLobbyDetailsAsync(int64_t lobbyId = -1);
 
@@ -296,9 +303,10 @@ private:
     std::vector<NGMPLobbyPlayer> m_lobbyPlayers;
 
     // Staging room state
-    int64_t m_currentLobbyId = -1;
-    int64_t m_hostUserId = -1;
-    bool m_isLobbyOwner = false;
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Written by lobby worker threads and read by update() on the main thread
+    std::atomic<int64_t> m_currentLobbyId{-1};
+    std::atomic<int64_t> m_hostUserId{-1};
+    std::atomic<bool> m_isLobbyOwner{false};
     std::string m_turnUsername;
     std::string m_turnToken;
 
@@ -359,9 +367,23 @@ private:
     std::atomic<bool> m_shuttingDown{false};
     std::atomic<uint64_t> m_matchmakingGeneration{0};
     bool isStaleMatchmakingEvent(const NGMPEvent& ev) const;
+    bool isStaleLobbyEventLocked(const NGMPEvent& ev) const;
 
     mutable std::mutex m_eventMutex;
     std::queue<NGMPEvent> m_eventQueue;
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Lobby data parsed on worker threads waits here (under m_eventMutex)
+    // and is applied on the main thread in update(), so the UI never reads it while a worker rewrites it.
+    std::unique_ptr<LobbyEntry> m_pendingCurrentLobby;
+    std::vector<NGMPLobbyPlayer> m_pendingLobbyPlayers;
+    bool m_hasPendingLobbyPlayers = false;
+    std::vector<NGMPLobby> m_pendingLobbies;
+    bool m_hasPendingLobbies = false;
+    void applyPendingCurrentLobby(const LobbyEntry& details);
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Bumped when the player leaves a lobby; details fetched for an
+    // older generation are dropped instead of restoring the departed lobby. Start at 1 so generation 0 means untagged.
+    uint64_t m_lobbyDetailsGeneration = 1; // guarded by m_eventMutex
+    uint64_t currentLobbyGeneration();
+    void requestLobbyDetailsForGeneration(int64_t targetId, uint64_t requestGeneration);
     std::queue<NGMPEvent> m_uiEventQueue;
 };
 

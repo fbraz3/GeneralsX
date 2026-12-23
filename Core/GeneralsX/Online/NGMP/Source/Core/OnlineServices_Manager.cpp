@@ -44,9 +44,76 @@ bool NGMP_OnlineServicesManager::isStaleMatchmakingEvent(const NGMPEvent& ev) co
            ev.generation != m_matchmakingGeneration.load();
 }
 
+// GeneralsX @bugfix fbraz3 22/12/2026 Drop lobby create/join events whose generation was invalidated by leave (caller holds m_eventMutex)
+bool NGMP_OnlineServicesManager::isStaleLobbyEventLocked(const NGMPEvent& ev) const {
+    return (ev.type == NGMPEvent::EVENT_LOBBY_CREATED ||
+            ev.type == NGMPEvent::EVENT_LOBBY_JOINED ||
+            ev.type == NGMPEvent::EVENT_LOBBY_CREATE_FAILED ||
+            ev.type == NGMPEvent::EVENT_LOBBY_JOIN_FAILED) &&
+           ev.generation != 0 &&
+           ev.generation != m_lobbyDetailsGeneration;
+}
+
 void NGMP_OnlineServicesManager::postEvent(const NGMPEvent& event) {
     std::lock_guard<std::mutex> lock(m_eventMutex);
     m_eventQueue.push(event);
+}
+
+// GeneralsX @bugfix khiziresmars 20/12/2026 Copy lobby details fetched by requestLobbyDetailsAsync into the current lobby (main thread only)
+void NGMP_OnlineServicesManager::applyPendingCurrentLobby(const LobbyEntry& details) {
+    NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
+    if (!pLobbyInterface) {
+        return;
+    }
+    LobbyEntry& curLobby = pLobbyInterface->GetCurrentLobby();
+    curLobby.lobbyID = details.lobbyID;
+    curLobby.match_id = details.match_id;
+    curLobby.owner = details.owner;
+    curLobby.name = details.name;
+    curLobby.map_name = details.map_name;
+    curLobby.map_path = details.map_path;
+    curLobby.map_official = details.map_official;
+    curLobby.starting_cash = details.starting_cash;
+    curLobby.limit_superweapons = details.limit_superweapons;
+    curLobby.track_stats = details.track_stats;
+    curLobby.allow_observers = details.allow_observers;
+    curLobby.rng_seed = details.rng_seed;
+    curLobby.exe_crc = details.exe_crc;
+    curLobby.ini_crc = details.ini_crc;
+    curLobby.max_players = details.max_players;
+    curLobby.current_players = details.current_players;
+    curLobby.members = details.members;
+}
+
+void NGMP_OnlineServicesManager::applyPendingLobbyDetails() {
+    std::unique_ptr<LobbyEntry> pendingCurrentLobby;
+    {
+        std::lock_guard<std::mutex> lock(m_eventMutex);
+        pendingCurrentLobby = std::move(m_pendingCurrentLobby);
+        if (m_hasPendingLobbyPlayers) {
+            m_lobbyPlayers = std::move(m_pendingLobbyPlayers);
+            m_pendingLobbyPlayers.clear();
+            m_hasPendingLobbyPlayers = false;
+        }
+    }
+    if (pendingCurrentLobby) {
+        applyPendingCurrentLobby(*pendingCurrentLobby);
+    }
+}
+
+int64_t NGMP_OnlineServicesManager::invalidatePendingLobbyData() {
+    std::lock_guard<std::mutex> lock(m_eventMutex);
+    const int64_t previousLobbyId = m_currentLobbyId.load();
+    ++m_lobbyDetailsGeneration;
+    // Clear the lobby identity now rather than when the DELETE request completes, so WebSocket updates
+    // arriving in between do not start new details requests for the lobby we are leaving.
+    m_currentLobbyId = -1;
+    m_hostUserId = -1;
+    m_isLobbyOwner = false;
+    m_pendingCurrentLobby.reset();
+    m_pendingLobbyPlayers.clear();
+    m_hasPendingLobbyPlayers = false;
+    return previousLobbyId;
 }
 
 void NGMP_OnlineServicesManager::update() {
@@ -54,7 +121,15 @@ void NGMP_OnlineServicesManager::update() {
     {
         std::lock_guard<std::mutex> lock(m_eventMutex);
         std::swap(pendingEvents, m_eventQueue);
+        if (m_hasPendingLobbies) {
+            m_lobbies = std::move(m_pendingLobbies);
+            m_pendingLobbies.clear();
+            m_hasPendingLobbies = false;
+        }
     }
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Apply lobby data from worker threads here, on the main thread,
+    // before the events they posted afterwards are handled.
+    applyPendingLobbyDetails();
 
     std::vector<NGMPEvent> uiEvents;
     while (!pendingEvents.empty()) {
@@ -173,6 +248,10 @@ void NGMP_OnlineServicesManager::update() {
                                     {
                                         std::lock_guard<std::mutex> lock(m_eventMutex);
                                         m_lobbyPlayers = std::move(updatedPlayers);
+                                        // GeneralsX @bugfix khiziresmars 20/12/2026 This roster supersedes a REST roster staged
+                                        // earlier; otherwise the next update() would put the older roster back.
+                                        m_pendingLobbyPlayers.clear();
+                                        m_hasPendingLobbyPlayers = false;
                                     }
                                     fprintf(stderr, "[NGMP] Updated lobby player roster (%zu players)\n", m_lobbyPlayers.size());
                                     for (const auto& p : m_lobbyPlayers) {
@@ -363,6 +442,13 @@ void NGMP_OnlineServicesManager::update() {
         if (isStaleMatchmakingEvent(ev)) {
             continue;
         }
+        // GeneralsX @bugfix fbraz3 22/12/2026 Drop lobby create/join events invalidated by leave before queueing to UI
+        {
+            std::lock_guard<std::mutex> lock(m_eventMutex);
+            if (isStaleLobbyEventLocked(ev)) {
+                continue;
+            }
+        }
         if (ev.type != NGMPEvent::EVENT_WEBSOCKET_MESSAGE && ev.type != NGMPEvent::EVENT_MOTD_FETCHED) {
             uiEvents.push_back(ev);
         }
@@ -375,10 +461,15 @@ void NGMP_OnlineServicesManager::update() {
         }
     }
 
-    if (!m_pNetworkMesh && m_isLoggedIn) {
-        m_pNetworkMesh = std::make_unique<NetworkMesh>();
-        if (!m_turnUsername.empty() && !m_turnToken.empty()) {
-            m_pNetworkMesh->SetTURNCredentials(m_turnUsername, m_turnToken);
+    // GeneralsX @bugfix fbraz3 22/12/2026 Hold m_eventMutex across mesh creation and TURN credential read
+    // so workers storing new credentials cannot race with update().
+    if (m_isLoggedIn) {
+        std::lock_guard<std::mutex> lock(m_eventMutex);
+        if (!m_pNetworkMesh) {
+            m_pNetworkMesh = std::make_unique<NetworkMesh>();
+            if (!m_turnUsername.empty() && !m_turnToken.empty()) {
+                m_pNetworkMesh->SetTURNCredentials(m_turnUsername, m_turnToken);
+            }
         }
     }
     if (m_pNetworkMesh) {
@@ -418,7 +509,7 @@ std::vector<NGMPEvent> NGMP_OnlineServicesManager::pollEvents() {
     std::lock_guard<std::mutex> lock(m_eventMutex);
     while (!m_uiEventQueue.empty()) {
         // GeneralsX @bugfix felipebraz 15/12/2026 Recheck generation when draining UI queue in case attempt was superseded after update()
-        if (!isStaleMatchmakingEvent(m_uiEventQueue.front())) {
+        if (!isStaleMatchmakingEvent(m_uiEventQueue.front()) && !isStaleLobbyEventLocked(m_uiEventQueue.front())) {
             events.push_back(m_uiEventQueue.front());
         }
         m_uiEventQueue.pop();
@@ -536,7 +627,9 @@ void NGMP_OnlineServicesManager::requestLobbyListAsync() {
                 // Swap into member under the event mutex for safe handoff
                 {
                     std::lock_guard<std::mutex> lock(m_eventMutex);
-                    m_lobbies = lobbies;
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Hand the list to update() instead of replacing m_lobbies while the UI may iterate it
+                    m_pendingLobbies = lobbies;
+                    m_hasPendingLobbies = true;
                 }
 
                 NGMPEvent ev;
@@ -556,7 +649,9 @@ void NGMP_OnlineServicesManager::requestLobbyListAsync() {
 }
 
 void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const std::string& mapName, const std::string& mapPath, bool isOfficial, int maxPlayers, bool vanillaTeamsOnly, bool trackStats, uint32_t startingCash, bool isPassworded, const std::string& password, bool allowObservers) {
-    std::thread([this, name, mapName, mapPath, isOfficial, maxPlayers, vanillaTeamsOnly, trackStats, startingCash, isPassworded, password, allowObservers]() {
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Bind this create to the lobby generation it started in
+    const uint64_t requestGeneration = currentLobbyGeneration();
+    std::thread([this, name, mapName, mapPath, isOfficial, maxPlayers, vanillaTeamsOnly, trackStats, startingCash, isPassworded, password, allowObservers, requestGeneration]() {
         CURL* curl = curl_easy_init();
         if (!curl) return;
 
@@ -631,35 +726,55 @@ void NGMP_OnlineServicesManager::createLobbyAsync(const std::string& name, const
                 }
             } catch (...) {}
 
-            m_currentLobbyId = createdLobbyId;
-            m_hostUserId = m_userId;
-            m_isLobbyOwner = true;
-            m_turnUsername = turnUsername;
-            m_turnToken = turnToken;
-
-            if (m_pNetworkMesh && !turnUsername.empty() && !turnToken.empty()) {
-                m_pNetworkMesh->SetTURNCredentials(turnUsername, turnToken);
+            bool stale = false;
+            {
+                std::lock_guard<std::mutex> lock(m_eventMutex);
+                if (requestGeneration != m_lobbyDetailsGeneration) {
+                    stale = true;
+                } else {
+                    m_currentLobbyId = createdLobbyId;
+                    m_hostUserId = m_userId;
+                    m_isLobbyOwner = true;
+                    // GeneralsX @bugfix fbraz3 22/12/2026 Fence TURN credentials and EVENT_LOBBY_CREATED under the same generation check
+                    m_turnUsername = turnUsername;
+                    m_turnToken = turnToken;
+                    if (m_pNetworkMesh && !turnUsername.empty() && !turnToken.empty()) {
+                        m_pNetworkMesh->SetTURNCredentials(turnUsername, turnToken);
+                    }
+                    NGMPEvent ev;
+                    ev.type = NGMPEvent::EVENT_LOBBY_CREATED;
+                    ev.generation = requestGeneration;
+                    m_eventQueue.push(ev);
+                }
+            }
+            if (stale) {
+                fprintf(stderr, "[NGMP] Left the lobby screen before lobby %lld was created; leaving it\n", (long long)createdLobbyId);
+                fflush(stderr);
+                if (createdLobbyId >= 0) {
+                    updateLobbyLeave(createdLobbyId);
+                }
+                return;
             }
 
             if (createdLobbyId >= 0) {
-                requestLobbyDetailsAsync(createdLobbyId);
+                requestLobbyDetailsForGeneration(createdLobbyId, requestGeneration);
             }
             requestLobbyListAsync();
-            NGMPEvent ev;
-            ev.type = NGMPEvent::EVENT_LOBBY_CREATED;
-            postEvent(ev);
         } else {
             fprintf(stderr, "[NGMP] Create lobby failed (curl=%d, http=%ld, resp=%s)\n", res, httpCode, response.text.c_str());
             fflush(stderr);
             NGMPEvent ev;
             ev.type = NGMPEvent::EVENT_LOBBY_CREATE_FAILED;
+            ev.generation = requestGeneration;
             postEvent(ev);
         }
     }).detach();
 }
 
 void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::string& password) {
-    std::thread([this, lobbyId, password]() {
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Bind this join to the lobby generation it started in
+    const uint64_t requestGeneration = currentLobbyGeneration();
+    std::thread([this, lobbyId, password, requestGeneration]() {
         CURL* curl = curl_easy_init();
         if (!curl) return;
 
@@ -710,10 +825,6 @@ void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::stri
         curl_easy_cleanup(curl);
 
         if (res == CURLE_OK && (httpCode == 200 || httpCode == 201)) {
-            m_currentLobbyId = lobbyId;
-            m_hostUserId = -1;
-            m_isLobbyOwner = false;
-
             std::string turnUsername, turnToken;
             try {
                 auto jsonResp = json::parse(response.text);
@@ -725,33 +836,69 @@ void NGMP_OnlineServicesManager::joinLobbyAsync(int64_t lobbyId, const std::stri
                 }
             } catch (...) {}
 
-            m_turnUsername = turnUsername;
-            m_turnToken = turnToken;
-
-            if (m_pNetworkMesh && !turnUsername.empty() && !turnToken.empty()) {
-                m_pNetworkMesh->SetTURNCredentials(turnUsername, turnToken);
+            bool stale = false;
+            {
+                std::lock_guard<std::mutex> lock(m_eventMutex);
+                if (requestGeneration != m_lobbyDetailsGeneration) {
+                    stale = true;
+                } else {
+                    m_currentLobbyId = lobbyId;
+                    m_hostUserId = -1;
+                    m_isLobbyOwner = false;
+                    // GeneralsX @bugfix fbraz3 22/12/2026 Fence TURN credentials and EVENT_LOBBY_JOINED under the same generation check
+                    m_turnUsername = turnUsername;
+                    m_turnToken = turnToken;
+                    if (m_pNetworkMesh && !turnUsername.empty() && !turnToken.empty()) {
+                        m_pNetworkMesh->SetTURNCredentials(turnUsername, turnToken);
+                    }
+                    NGMPEvent ev;
+                    ev.type = NGMPEvent::EVENT_LOBBY_JOINED;
+                    ev.generation = requestGeneration;
+                    m_eventQueue.push(ev);
+                }
+            }
+            if (stale) {
+                fprintf(stderr, "[NGMP] Left before joining lobby %lld completed; leaving it\n", (long long)lobbyId);
+                fflush(stderr);
+                updateLobbyLeave(lobbyId);
+                return;
             }
 
-            requestLobbyDetailsAsync(lobbyId);
+            requestLobbyDetailsForGeneration(lobbyId, requestGeneration);
             requestLobbyListAsync();
-            NGMPEvent ev;
-            ev.type = NGMPEvent::EVENT_LOBBY_JOINED;
-            postEvent(ev);
         } else {
             fprintf(stderr, "[NGMP] Join lobby failed (curl=%d, http=%ld, resp=%s)\n", res, httpCode, response.text.c_str());
             fflush(stderr);
             NGMPEvent ev;
             ev.type = NGMPEvent::EVENT_LOBBY_JOIN_FAILED;
+            ev.generation = requestGeneration;
             postEvent(ev);
         }
     }).detach();
 }
 
 void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
-    int64_t targetId = (lobbyId >= 0) ? lobbyId : m_currentLobbyId;
+    // GeneralsX @bugfix khiziresmars 20/12/2026 Pick the lobby and its generation together, under the lock
+    // that leave uses, so a request can never pair a departed lobby with the post-leave generation.
+    int64_t targetId = -1;
+    uint64_t requestGeneration = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_eventMutex);
+        targetId = (lobbyId >= 0) ? lobbyId : m_currentLobbyId.load();
+        requestGeneration = m_lobbyDetailsGeneration;
+    }
+    requestLobbyDetailsForGeneration(targetId, requestGeneration);
+}
+
+uint64_t NGMP_OnlineServicesManager::currentLobbyGeneration() {
+    std::lock_guard<std::mutex> lock(m_eventMutex);
+    return m_lobbyDetailsGeneration;
+}
+
+void NGMP_OnlineServicesManager::requestLobbyDetailsForGeneration(int64_t targetId, uint64_t requestGeneration) {
     if (targetId < 0) return;
 
-    std::thread([this, targetId]() {
+    std::thread([this, targetId, requestGeneration]() {
         CURL* curl = curl_easy_init();
         if (!curl) return;
 
@@ -790,10 +937,8 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
                 bool limitSuperweapons = lobbyIter.value("IsLimitSuperweapons", lobbyIter.value("is_limit_superweapons", false));
                 bool allowObservers = lobbyIter.value("AllowObservers", lobbyIter.value("allow_observers", true));
 
-                bool bHostMigrated = (m_hostUserId > 0 && ownerId != m_hostUserId);
-                m_hostUserId = ownerId;
-                m_currentLobbyId = targetId;
-                m_isLobbyOwner = (ownerId == m_userId);
+                const int64_t previousHostUserId = m_hostUserId.load();
+                bool bHostMigrated = (previousHostUserId > 0 && ownerId != previousHostUserId);
 
                 int localSlotIndex = -1;
                 std::vector<NGMPLobbyPlayer> updatedLobbyPlayers;
@@ -846,10 +991,10 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
 
                 // Update NGMP LobbyInterface current lobby cache and roster under mutex
                 {
-                    std::lock_guard<std::mutex> lock(m_eventMutex);
-                    NGMP_OnlineServices_LobbyInterface* pLobbyInterface = NGMP_OnlineServicesManager::GetInterface<NGMP_OnlineServices_LobbyInterface>();
-                    if (pLobbyInterface) {
-                        LobbyEntry& curLobby = pLobbyInterface->GetCurrentLobby();
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Parse into a copy; update() copies it into the current lobby on the main thread
+                    std::unique_ptr<LobbyEntry> parsedLobby(new LobbyEntry());
+                    {
+                        LobbyEntry& curLobby = *parsedLobby;
                         curLobby.lobbyID = targetId;
                         curLobby.match_id = lobbyIter.value("MatchID", lobbyIter.value("match_id", uint64_t(0)));
                         curLobby.owner = ownerId;
@@ -869,17 +1014,36 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
                         curLobby.members = std::move(lobbyMembers);
                     }
 
+                    std::lock_guard<std::mutex> lock(m_eventMutex);
+                    if (requestGeneration != m_lobbyDetailsGeneration) {
+                        // The player left the lobby while this request was in flight; do not restore it.
+                        return;
+                    }
+                    // GeneralsX @bugfix khiziresmars 20/12/2026 Set the lobby identity only after the generation check
+                    // (and under the same lock as invalidatePendingLobbyData), so a stale response cannot restore it.
+                    m_hostUserId = ownerId;
+                    m_currentLobbyId = targetId;
+                    m_isLobbyOwner = (ownerId == m_userId);
+                    m_pendingCurrentLobby = std::move(parsedLobby);
                     if (!updatedLobbyPlayers.empty()) {
-                        m_lobbyPlayers = std::move(updatedLobbyPlayers);
+                        m_pendingLobbyPlayers = std::move(updatedLobbyPlayers);
+                        m_hasPendingLobbyPlayers = true;
                     }
                 }
 
                 // If guest is no longer part of the lobby members list, trigger lobby exit
-                if (!m_isLobbyOwner && localSlotIndex < 0 && m_currentLobbyId == targetId) {
+                bool removedFromLobby = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_eventMutex);
+                    if (requestGeneration == m_lobbyDetailsGeneration && !m_isLobbyOwner && localSlotIndex < 0 && m_currentLobbyId == targetId) {
+                        m_currentLobbyId = -1;
+                        removedFromLobby = true;
+                    }
+                }
+                if (removedFromLobby) {
                     fprintf(stderr, "[NGMP] Local player %lld no longer in lobby %lld members roster\n",
                         (long long)m_userId, (long long)targetId);
                     fflush(stderr);
-                    m_currentLobbyId = -1;
                     NGMPEvent leftEv;
                     leftEv.type = NGMPEvent::EVENT_LOBBY_LEFT;
                     postEvent(leftEv);
@@ -892,19 +1056,28 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
 
                 if (bHostMigrated) {
                     fprintf(stderr, "[NGMP] Host migrated to new owner %lld (previous host=%lld)\n",
-                        (long long)ownerId, (long long)m_hostUserId);
+                        (long long)ownerId, (long long)previousHostUserId);
                     fflush(stderr);
                 }
 
                 if (ownerId <= 0) {
-                    fprintf(stderr, "[NGMP] Lobby %lld has no valid owner, disbanding staging room\n", (long long)targetId);
-                    fflush(stderr);
-                    m_currentLobbyId = -1;
-                    m_isLobbyOwner = false;
-                    m_hostUserId = -1;
-                    NGMPEvent leftEv;
-                    leftEv.type = NGMPEvent::EVENT_LOBBY_LEFT;
-                    postEvent(leftEv);
+                    bool disbanded = false;
+                    {
+                        std::lock_guard<std::mutex> lock(m_eventMutex);
+                        if (requestGeneration == m_lobbyDetailsGeneration) {
+                            m_currentLobbyId = -1;
+                            m_isLobbyOwner = false;
+                            m_hostUserId = -1;
+                            disbanded = true;
+                        }
+                    }
+                    if (disbanded) {
+                        fprintf(stderr, "[NGMP] Lobby %lld has no valid owner, disbanding staging room\n", (long long)targetId);
+                        fflush(stderr);
+                        NGMPEvent leftEv;
+                        leftEv.type = NGMPEvent::EVENT_LOBBY_LEFT;
+                        postEvent(leftEv);
+                    }
                     return;
                 }
 
@@ -919,9 +1092,18 @@ void NGMP_OnlineServicesManager::requestLobbyDetailsAsync(int64_t lobbyId) {
         } else {
             fprintf(stderr, "[NGMP] GET Lobby %lld failed (curl=%d, http=%ld)\n", (long long)targetId, res, httpCode);
             fflush(stderr);
-            if (!m_isLobbyOwner && (httpCode == 404 || httpCode == 400 || httpCode == 410)) {
-                // Lobby was closed / host left
-                m_currentLobbyId = -1;
+            // GeneralsX @bugfix fbraz3 22/12/2026 Check lobby generation before clearing identity or posting EVENT_LOBBY_LEFT on error
+            bool lobbyClosed = false;
+            {
+                std::lock_guard<std::mutex> lock(m_eventMutex);
+                if (requestGeneration == m_lobbyDetailsGeneration && !m_isLobbyOwner &&
+                    (httpCode == 404 || httpCode == 400 || httpCode == 410)) {
+                    // Lobby was closed / host left
+                    m_currentLobbyId = -1;
+                    lobbyClosed = true;
+                }
+            }
+            if (lobbyClosed) {
                 NGMPEvent leftEv;
                 leftEv.type = NGMPEvent::EVENT_LOBBY_LEFT;
                 postEvent(leftEv);
@@ -1097,7 +1279,7 @@ void NGMP_OnlineServicesManager::updateLobbyForceStart() {
 }
 
 void NGMP_OnlineServicesManager::updateLobbyLeave(int64_t lobbyId) {
-    int64_t targetId = (lobbyId >= 0) ? lobbyId : m_currentLobbyId;
+    int64_t targetId = (lobbyId >= 0) ? lobbyId : m_currentLobbyId.load();
     if (targetId < 0 || getAuthToken().empty()) return;
 
     std::thread([this, targetId]() {
@@ -1132,8 +1314,12 @@ void NGMP_OnlineServicesManager::updateLobbyLeave(int64_t lobbyId) {
             fflush(stderr);
         }
 
-        m_currentLobbyId = -1;
-        m_isLobbyOwner = false;
+        // GeneralsX @bugfix khiziresmars 20/12/2026 The identity was already cleared on leave; only clear it here
+        // if it still names this lobby, so a lobby joined while the DELETE was in flight is kept.
+        int64_t expectedLobbyId = targetId;
+        if (m_currentLobbyId.compare_exchange_strong(expectedLobbyId, -1)) {
+            m_isLobbyOwner = false;
+        }
     }).detach();
 }
 
