@@ -67,6 +67,8 @@ public:
 	void setOnlineIPAddress(AsciiString IP);
 	void setLANIPAddress(UnsignedInt IP);
 	void setOnlineIPAddress(UnsignedInt IP);
+	// GeneralsX @feature sam27697 20/12/2026 Peer addresses that receive LAN lobby traffic by unicast (issue #432).
+	AsciiString getLANDiscoveryPeers() const;
 	Bool getArchiveReplaysEnabled() const;
 	Bool getAlternateMouseModeEnabled();
 	Bool getRightMouseScrollWithAlternateMouseEnabled() const;

@@ -88,8 +88,19 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 		fillInLANMessage( &reply );
 		reply.messageType = LANMessage::MSG_LOBBY_ANNOUNCE;
 
-		sendMessage(&reply);
+		// GeneralsX @feature sam27697 20/12/2026 Answer the requester directly as well as by broadcast, so a player
+		// who reaches us through a tunnel without broadcast (WireGuard, Tailscale) still gets the answer (issue #432).
+		sendMessage(&reply, senderIP);
 		m_lastResendTime = timeGetTime();
+
+		// GeneralsX @bugfix sam27697 21/12/2026 This answer replaces the next periodic announcement, which is also what
+		// keeps our own lobby entry fresh. Refresh it here, or a peer that asks every few seconds (discovery peers do)
+		// makes our own name drop out of our player list (issue #432).
+		LANPlayer *localPlayer = LookupPlayer(m_localIP);
+		if (localPlayer != nullptr)
+		{
+			localPlayer->setLastHeard(m_lastResendTime);
+		}
 	}
 	else
 	{
@@ -108,7 +119,8 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 				reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
 				reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
-				sendMessage(&reply);
+				// GeneralsX @feature sam27697 20/12/2026 Answer the requester directly as well as by broadcast (issue #432).
+				sendMessage(&reply, senderIP);
 			}
 		}
 		else
@@ -463,6 +475,20 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 				// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
 				if (slot->isHuman() && slot->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0)
 				{
+					// GeneralsX @bugfix fbraz3 22/12/2026 Treat a repeated join request from an already accepted player
+					// (same IP, name, and serial) as idempotent and resend MSG_JOIN_ACCEPT instead of RET_DUPLICATE_NAME.
+					if (player > 0 && slot->getIP() == senderIP && slot->getSerial().compare(msg->GameToJoin.serial) == 0)
+					{
+						reply.messageType = LANMessage::MSG_JOIN_ACCEPT;
+						CopyWcharToWindowsWideChar(reply.GameJoined.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameJoined.gameName) - 1);
+						reply.GameJoined.slotPosition = player;
+						reply.GameJoined.gameIP = replyGameIP;
+						reply.GameJoined.playerIP = senderIP;
+						slot->setLastHeard(timeGetTime());
+						canJoin = false;
+						DEBUG_LOG(("LANAPI::handleRequestJoin - repeated join from accepted player, resending accept."));
+						break;
+					}
 					// just deny duplicates
 					reply.messageType = LANMessage::MSG_JOIN_DENY;
 					reply.GameNotJoined.reason = LANAPIInterface::RET_DUPLICATE_NAME;

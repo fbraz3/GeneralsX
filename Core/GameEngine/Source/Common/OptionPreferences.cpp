@@ -180,6 +180,26 @@ void OptionPreferences::setOnlineIPAddress(UnsignedInt IP)
 	(*this)["GameSpyIPAddress"] = tmp;
 }
 
+// GeneralsX @feature sam27697 20/12/2026 List of IPv4 addresses that also receive LAN lobby packets by unicast,
+// for players reached through a tunnel that carries no broadcasts (WireGuard, Tailscale). Issue #432.
+// The GENERALSX_LAN_PEERS environment variable overrides the Options.ini key LANDiscoveryPeers.
+AsciiString OptionPreferences::getLANDiscoveryPeers() const
+{
+	const char *value = getenv("GENERALSX_LAN_PEERS");
+	if (value != nullptr && value[0] != '\0')
+	{
+		return AsciiString(value);
+	}
+
+	OptionPreferences::const_iterator it = find("LANDiscoveryPeers");
+	if (it == end())
+	{
+		return AsciiString::TheEmptyString;
+	}
+
+	return it->second;
+}
+
 Bool OptionPreferences::getArchiveReplaysEnabled() const
 {
 	OptionPreferences::const_iterator it = find("ArchiveReplays");
