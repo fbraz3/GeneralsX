@@ -14,6 +14,8 @@ set_target_file_info(z_generals
     ${rts_rc_file}
     VERSION_HEADERS
 )
+# GeneralsX @build fbraz3 19/08/2026 Preserve mixed-case executable name on case-sensitive filesystems (set_target_file_info lowercases on non-Windows).
+set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
 
 # GeneralsX @build BenderAI 13/02/2026 Windows-specific libraries
 if(WIN32)
