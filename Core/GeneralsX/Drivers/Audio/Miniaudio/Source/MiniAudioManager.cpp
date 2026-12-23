@@ -1233,6 +1233,7 @@ Bool MiniAudioManager::doesViolateLimit(AudioEventRTS *event) const
 	for (auto arIt = m_audioRequests.begin(); arIt != m_audioRequests.end(); ++arIt) {
 		AudioRequest *req = (*arIt);
 		if (req && req->m_pendingEvent &&
+			req->m_pendingEvent.Peek() != event &&
 			req->m_pendingEvent->getEventName() == event->getEventName()) {
 			totalRequestCount++;
 			totalCount++;
@@ -1410,7 +1411,7 @@ void MiniAudioManager::processRequestList(void)
 			continue;
 		}
 
-		if (!req->m_requiresCheckForSample || checkForSample(req))
+		if (req->m_isLoopContinuation || !req->m_requiresCheckForSample || checkForSample(req))
 			processRequest(req);
 
 		deleteInstance(req);
@@ -1602,9 +1603,10 @@ Bool MiniAudioManager::startNextLoop(PlayingAudio *looping)
 
 		AudioRequest *req = allocateAudioRequest();
 		req->m_pendingEvent = looping->m_audioEventRTS;
-		// GeneralsX @bugfix fbraz3 22/12/2026 Skip limit check for loop continuations so the outgoing voice
-		// still in m_playingSounds is not double-counted against the event's Limit.
+		// GeneralsX @bugfix fbraz3 22/12/2026 Mark loop continuations explicitly so appendAudioRequest() /
+		// isReadyToProcess() flipping m_requiresCheckForSample back to true cannot drop the repeat.
 		req->m_requiresCheckForSample = false;
+		req->m_isLoopContinuation = true;
 		appendAudioRequest(req);
 		return true;
 	}

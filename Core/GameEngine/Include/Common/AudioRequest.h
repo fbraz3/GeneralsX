@@ -52,6 +52,7 @@ public:
 		, m_handleToInteractOn(AHSV_Error)
 		, m_requiresCheckForSample(false)
 		, m_requestStop(false)
+		, m_isLoopContinuation(false)
 	{}
 
 	// GeneralsX @bugfix Codex 26/11/2026 Use elapsed milliseconds for queued sounds in the 60 Hz build.
@@ -64,4 +65,5 @@ public:
 	AudioHandle m_handleToInteractOn;
 	Bool m_requiresCheckForSample;
 	Bool m_requestStop; // Let the audio play and finish but stop looping if it is looping
+	Bool m_isLoopContinuation; // True for delayed AC_LOOP repeats that bypass self-limiting
 };
