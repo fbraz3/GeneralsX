@@ -37,19 +37,22 @@ class EnumeratedIP : public MemoryPoolObject
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(EnumeratedIP, "EnumeratedIP")
 public:
-	EnumeratedIP() { m_IPstring = ""; m_next = nullptr; m_IP = 0; }
+	EnumeratedIP() { m_IPstring = ""; m_next = nullptr; m_IP = 0; m_isHostRouteTunnel = FALSE; }
 
 	// Access functions
 	AsciiString getIPstring() { return m_IPstring; }
 	void setIPstring( AsciiString name ) { m_IPstring = name; }
 	UnsignedInt getIP() { return m_IP; }
 	void setIP( UnsignedInt IP ) { m_IP = IP; }
+	Bool isHostRouteTunnel() const { return m_isHostRouteTunnel; }
+	void setIsHostRouteTunnel( Bool isTunnel ) { m_isHostRouteTunnel = isTunnel; }
 	EnumeratedIP *getNext() { return m_next; }
 	void setNext( EnumeratedIP *next ) { m_next = next; }
 
 protected:
 	AsciiString m_IPstring;
 	UnsignedInt m_IP;
+	Bool m_isHostRouteTunnel;
 	EnumeratedIP *m_next;
 };
 EMPTY_DTOR(EnumeratedIP)

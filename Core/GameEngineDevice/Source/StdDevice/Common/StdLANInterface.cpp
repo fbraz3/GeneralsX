@@ -83,6 +83,20 @@ static bool HasSubnetNetmask(const struct ifaddrs *ifa)
 	return HostNetmaskOf(ifa, &mask) && mask != 0 && mask != 0xFFFFFFFFu;
 }
 // GeneralsX @refactor Mr. Meesseeks 17/09/2026 Common interface suitability predicate for address enumeration and broadcast discovery.
+static bool IsExcludedVirtualInterfaceName(const char *name)
+{
+	if (name == nullptr)
+	{
+		return false;
+	}
+	return strncmp(name, "docker", 6) == 0 ||
+		strncmp(name, "veth", 4) == 0 ||
+		strncmp(name, "virbr", 5) == 0 ||
+		strncmp(name, "awdl", 4) == 0 ||
+		strncmp(name, "llw", 3) == 0 ||
+		IsDockerUserBridgeName(name);
+}
+
 static bool IsUsableInterface(const struct ifaddrs *ifa)
 {
 	if (ifa == nullptr || ifa->ifa_addr == nullptr)
@@ -124,15 +138,10 @@ static bool IsUsableInterface(const struct ifaddrs *ifa)
 	if (ifa->ifa_name != nullptr)
 	{
 		const char *name = ifa->ifa_name;
-		if (strncmp(name, "docker", 6) == 0 ||
-			strncmp(name, "veth", 4) == 0 ||
-			strncmp(name, "virbr", 5) == 0 ||
-			strncmp(name, "awdl", 4) == 0 ||
-			strncmp(name, "llw", 3) == 0 ||
+		if (IsExcludedVirtualInterfaceName(name) ||
 			// GeneralsX @bugfix khiziresmars 20/12/2026 macOS creates utun* for WireGuard/Tailscale as well as system VPNs;
 			// keep a subnetted utun tunnel (like a Linux wg0) and exclude the rest as before.
-			(strncmp(name, "utun", 4) == 0 && !isSubnetP2PLink) ||
-			IsDockerUserBridgeName(name))
+			(strncmp(name, "utun", 4) == 0 && !isSubnetP2PLink))
 		{
 			return false;
 		}
@@ -182,10 +191,7 @@ static bool IsHostRouteTunnel(const struct ifaddrs *ifa)
 	{
 		return false;
 	}
-	const char *name = ifa->ifa_name;
-	if (name != nullptr &&
-		(strncmp(name, "docker", 6) == 0 || strncmp(name, "veth", 4) == 0 || strncmp(name, "virbr", 5) == 0 ||
-		 strncmp(name, "awdl", 4) == 0 || strncmp(name, "llw", 3) == 0 || IsDockerUserBridgeName(name)))
+	if (IsExcludedVirtualInterfaceName(ifa->ifa_name))
 	{
 		return false;
 	}

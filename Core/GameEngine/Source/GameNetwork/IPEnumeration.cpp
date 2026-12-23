@@ -162,21 +162,20 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 
 	newIP->setIPstring(str);
 	newIP->setIP(ip);
+	newIP->setIsHostRouteTunnel(LANInterfaceDevice::isHostRouteTunnelAddress(ip));
 
 	DEBUG_LOG(("IP: 0x%8.8X (%s)", ip, str.str()));
 	/* 	fprintf(stderr, "[LAN86] addNewIP accepted %s numeric=0x%8.8X\n", str.str(), ip); */
 
 	// GeneralsX @bugfix khiziresmars 20/12/2026 Keep host-route tunnel addresses (e.g. Tailscale) after all other addresses, so the first
 	// entry, which the options menu and LAN lobby fall back to, stays a physical adapter.
-	auto sortsBefore = [](UnsignedInt lhs, UnsignedInt rhs) -> Bool
+	auto sortsBefore = [](const EnumeratedIP *lhs, const EnumeratedIP *rhs) -> Bool
 	{
-		const Bool lhsTunnel = LANInterfaceDevice::isHostRouteTunnelAddress(lhs);
-		const Bool rhsTunnel = LANInterfaceDevice::isHostRouteTunnelAddress(rhs);
-		if (lhsTunnel != rhsTunnel)
+		if (lhs->isHostRouteTunnel() != rhs->isHostRouteTunnel())
 		{
-			return !lhsTunnel;
+			return !lhs->isHostRouteTunnel();
 		}
-		return lhs < rhs;
+		return lhs->getIP() < rhs->getIP();
 	};
 
 	// Add the IP to the list in ascending order
@@ -187,7 +186,7 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 	}
 	else
 	{
-		if (sortsBefore(newIP->getIP(), m_IPlist->getIP()))
+		if (sortsBefore(newIP, m_IPlist))
 		{
 			newIP->setNext(m_IPlist);
 			m_IPlist = newIP;
@@ -195,7 +194,7 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 		else
 		{
 			EnumeratedIP *p = m_IPlist;
-			while (p->getNext() && sortsBefore(p->getNext()->getIP(), newIP->getIP()))
+			while (p->getNext() && sortsBefore(p->getNext(), newIP))
 			{
 				p = p->getNext();
 			}
