@@ -213,6 +213,8 @@ bool loadVulkanDevice(VulkanFunctions &vk, VkDevice device, std::string &outErro
 	GX_LOAD_VK_DEV(vkDestroyPipeline);
 	GX_LOAD_VK_DEV(vkCreatePipelineCache);
 	GX_LOAD_VK_DEV(vkDestroyPipelineCache);
+	// Optional: pipeline cache persistence gracefully falls back if unavailable.
+	vk.vkGetPipelineCacheData = reinterpret_cast<PFN_vkGetPipelineCacheData>(vk.vkGetDeviceProcAddr(device, "vkGetPipelineCacheData"));
 	GX_LOAD_VK_DEV(vkCmdBeginRenderPass);
 	GX_LOAD_VK_DEV(vkCmdEndRenderPass);
 	GX_LOAD_VK_DEV(vkCmdClearAttachments);

@@ -2386,7 +2386,11 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 
 	UploadFrame &frame = m_uploadFrames[m_activeUploadFrame];
 	const uint32_t fvfFlags = buildFvfFlagsForLayout(draw.vertexLayout);
-	const uint32_t vsOffset = appendVertexUniforms(frame, draw.vertexUniforms, fvfFlags);
+	if (!draw.vertexUniforms)
+	{
+		return false;
+	}
+	const uint32_t vsOffset = appendVertexUniforms(frame, *draw.vertexUniforms, fvfFlags);
 	if (vsOffset == UINT32_MAX || !frame.vertexUniformBindGroup)
 	{
 		return false;

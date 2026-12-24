@@ -284,6 +284,7 @@ private:
 	bool m_viewportValid     = false;
 	int m_cachedFbWidth      = 0;
 	int m_cachedFbHeight     = 0;
+	bool m_fbSizeRefreshedThisFrame = false;
 	uint32_t m_targetWidth   = 1024u;
 	uint32_t m_targetHeight  = 768u;
 	RHI::GfxViewport m_currentViewport;

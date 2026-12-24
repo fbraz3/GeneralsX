@@ -3312,7 +3312,7 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		ib = ibIt->second.buffer;
 	}
 
-	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, &draw.vertexUniforms, draw.vertexShader))
+	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader))
 	{
 		return false;
 	}
@@ -3323,8 +3323,11 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		{
 			std::memcpy(vsBlock.constants, draw.vertexShaderConstants->data(), sizeof(vsBlock.constants));
 		}
-		std::memcpy(vsBlock.viewport, draw.vertexUniforms.viewport, sizeof(vsBlock.viewport));
-		vsBlock.flags[0] = draw.vertexUniforms.fogEnable;
+		if (draw.vertexUniforms)
+		{
+			std::memcpy(vsBlock.viewport, draw.vertexUniforms->viewport, sizeof(vsBlock.viewport));
+			vsBlock.flags[0] = draw.vertexUniforms->fogEnable;
+		}
 		if (!m_impl->uploadConstantBuffer(m_impl->vsCustomConstCB, vsBlock))
 		{
 			return false;

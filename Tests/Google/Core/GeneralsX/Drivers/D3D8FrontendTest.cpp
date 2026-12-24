@@ -20,13 +20,16 @@
 
 #include "GraphicsDriver/Common/D3D8Frontend.h"
 #include "GraphicsDriver/IGfxBackend.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 
 #include <d3d8.h>
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -53,6 +56,7 @@ struct MockDrawCall
 struct MockGpuDrawCall
 {
 	GfxGpuDrawDesc desc;
+	GfxVertexUniforms vertexUniformsSnapshot = {};
 };
 
 struct MockBufferRecord
@@ -60,6 +64,7 @@ struct MockBufferRecord
 	GfxBufferDesc desc;
 	std::vector<uint8_t> data;
 	GfxBufferUpdateMode lastUpdateMode = GfxBufferUpdateMode::Default;
+	uint32_t lastUpdateOffset = 0;
 	uint32_t updateCount = 0;
 	uint32_t mapCount = 0;
 	uint32_t unmapCount = 0;
@@ -80,6 +85,9 @@ struct MockState
 	uint32_t presentCount = 0;
 	uint32_t beginPassCount = 0;
 	uint32_t endPassCount = 0;
+	bool inPass = false;
+	uint32_t textureUploadCount = 0;
+	uint32_t textureUploadsDuringPass = 0;
 	TextureHandle nextTexture = 1;
 	BufferHandle nextBuffer = 1;
 	std::unordered_map<TextureHandle, MockTextureRecord> liveTextures;
@@ -175,12 +183,18 @@ public:
 		}
 		const size_t bytes = static_cast<size_t>(rowPitch) * rowCount;
 		it->second.mips[mipLevel].assign(data, data + bytes);
+		++m_state->textureUploadCount;
+		if (m_state->inPass)
+		{
+			++m_state->textureUploadsDuringPass;
+		}
 		return true;
 	}
 
 	bool beginPass(const GfxRenderTargetBinding &target, const GfxViewport &viewport, const GfxClearParams &clear) override
 	{
 		++m_state->beginPassCount;
+		m_state->inPass = true;
 		m_state->lastTarget = target;
 		m_state->lastViewport = viewport;
 		m_state->lastClear = clear;
@@ -190,6 +204,7 @@ public:
 	void endPass() override
 	{
 		++m_state->endPassCount;
+		m_state->inPass = false;
 	}
 
 	void setViewport(const GfxViewport &viewport) override
@@ -241,6 +256,7 @@ public:
 		}
 		std::memcpy(it->second.data.data() + offsetBytes, data, sizeBytes);
 		it->second.lastUpdateMode = mode;
+		it->second.lastUpdateOffset = offsetBytes;
 		++it->second.updateCount;
 		return true;
 	}
@@ -276,13 +292,21 @@ public:
 
 	bool drawGpuBuffers(const GfxGpuDrawDesc &drawDesc) override
 	{
-		m_state->gpuDrawCalls.push_back({ drawDesc });
+		MockGpuDrawCall recorded;
+		recorded.desc = drawDesc;
+		if (drawDesc.vertexUniforms)
+		{
+			recorded.vertexUniformsSnapshot = *drawDesc.vertexUniforms;
+			recorded.desc.vertexUniforms = &recorded.vertexUniformsSnapshot;
+		}
+		m_state->gpuDrawCalls.push_back(std::move(recorded));
 		return true;
 	}
 
 	bool present() override
 	{
 		++m_state->presentCount;
+		m_state->inPass = false;
 		return true;
 	}
 
@@ -496,17 +520,18 @@ TEST(D3D8FrontendTest, GpuFixedFunctionFastPathBuffersAndUniforms)
 	EXPECT_TRUE(state->drawCalls.empty());
 	ASSERT_EQ(state->gpuDrawCalls.size(), 1U);
 	const GfxGpuDrawDesc &gpuDraw = state->gpuDrawCalls[0].desc;
+	const GfxVertexUniforms &vu = state->gpuDrawCalls[0].vertexUniformsSnapshot;
 	EXPECT_EQ(gpuDraw.pipeline.topology, GfxPrimitiveTopology::TriangleStrip);
 	EXPECT_EQ(gpuDraw.vertexLayout.fvfKey, fvf);
 	EXPECT_EQ(gpuDraw.vertexLayout.stride, sizeof(LitVertex));
 	EXPECT_EQ(gpuDraw.baseVertex, 10);
 	EXPECT_EQ(gpuDraw.indexCount, 4U);
-	EXPECT_FLOAT_EQ(gpuDraw.vertexUniforms.worldViewProj[0], 2.0f);
-	EXPECT_FLOAT_EQ(gpuDraw.vertexUniforms.worldViewProj[12], 5.0f);
-	EXPECT_EQ(gpuDraw.vertexUniforms.specularEnable, 1U);
+	EXPECT_FLOAT_EQ(vu.worldViewProj[0], 2.0f);
+	EXPECT_FLOAT_EQ(vu.worldViewProj[12], 5.0f);
+	EXPECT_EQ(vu.specularEnable, 1U);
 	EXPECT_EQ(gpuDraw.bindings.uniforms.specularEnable, 1U);
-	EXPECT_EQ(gpuDraw.vertexUniforms.lights[0].enabled, 1U);
-	EXPECT_FLOAT_EQ(gpuDraw.vertexUniforms.lights[0].diffuse[0], 0.8f);
+	EXPECT_EQ(vu.lights[0].enabled, 1U);
+	EXPECT_FLOAT_EQ(vu.lights[0].diffuse[0], 0.8f);
 
 	// DrawPrimitiveUP now also uses the GPU fixed-function scratch ring seamlessly
 	const LitVertex upVert = { 1.0f, 2.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0xFFFFFFFFU, 0.5f, 0.5f };
@@ -766,6 +791,433 @@ TEST(D3D8FrontendTest, TriangleFanBufferDrawsUseGpuPath)
 
 	ib->Release();
 	vb->Release();
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, RenderStateFilteringAndGranularVertexUniformDirty)
+{
+	namespace PerfStats = GeneralsX::Diagnostics::PerfStats;
+	PerfStats::resetForTesting();
+	PerfStats::enable();
+
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	struct PosVertex { float x, y, z; };
+	const PosVertex v = { 0.0f, 0.0f, 0.0f };
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZ), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_POINTLIST, 1, &v, sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 1U);
+	const uint32_t v0 = state->gpuDrawCalls[0].vertexUniformsSnapshot.version;
+
+	// Pixel-only render states must NOT bump vertex uniform version.
+	ASSERT_EQ(device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE), D3D_OK);
+	ASSERT_EQ(device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA), D3D_OK);
+	ASSERT_EQ(device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE), D3D_OK);
+	// Redundant writes must be skipped.
+	ASSERT_EQ(device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE), D3D_OK);
+	ASSERT_EQ(device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE), D3D_OK);
+
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_POINTLIST, 1, &v, sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+	EXPECT_EQ(state->gpuDrawCalls[1].vertexUniformsSnapshot.version, v0);
+
+	// Vertex-affecting render state MUST bump vertex uniform version.
+	ASSERT_EQ(device->SetRenderState(D3DRS_FOGENABLE, TRUE), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_POINTLIST, 1, &v, sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 3U);
+	EXPECT_GT(state->gpuDrawCalls[2].vertexUniformsSnapshot.version, v0);
+	const uint32_t v1 = state->gpuDrawCalls[2].vertexUniformsSnapshot.version;
+
+	// Transform change MUST bump vertex uniform version.
+	D3DMATRIX mat = {};
+	mat.m[0][0] = mat.m[1][1] = mat.m[2][2] = mat.m[3][3] = 1.0f;
+	mat.m[3][0] = 3.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_WORLD, &mat), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_POINTLIST, 1, &v, sizeof(PosVertex)), D3D_OK);
+	EXPECT_GT(state->gpuDrawCalls[3].vertexUniformsSnapshot.version, v1);
+
+	const uint32_t v2 = state->gpuDrawCalls[3].vertexUniformsSnapshot.version;
+	// Redundant transform write must NOT bump version.
+	ASSERT_EQ(device->SetTransform(D3DTS_WORLD, &mat), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_POINTLIST, 1, &v, sizeof(PosVertex)), D3D_OK);
+	EXPECT_EQ(state->gpuDrawCalls[4].vertexUniformsSnapshot.version, v2);
+
+	const PerfStats::Snapshot snap = PerfStats::getCurrentWindowSnapshot();
+	EXPECT_EQ(snap.setRenderStateCalls, 6U);
+	EXPECT_EQ(snap.setRenderStateSkipped, 2U);
+	EXPECT_EQ(snap.vertexUniformRebuilds, 3U);
+	EXPECT_EQ(snap.drawCalls, 5U);
+	EXPECT_EQ(snap.upDrawCalls, 5U);
+
+	PerfStats::disable();
+	PerfStats::resetForTesting();
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, UpDrawsSubAllocateRingAndResetOnPresent)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	struct PosVertex { float x, y, z; };
+	const std::array<PosVertex, 3> tri = { { { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } } };
+	const std::array<uint16_t, 3> idx = { 0, 1, 2 };
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZ), D3D_OK);
+
+	// First UP draw in frame uses Discard at offset 0.
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 1U);
+	const BufferHandle upVb = state->gpuDrawCalls[0].desc.vertexBuffer;
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.vertexOffsetBytes, 0U);
+	EXPECT_EQ(state->liveBuffers[upVb].lastUpdateMode, GfxBufferUpdateMode::Discard);
+
+	// Second UP draw in same frame uses NoOverwrite at 16-byte aligned offset > 0.
+	ASSERT_EQ(device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, 3, 1, idx.data(), D3DFMT_INDEX16, tri.data(), sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+	const BufferHandle upIb = state->gpuDrawCalls[1].desc.indexBuffer;
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.vertexBuffer, upVb);
+	EXPECT_GT(state->gpuDrawCalls[1].desc.vertexOffsetBytes, 0U);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.vertexOffsetBytes % 16U, 0U);
+	EXPECT_EQ(state->liveBuffers[upVb].lastUpdateMode, GfxBufferUpdateMode::NoOverwrite);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.indexStart, 0U);
+	EXPECT_EQ(state->liveBuffers[upIb].lastUpdateMode, GfxBufferUpdateMode::Discard);
+
+	// Third indexed UP draw advances indexStart with NoOverwrite.
+	ASSERT_EQ(device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, 3, 1, idx.data(), D3DFMT_INDEX16, tri.data(), sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 3U);
+	EXPECT_GT(state->gpuDrawCalls[2].desc.indexStart, 0U);
+	EXPECT_EQ(state->liveBuffers[upIb].lastUpdateMode, GfxBufferUpdateMode::NoOverwrite);
+
+	// Present resets the ring so next frame starts with Discard at offset 0.
+	ASSERT_EQ(device->Present(nullptr, nullptr, nullptr, nullptr), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(PosVertex)), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 4U);
+	EXPECT_EQ(state->gpuDrawCalls[3].desc.vertexOffsetBytes, 0U);
+	EXPECT_EQ(state->liveBuffers[upVb].lastUpdateMode, GfxBufferUpdateMode::Discard);
+
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
+{
+	namespace PerfStats = GeneralsX::Diagnostics::PerfStats;
+	PerfStats::resetForTesting();
+	PerfStats::disable();
+
+	PerfStats::incDrawCall();
+	PerfStats::incUpDrawCall();
+	PerfStats::endFrame(16667U);
+	PerfStats::Snapshot disabledSnap = PerfStats::getCurrentWindowSnapshot();
+	EXPECT_EQ(disabledSnap.drawCalls, 0U);
+	EXPECT_EQ(disabledSnap.upDrawCalls, 0U);
+	EXPECT_EQ(disabledSnap.frames, 0U);
+
+	const std::string csvPath = "/tmp/generalsx_perfstats_unit_test.csv";
+	std::remove(csvPath.c_str());
+	PerfStats::enable(csvPath.c_str());
+	PerfStats::incDrawCall();
+	PerfStats::incDrawCall();
+	PerfStats::incAudioCacheHit();
+	PerfStats::incAudioDecode();
+	PerfStats::endFrame(10000U);
+	PerfStats::endFrame(20000U);
+	PerfStats::flushNow();
+	PerfStats::disable();
+
+	FILE *fp = std::fopen(csvPath.c_str(), "r");
+	ASSERT_NE(fp, nullptr);
+	char buf[512] = {};
+	const size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
+	std::fclose(fp);
+	std::remove(csvPath.c_str());
+	ASSERT_GT(n, 0U);
+	const std::string content(buf, n);
+	EXPECT_NE(content.find("draws_total"), std::string::npos);
+	EXPECT_NE(content.find(",2,"), std::string::npos);
+
+	PerfStats::resetForTesting();
+}
+
+TEST(D3D8FrontendTest, PreTransformedDrawsSkip3DVertexUniformRebuilds)
+{
+	namespace PerfStats = GeneralsX::Diagnostics::PerfStats;
+	PerfStats::resetForTesting();
+	PerfStats::enable(nullptr);
+
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 800;
+	pp.BackBufferHeight = 600;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	struct XyzRhwVertex { float x, y, z, rhw, u, v; };
+	const std::array<XyzRhwVertex, 3> tri = { {
+		{ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+		{ 100.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+		{ 0.0f, 100.0f, 0.0f, 1.0f, 0.0f, 1.0f }
+	} };
+
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(XyzRhwVertex)), D3D_OK);
+	EXPECT_EQ(PerfStats::getCurrentWindowSnapshot().vertexUniformRebuilds, 1U);
+	EXPECT_FLOAT_EQ(state->gpuDrawCalls[0].vertexUniformsSnapshot.viewport[2], 800.0f);
+	EXPECT_FLOAT_EQ(state->gpuDrawCalls[0].vertexUniformsSnapshot.viewport[3], 600.0f);
+
+	// 3D world matrix and light changes must NOT trigger a rebuild for XYZRHW draws.
+	D3DMATRIX world = {};
+	world._11 = world._22 = world._33 = world._44 = 1.0f;
+	world._41 = 42.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_WORLD, &world), D3D_OK);
+	D3DLIGHT8 light = {};
+	light.Type = D3DLIGHT_DIRECTIONAL;
+	light.Diffuse = { 1.0f, 0.5f, 0.25f, 1.0f };
+	ASSERT_EQ(device->SetLight(0, &light), D3D_OK);
+	ASSERT_EQ(device->LightEnable(0, TRUE), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(XyzRhwVertex)), D3D_OK);
+	EXPECT_EQ(PerfStats::getCurrentWindowSnapshot().vertexUniformRebuilds, 1U);
+
+	// Viewport and TEXCOORDINDEX changes DO update pre-transformed uniforms.
+	D3DVIEWPORT8 vp = { 10, 20, 640, 480, 0.0f, 1.0f };
+	ASSERT_EQ(device->SetViewport(&vp), D3D_OK);
+	ASSERT_EQ(device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 2U), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(XyzRhwVertex)), D3D_OK);
+	EXPECT_EQ(PerfStats::getCurrentWindowSnapshot().vertexUniformRebuilds, 2U);
+	EXPECT_FLOAT_EQ(state->gpuDrawCalls[2].vertexUniformsSnapshot.viewport[0], 10.0f);
+	EXPECT_FLOAT_EQ(state->gpuDrawCalls[2].vertexUniformsSnapshot.viewport[2], 640.0f);
+	EXPECT_EQ(state->gpuDrawCalls[2].vertexUniformsSnapshot.texCoordIndex[0], 2U);
+
+	PerfStats::disable();
+	PerfStats::resetForTesting();
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, IncrementalVertexUniformDirtyUpdatesPreserveOtherFields)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	struct PosVertex { float x, y, z; };
+	const std::array<PosVertex, 3> tri = { { { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } } };
+
+	D3DMATERIAL8 mat = {};
+	mat.Diffuse = { 0.2f, 0.4f, 0.6f, 1.0f };
+	ASSERT_EQ(device->SetMaterial(&mat), D3D_OK);
+
+	D3DLIGHT8 light = {};
+	light.Type = D3DLIGHT_DIRECTIONAL;
+	light.Diffuse = { 0.9f, 0.8f, 0.7f, 1.0f };
+	light.Direction = { 0.0f, -1.0f, 0.0f };
+	ASSERT_EQ(device->SetLight(0, &light), D3D_OK);
+	ASSERT_EQ(device->LightEnable(0, TRUE), D3D_OK);
+
+	const float plane[4] = { 0.0f, 1.0f, 0.0f, 5.0f };
+	ASSERT_EQ(device->SetClipPlane(0, plane), D3D_OK);
+	ASSERT_EQ(device->SetRenderState(D3DRS_CLIPPLANEENABLE, 1U), D3D_OK);
+
+	D3DMATRIX texMat = {};
+	texMat._11 = 2.0f;
+	texMat._22 = 3.0f;
+	texMat._33 = 1.0f;
+	texMat._44 = 1.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_TEXTURE0, &texMat), D3D_OK);
+
+	// First draw with lighting OFF skips normalMatrix computation (remains zero-initialized).
+	ASSERT_EQ(device->SetRenderState(D3DRS_LIGHTING, FALSE), D3D_OK);
+	D3DMATRIX world1 = {};
+	world1._11 = 2.0f;
+	world1._22 = 2.0f;
+	world1._33 = 2.0f;
+	world1._44 = 1.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_WORLD, &world1), D3D_OK);
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZ), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(PosVertex)), D3D_OK);
+	const auto &u0 = state->gpuDrawCalls[0].vertexUniformsSnapshot;
+	EXPECT_FLOAT_EQ(u0.world[0], 2.0f);
+	EXPECT_FLOAT_EQ(u0.materialDiffuse[1], 0.4f);
+	EXPECT_EQ(u0.lights[0].enabled, 1U);
+	EXPECT_FLOAT_EQ(u0.lights[0].diffuse[0], 0.9f);
+	EXPECT_FLOAT_EQ(u0.clipPlanes[0][3], 5.0f);
+	EXPECT_FLOAT_EQ(u0.textureMatrices[0][0], 2.0f);
+	EXPECT_FLOAT_EQ(u0.normalMatrix[0], 0.0f);
+
+	// Updating only D3DTS_WORLD updates world/worldView/worldViewProj while preserving other fields.
+	D3DMATRIX world2 = world1;
+	world2._41 = 15.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_WORLD, &world2), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(PosVertex)), D3D_OK);
+	const auto &u1 = state->gpuDrawCalls[1].vertexUniformsSnapshot;
+	EXPECT_FLOAT_EQ(u1.world[12], 15.0f);
+	EXPECT_FLOAT_EQ(u1.worldViewProj[12], 15.0f);
+	EXPECT_FLOAT_EQ(u1.materialDiffuse[1], 0.4f);
+	EXPECT_EQ(u1.lights[0].enabled, 1U);
+	EXPECT_FLOAT_EQ(u1.clipPlanes[0][3], 5.0f);
+	EXPECT_FLOAT_EQ(u1.textureMatrices[0][5], 3.0f);
+
+	// Enabling lighting lazily computes inverse-transpose normalMatrix (0.5 for 2x scale).
+	ASSERT_EQ(device->SetRenderState(D3DRS_LIGHTING, TRUE), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(PosVertex)), D3D_OK);
+	const auto &u2 = state->gpuDrawCalls[2].vertexUniformsSnapshot;
+	EXPECT_FLOAT_EQ(u2.normalMatrix[0], 0.5f);
+	EXPECT_FLOAT_EQ(u2.normalMatrix[5], 0.5f);
+	EXPECT_FLOAT_EQ(u2.normalMatrix[10], 0.5f);
+
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, DirtyTextureFlushesBeforeNextPass)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	IDirect3DTexture8 *tex = nullptr;
+	ASSERT_EQ(device->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex), D3D_OK);
+	D3DLOCKED_RECT locked = {};
+	ASSERT_EQ(tex->LockRect(0, &locked, nullptr, 0), D3D_OK);
+	std::memset(locked.pBits, 0x7f, static_cast<size_t>(locked.Pitch) * 4);
+	ASSERT_EQ(tex->UnlockRect(0), D3D_OK);
+
+	struct TexVertex { float x, y, z, rhw, u, v; };
+	const std::array<TexVertex, 3> tri = { {
+		{ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+		{ 10.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+		{ 0.0f, 10.0f, 0.0f, 1.0f, 0.0f, 1.0f }
+	} };
+
+	ASSERT_EQ(device->SetTexture(0, tex), D3D_OK);
+	ASSERT_EQ(device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1), D3D_OK);
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(TexVertex)), D3D_OK);
+	ASSERT_EQ(device->Present(nullptr, nullptr, nullptr, nullptr), D3D_OK);
+
+	// Reset counters after initial creation upload; update texture before next pass begins.
+	const uint32_t uploadsBefore = state->textureUploadCount;
+	ASSERT_EQ(uploadsBefore, 1U);
+	state->textureUploadsDuringPass = 0;
+
+	ASSERT_EQ(tex->LockRect(0, &locked, nullptr, 0), D3D_OK);
+	std::memset(locked.pBits, 0xff, static_cast<size_t>(locked.Pitch) * 4);
+	ASSERT_EQ(tex->UnlockRect(0), D3D_OK);
+
+	// Next frame draw opens pass AFTER flushing dirty texture queue.
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(TexVertex)), D3D_OK);
+	EXPECT_EQ(state->textureUploadCount, uploadsBefore + 1U);
+	EXPECT_EQ(state->textureUploadsDuringPass, 0U);
+
+	tex->Release();
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, FirstUseManagedTextureFlushesBeforePassAndSystemMemSkipped)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	IDirect3DTexture8 *managedTex = nullptr;
+	ASSERT_EQ(device->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &managedTex), D3D_OK);
+	D3DLOCKED_RECT locked = {};
+	ASSERT_EQ(managedTex->LockRect(0, &locked, nullptr, 0), D3D_OK);
+	std::memset(locked.pBits, 0xaa, static_cast<size_t>(locked.Pitch) * 4);
+	ASSERT_EQ(managedTex->UnlockRect(0), D3D_OK);
+
+	IDirect3DTexture8 *sysMemTex = nullptr;
+	ASSERT_EQ(device->CreateTexture(4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sysMemTex), D3D_OK);
+	ASSERT_EQ(sysMemTex->LockRect(0, &locked, nullptr, 0), D3D_OK);
+	std::memset(locked.pBits, 0x55, static_cast<size_t>(locked.Pitch) * 4);
+	ASSERT_EQ(sysMemTex->UnlockRect(0), D3D_OK);
+
+	struct TexVertex { float x, y, z, rhw, u, v; };
+	const std::array<TexVertex, 3> tri = { {
+		{ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+		{ 10.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+		{ 0.0f, 10.0f, 0.0f, 1.0f, 0.0f, 1.0f }
+	} };
+
+	// Before draw/pass begins, managed texture is queued but not yet uploaded during a pass.
+	ASSERT_EQ(state->textureUploadCount, 0U);
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1), D3D_OK);
+	ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(TexVertex)), D3D_OK);
+	// Only managedTex should have flushed, and it must have uploaded BEFORE beginPass().
+	EXPECT_EQ(state->textureUploadCount, 1U);
+	EXPECT_EQ(state->textureUploadsDuringPass, 0U);
+
+	sysMemTex->Release();
+	managedTex->Release();
 	device->Release();
 	d3d8->Release();
 }

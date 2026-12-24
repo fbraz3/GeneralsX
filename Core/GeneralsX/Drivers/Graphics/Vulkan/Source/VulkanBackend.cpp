@@ -30,6 +30,7 @@
 
 #include "GraphicsDriver/GpuSelection.h"
 #include "GraphicsDriver/GraphicsDriver.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 
 #ifdef SAGE_USE_SDL3
 #include <SDL3/SDL.h>
@@ -45,7 +46,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -63,6 +66,101 @@ inline constexpr size_t kUniformRingBytes      = 6u * 1024u * 1024u;
 inline constexpr size_t kCanonicalRingBytes    = 4u * 1024u * 1024u;
 inline constexpr size_t kDefaultAttrBufferSize = 64u;
 inline constexpr size_t kMaxDynamicPoolEntries = 6u;
+inline constexpr size_t kMaxPipelineCacheBytes = 64u * 1024u * 1024u;
+
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Persist VkPipelineCache across launches to cut shader stutter
+std::string resolvePipelineCachePath(const VkPhysicalDeviceProperties &props)
+{
+	std::string baseDir;
+#ifdef SAGE_USE_SDL3
+	if (char *prefPath = SDL_GetPrefPath("GeneralsX", "ShaderCache"))
+	{
+		baseDir = prefPath;
+		SDL_free(prefPath);
+	}
+#endif
+	if (baseDir.empty())
+	{
+		if (const char *xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg)
+		{
+			baseDir = std::string(xdg) + "/GeneralsX/";
+		}
+		else if (const char *home = std::getenv("HOME"); home && *home)
+		{
+			baseDir = std::string(home) + "/.cache/GeneralsX/";
+		}
+		else
+		{
+			return {};
+		}
+	}
+	char filename[128] = {};
+	std::snprintf(
+		filename,
+		sizeof(filename),
+		"vk_pipeline_cache_%04x_%04x_%08x.bin",
+		props.vendorID,
+		props.deviceID,
+		props.driverVersion);
+	return baseDir + filename;
+}
+
+std::vector<uint8_t> loadPipelineCacheFile(const std::string &path)
+{
+	if (path.empty())
+	{
+		return {};
+	}
+	FILE *fp = std::fopen(path.c_str(), "rb");
+	if (!fp)
+	{
+		return {};
+	}
+	if (std::fseek(fp, 0, SEEK_END) != 0)
+	{
+		std::fclose(fp);
+		return {};
+	}
+	const long sz = std::ftell(fp);
+	if (sz <= 0 || static_cast<size_t>(sz) > kMaxPipelineCacheBytes)
+	{
+		std::fclose(fp);
+		return {};
+	}
+	std::rewind(fp);
+	std::vector<uint8_t> data(static_cast<size_t>(sz));
+	if (std::fread(data.data(), 1u, data.size(), fp) != data.size())
+	{
+		std::fclose(fp);
+		return {};
+	}
+	std::fclose(fp);
+	return data;
+}
+
+void savePipelineCacheFile(const std::string &path, const std::vector<uint8_t> &data)
+{
+	if (path.empty() || data.empty() || data.size() > kMaxPipelineCacheBytes)
+	{
+		return;
+	}
+	const std::string tmpPath = path + ".tmp";
+	FILE *fp = std::fopen(tmpPath.c_str(), "wb");
+	if (!fp)
+	{
+		return;
+	}
+	const bool ok = (std::fwrite(data.data(), 1u, data.size(), fp) == data.size()) && (std::fflush(fp) == 0);
+	std::fclose(fp);
+	if (ok)
+	{
+		std::rename(tmpPath.c_str(), path.c_str());
+	}
+	else
+	{
+		std::remove(tmpPath.c_str());
+	}
+}
 
 std::atomic<VulkanBackend *> g_activeVulkanBackend{ nullptr };
 
@@ -721,6 +819,7 @@ struct VulkanBackend::Impl
 	VkQueue graphicsQueue = VK_NULL_HANDLE;
 	VkQueue presentQueue = VK_NULL_HANDLE;
 	VkPipelineCache pipelineCacheObj = VK_NULL_HANDLE;
+	std::string pipelineCachePath;
 
 	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
 	VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
@@ -1173,6 +1272,7 @@ struct VulkanBackend::Impl
 	{
 		if (renderPassActive && frameStarted)
 		{
+			GeneralsX::Diagnostics::PerfStats::incPassBreak();
 			savedTarget = activeTarget;
 			savedViewport = currentViewport;
 			pendingReopenTarget = true;
@@ -2629,7 +2729,24 @@ struct VulkanBackend::Impl
 			if (whiteTexture.memory) vk.vkFreeMemory(device, whiteTexture.memory, nullptr);
 			whiteTexture = {};
 
-			if (pipelineCacheObj) vk.vkDestroyPipelineCache(device, pipelineCacheObj, nullptr);
+			if (pipelineCacheObj)
+			{
+				if (vk.vkGetPipelineCacheData && !pipelineCachePath.empty())
+				{
+					size_t cacheSize = 0u;
+					if (vk.vkGetPipelineCacheData(device, pipelineCacheObj, &cacheSize, nullptr) == VK_SUCCESS &&
+						cacheSize > 0u && cacheSize <= kMaxPipelineCacheBytes)
+					{
+						std::vector<uint8_t> cacheData(cacheSize);
+						if (vk.vkGetPipelineCacheData(device, pipelineCacheObj, &cacheSize, cacheData.data()) == VK_SUCCESS && cacheSize > 0u)
+						{
+							cacheData.resize(cacheSize);
+							savePipelineCacheFile(pipelineCachePath, cacheData);
+						}
+					}
+				}
+				vk.vkDestroyPipelineCache(device, pipelineCacheObj, nullptr);
+			}
 			pipelineCacheObj = VK_NULL_HANDLE;
 			if (pipelineLayout) vk.vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
 			pipelineLayout = VK_NULL_HANDLE;
@@ -3158,7 +3275,15 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_impl->vk.vkGetDeviceQueue(m_impl->device, m_impl->presentQueueFamily, 0u, &m_impl->presentQueue);
 	m_impl->uniformAlignment = (std::max)(size_t{ 256u }, static_cast<size_t>(m_impl->physProps.limits.minUniformBufferOffsetAlignment));
 
-	VkPipelineCacheCreateInfo pcci = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0u, 0u, nullptr };
+	m_impl->pipelineCachePath = resolvePipelineCachePath(m_impl->physProps);
+	const std::vector<uint8_t> initialCacheData = loadPipelineCacheFile(m_impl->pipelineCachePath);
+	VkPipelineCacheCreateInfo pcci = {
+		VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+		nullptr,
+		0u,
+		initialCacheData.size(),
+		initialCacheData.empty() ? nullptr : initialCacheData.data()
+	};
 	m_impl->vk.vkCreatePipelineCache(m_impl->device, &pcci, nullptr, &m_impl->pipelineCacheObj);
 
 	if (!m_impl->createSwapchainObjects())
@@ -4484,7 +4609,8 @@ bool VulkanBackend::beginPass(
 	m_impl->pendingReopenTarget = false;
 
 #ifdef SAGE_USE_SDL3
-	if (target.colorTexture == RHI::kInvalidTexture && m_impl->window && !isExternalWindow(m_impl->window))
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Query window pixel size once per frame, not on every draw
+	if (!m_impl->frameStarted && target.colorTexture == RHI::kInvalidTexture && m_impl->window && !isExternalWindow(m_impl->window))
 	{
 		int pixW = 0;
 		int pixH = 0;
@@ -5041,7 +5167,7 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	}
 
 	const bool isCustomVs = (draw.vertexShader != RHI::kInvalidVertexShader);
-	if (!m_impl->bindPipelineAndDescriptors(!isCustomVs, draw.pipeline, &draw.vertexLayout, draw.bindings, &draw.vertexUniforms, draw.vertexShader, draw.vertexShaderConstants))
+	if (!m_impl->bindPipelineAndDescriptors(!isCustomVs, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, draw.vertexShaderConstants))
 	{
 		return false;
 	}

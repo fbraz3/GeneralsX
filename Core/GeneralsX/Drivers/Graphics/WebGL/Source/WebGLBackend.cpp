@@ -1962,6 +1962,10 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	const bool usingCustomVs = (vsIt != m_vertexShaders.end());
 
 	int32_t flipYLoc = -1;
+	if (!draw.vertexUniforms)
+	{
+		return false;
+	}
 	const uint32_t program = getOrCreateProgram(
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
@@ -1990,8 +1994,8 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				}
 			}
 		}
-		std::memcpy(vsCustom.viewport, draw.vertexUniforms.viewport, sizeof(vsCustom.viewport));
-		vsCustom.flags[0] = draw.vertexUniforms.fogEnable;
+		std::memcpy(vsCustom.viewport, draw.vertexUniforms->viewport, sizeof(vsCustom.viewport));
+		vsCustom.flags[0] = draw.vertexUniforms->fogEnable;
 		vsCustom.extraParams[0] = flipY ? -1.0f : 1.0f;
 		vsCustom.extraParams[1] = static_cast<float>(m_targetWidth);
 		vsCustom.extraParams[2] = static_cast<float>(m_targetHeight);
@@ -2008,14 +2012,14 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
 		const bool versionSkip = (m_hasLastVertexBlock &&
-			draw.vertexUniforms.version != 0u &&
-			draw.vertexUniforms.version == m_lastVertexUniformVersion &&
+			draw.vertexUniforms->version != 0u &&
+			draw.vertexUniforms->version == m_lastVertexUniformVersion &&
 			fvfFlags == m_lastVertexFvfFlags &&
 			flipY == m_lastVertexFlipY);
 		if (!versionSkip)
 		{
 			const WebGLVertexUniformBlock vsBlock = packWebGLVertexUniformBlock(
-				draw.vertexUniforms,
+				*draw.vertexUniforms,
 				fvfFlags,
 				flipY,
 				static_cast<float>(m_targetWidth),
@@ -2027,7 +2031,7 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				m_lastVertexBlock = vsBlock;
 				m_hasLastVertexBlock = true;
 			}
-			m_lastVertexUniformVersion = draw.vertexUniforms.version;
+			m_lastVertexUniformVersion = draw.vertexUniforms->version;
 			m_lastVertexFvfFlags = fvfFlags;
 			m_lastVertexFlipY = flipY;
 		}

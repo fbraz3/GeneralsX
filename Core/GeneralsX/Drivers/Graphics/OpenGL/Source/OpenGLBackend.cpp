@@ -950,6 +950,7 @@ void OpenGLBackend::destroyDevice()
 	m_viewportValid = false;
 	m_cachedFbWidth = 0;
 	m_cachedFbHeight = 0;
+	m_fbSizeRefreshedThisFrame = false;
 	resetStateCache();
 
 	if (m_canonicalVAO && m_gl.DeleteVertexArrays)
@@ -2005,9 +2006,10 @@ bool OpenGLBackend::beginPass(
 		return false;
 	}
 	ensureCurrentContext();
-	if (target.colorTexture == RHI::kInvalidTexture)
+	if (target.colorTexture == RHI::kInvalidTexture && !m_fbSizeRefreshedThisFrame)
 	{
 		refreshFramebufferPixelSize();
+		m_fbSizeRefreshedThisFrame = true;
 	}
 
 	const bool useMsaa = (target.colorTexture == RHI::kInvalidTexture &&
@@ -2724,6 +2726,10 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	}
 	ensureCurrentContext();
 
+	if (!draw.vertexUniforms)
+	{
+		return false;
+	}
 	const bool indexed = (draw.indexBuffer != RHI::kInvalidBuffer && draw.indexCount > 0u);
 	GLuint ibId = 0;
 	if (indexed)
@@ -2761,8 +2767,8 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				}
 			}
 		}
-		std::memcpy(vsCustom.viewport, draw.vertexUniforms.viewport, sizeof(vsCustom.viewport));
-		vsCustom.flags[0] = draw.vertexUniforms.fogEnable;
+		std::memcpy(vsCustom.viewport, draw.vertexUniforms->viewport, sizeof(vsCustom.viewport));
+		vsCustom.flags[0] = draw.vertexUniforms->fogEnable;
 		vsCustom.extraParams[0] = m_activeOffscreen ? -1.0f : 1.0f;
 		vsCustom.extraParams[1] = fbW;
 		vsCustom.extraParams[2] = fbH;
@@ -2778,15 +2784,15 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
 		const bool versionSkip = (m_hasLastVertexBlock &&
-			draw.vertexUniforms.version != 0u &&
-			draw.vertexUniforms.version == m_lastVertexUniformVersion &&
+			draw.vertexUniforms->version != 0u &&
+			draw.vertexUniforms->version == m_lastVertexUniformVersion &&
 			fvfFlags == m_lastVertexFvfFlags &&
 			m_activeOffscreen == m_lastVertexFlipY &&
 			fbW == m_lastVertexFbW &&
 			fbH == m_lastVertexFbH);
 		if (!versionSkip)
 		{
-			const GLVertexUniformBlock vsBlock = packVertexUniformBlock(draw.vertexUniforms, fvfFlags, m_activeOffscreen, fbW, fbH);
+			const GLVertexUniformBlock vsBlock = packVertexUniformBlock(*draw.vertexUniforms, fvfFlags, m_activeOffscreen, fbW, fbH);
 			if (!m_hasLastVertexBlock || std::memcmp(&vsBlock, &m_lastVertexBlock, sizeof(vsBlock)) != 0)
 			{
 				uploadRingUbo(
@@ -2799,7 +2805,7 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				m_lastVertexBlock = vsBlock;
 				m_hasLastVertexBlock = true;
 			}
-			m_lastVertexUniformVersion = draw.vertexUniforms.version;
+			m_lastVertexUniformVersion = draw.vertexUniforms->version;
 			m_lastVertexFvfFlags = fvfFlags;
 			m_lastVertexFlipY = m_activeOffscreen;
 			m_lastVertexFbW = fbW;
@@ -3033,6 +3039,7 @@ bool OpenGLBackend::present()
 	m_hasLastVertexBlock = false;
 	m_hasLastCombinerBlock = false;
 	m_lastVertexUniformVersion = 0u;
+	m_fbSizeRefreshedThisFrame = false;
 
 	if (m_canonicalVertexCursor > 0u)
 	{

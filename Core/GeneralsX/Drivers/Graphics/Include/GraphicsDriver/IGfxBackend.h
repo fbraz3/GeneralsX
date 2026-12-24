@@ -372,6 +372,8 @@ struct GfxDrawBindings
 	std::array<uint32_t, 4> texTransformFlags = {};
 	std::array<std::array<float, 4>, 4> bumpEnvMat = {};
 	std::array<std::array<float, 2>, 4> bumpEnvLum = {};
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Version counter for combiner/PS-visible state caching in backends.
+	uint32_t combinerVersion = 0u;
 };
 
 struct GfxRenderTargetBinding
@@ -490,7 +492,8 @@ struct GfxGpuDrawDesc
 	GfxPipelineState pipeline;
 	GfxDrawBindings bindings;
 	GfxVertexLayout vertexLayout;
-	GfxVertexUniforms vertexUniforms;
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Pass vertex uniforms by pointer to avoid ~2 KB copy per draw
+	const GfxVertexUniforms *vertexUniforms = nullptr;
 	BufferHandle vertexBuffer     = kInvalidBuffer;
 	uint32_t vertexOffsetBytes    = 0u;
 	uint32_t vertexCount          = 0u;

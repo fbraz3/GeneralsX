@@ -129,6 +129,14 @@ static_assert(sizeof(MetalCombinerUniformBlock) % 16 == 0, "MetalCombinerUniform
 static_assert(sizeof(MetalVsCustomConstantsBlock) % 16 == 0, "MetalVsCustomConstantsBlock must be 16-byte aligned");
 static_assert(sizeof(MetalPsConstantsBlock) % 16 == 0, "MetalPsConstantsBlock must be 16-byte aligned");
 
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Direct-pack into mapped uniform ring buffer, skipping unused lights/matrices.
+void packMetalVertexUniformBlockInto(
+	MetalVertexUniformBlock &dst,
+	const RHI::GfxVertexUniforms &src,
+	uint32_t fvfFlags,
+	float fbWidth,
+	float fbHeight);
+
 MetalVertexUniformBlock packMetalVertexUniformBlock(
 	const RHI::GfxVertexUniforms &src,
 	uint32_t fvfFlags,
