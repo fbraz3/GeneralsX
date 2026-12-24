@@ -1,0 +1,223 @@
+# PLAN-023: Hardware Performance Optimization Roadmap
+
+> [!NOTE]
+> **Branch**: `hardware_performance_optimization_analysis`
+> **Goal**: Improve frame time, memory footprint, and frame pacing on older / low-end CPUs and GPUs across macOS, Linux, Windows, and WebAssembly while preserving 100% retail replay compatibility and cross-platform determinism (`ARM64` ↔ `x86_64`).
+
+## Overview & Profiling Methodology
+
+All optimizations are validated against real replays and lightweight runtime instrumentation:
+
+- **Runtime Telemetry (`core_gx_perf_stats`)**:
+  - CLI: `-perfStats [csv_path]`
+  - Environment: `GENERALSX_PERF_STATS=1`, `GENERALSX_PERF_CSV=<path>`
+  - Available in both Release and Debug builds with relaxed-atomic early-out when disabled.
+- **Tracy Profiling Presets**: `macos-profile`, `linux64-profile`, and `win64-profile` (`RTS_BUILD_OPTION_PROFILE_TRACY=ON`).
+- **Dual-Game Parity**: Shared modules under `Core/` cover both `GeneralsXZH` (`z_generals`) and `GeneralsX` (`g_generals`); game-specific rendering/logic changes under `GeneralsMD/` are mirrored to `Generals/`.
+
+```mermaid
+flowchart LR
+    W0["Wave 0: PerfStats & Tracy (Done)"] --> W1["Wave 1: RHI, Audio & DeepCRC (Done)"]
+    W1 --> W2["Wave 2: Render Pipeline (Done)"]
+    W2 --> W3["Wave 3 / 3.5: Metal Zero Pass-Breaks & CPU (Done)"]
+    W3 --> W4["Wave 4: Cross-Platform Engine, CPU & W3D"]
+    W3 --> W5["Wave 5: Linux / Windows / WASM Backends"]
+    W4 --> W6["Wave 6: Structural (GPU Skinning / Instancing)"]
+    W5 --> W6
+```
+
+---
+
+## Completed Work — Waves 0 to 3.5
+
+All Waves 0 through 3.5 are implemented, built with `-O3`, verified by unit tests and real 1x replays on macOS, and committed on `hardware_performance_optimization_analysis`:
+
+| Commit | Summary |
+|---|---|
+| `2f262b83a` | `feat(diagnostics): add PerfStats runtime telemetry and Tracy profile presets` |
+| `59942d99b` | `perf(graphics): optimize D3D8 frontend and RHI backends` |
+| `f7cf2f6fd` | `perf(render): optimize shroud, radar, post-process, shadows, terrain, and 2D UI` |
+| `8a751977f` | `perf(audio): add LRU decoded PCM cache to MiniAudioManager` |
+| `a9b454097` | `perf(engine): optimize DeepCRC, FPU guard, frame pacing, and RelWithDebInfo flags` |
+
+### Wave 0 — Telemetry & Profiling Infrastructure
+- [x] Zero-dependency `core_gx_perf_stats` STATIC library (`Core/GeneralsX/Diagnostics/PerfStats/`) with per-second summary and CSV export.
+- [x] Wired `PerfStats` timers/counters across `GameEngine` (both games), `W3DDisplay::draw()`, `DX8Wrapper::End_Scene()`, `D3D8Frontend`, `MetalBackend`, `VulkanBackend`, `MiniAudioManager`, and `GameLogic::getCRC()` (both games).
+- [x] Added `PROFILER_SECTION_NAME` Tracy zones in `GameEngine`, `GameLogic`, `W3DDisplay`, `W3DPostProcess`, `W3DShroud`, `W3DTreeBuffer`, `W3DVolumetricShadow`, `W3DProjectedShadow`, and `MiniAudioManager`.
+- [x] Added `linux64-profile`, `macos-profile`, and `win64-profile` presets in `CMakePresets.json`.
+
+### Wave 1 — RHI Frontend, Audio & DeepCRC Quick Wins
+- [x] `D3D8Frontend.cpp`: Redundancy filtering across `SetRenderState`, `SetTransform`, `SetViewport`, `SetMaterial`, `SetLight`, `LightEnable`, `SetClipPlane`, `SetTextureStageState`, `SetTexture`, `SetStreamSource`, `SetIndices`, `SetVertexShader`, `SetPixelShader`, and `ApplyStateBlock`.
+- [x] `D3D8Frontend.cpp`: Granular `renderStateAffectsVertexUniforms()` dirty check; fixed arrays for standard transforms (`0..6`) and lights (`0..7`) with precomputed spot-light cosines; 16-slot FVF layout cache; empty-`m_vertexShaders` fast path; 16-byte-aligned streaming UP ring sub-allocator (`Discard` → `NoOverwrite`, reset on `Present`/`Reset`).
+- [x] `IGfxBackend.h` + all 6 backends (`D3D11`, `Metal`, `OpenGL`, `Vulkan`, `WebGL`, `WebGPU`): switched `GfxGpuDrawDesc::vertexUniforms` to `const GfxVertexUniforms *` with null checks (eliminates ~2 KB stack copy per draw).
+- [x] `OpenGLBackend` & `VulkanBackend`: cached `SDL_GetWindowSizeInPixels()` to once per frame; added optional `vkGetPipelineCacheData` loading and atomic disk persistence for `VkPipelineCache`. *(Code complete & syntax-verified on macOS; runtime benchmark pending on Linux in Wave 5A.)*
+- [x] `MiniAudioManager`: 64 MB LRU decoded PCM cache (`CachedPcmSample`, clips ≤ 4 MB), zero-copy `ma_audio_buffer_init()`, direct pre-sized planar interleave with 16-bit/32-bit fast paths.
+- [x] `DeepCRC` (`XferDeepCRC.{h,cpp}` + both `GameLogic.cpp` files): lazy allocation (removed upfront 72 MB constructor alloc), `explicit XferDeepCRC(Bool recordToMemory = TRUE)` preserving bit-identical length-prefixed string hashing while skipping memory recording & ASCII log pass outside MP / `GENERALSX_DEEP_CRC=1`, O(1) `swap()` in `storeCRCBuffer()`, and buffer clearing on `reset()`.
+
+### Wave 2 — Telemetry-Driven Render Pipeline & RHI Optimizations
+- [x] `W3DShroud.{h,cpp}` (both games): added `m_shroudDirty` tracking to skip `TestCooperativeLevel()`/`Lock()`/`memcpy()` when shroud cells are unchanged.
+- [x] `D3D8Frontend.cpp`: pre-pass dirty texture queue (`m_dirtyTextures`, `flushDirtyTextures()`), lightweight `m_preTransformedUniforms` for `D3DFVF_XYZRHW`, incremental 9-bit vertex uniform dirty mask (`kVuDirtyWorld`..`kVuDirtyRenderState`) with cached `m_cachedWorldView`, and lazy 3×3 inverse-transpose `normalMatrix`.
+- [x] `MetalBackend.mm`: timed `[m_impl->metalLayer nextDrawable]` in `PerfStats::addPresentUs` to isolate VSync wait from `render_ms`.
+- [x] `W3DPostProcess.{h,cpp}` + `W3DDisplay.cpp`: static quad VBs (`m_quadVB1`, `m_quadVB2`, `m_quadVB4`) eliminating `DrawPrimitiveUP`, removed redundant `TestCooperativeLevel()`, and added `willActivate()` to skip the redundant backbuffer clear when post-processing redirects and clears `m_sceneSurface`.
+- [x] `W3DVolumetricShadow.{h,cpp}` (both games): dynamic VB/IB discard epochs (`s_shadowVbDiscardEpoch`/`s_shadowIbDiscardEpoch`) + cached Pass 1 batch offsets for zero-lock Pass 2 reuse.
+- [x] `W3DProjectedShadow.cpp` (both games): hoisted 13-state `GetRenderState()` save/restore out of per-shadow `renderProjectedTerrainShadow()` into a loop-scoped batch guard.
+- [x] `HeightMap.cpp` & `BaseHeightMap.cpp`: collect visible extra-blend / shoreline tiles into reusable vectors first so `DynamicVB`/`DynamicIB` lock only exact visible tile counts.
+
+### Wave 3 & Wave 3.5 — Zero Metal Pass Breaks, 2D UI Matrix Fix, CPU & Build Flags
+- [x] `MetalBackend.mm`: UMA `MTLResourceStorageModeShared` for `Static` buffers + pooled copy-on-write for partial `Default` in-flight updates (≤ 2 MB).
+- [x] `MetalBackend.mm` + `MetalShaders.{h,cpp}`: UMA pooled `MTLStorageModeShared` textures with `replaceRegion:` (copy-on-write pool when in-flight for 1-mip textures), O(1) flat vector handle tables (`textureSlots`/`bufferSlots` with free lists), `packMetalVertexUniformBlockInto()` direct-packing into mapped ring buffer (skipping matrices/materials/lights for `XYZRHW` and lights when `lightingEnable == 0`), `combinerVersion` cache, and skipping unused-stage sampler hashing.
+- [x] `IGfxBackend.h` + `D3D8Frontend.cpp`: added `GfxDrawBindings::combinerVersion`. *(Currently consumed by `MetalBackend.mm`; adoption in other backends tracked in Wave 5.)*
+- [x] `W3DRadar.{h,cpp}`: moved `updateObjectTexture(m_overlayTexture)` pre-pass into `W3DRadar::update()` with per-frame `m_lastOverlayRefreshFrame` dedup.
+- [x] `W3DDisplay.cpp` + `render2d.cpp` (both games): set identity 2D transforms once around UI block in `W3DDisplay::draw()` and skip redundant identity matrix sets/restores in `Render2DClass::Render()`.
+- [x] `FrameRateLimit.cpp`: tightened busy-wait spin margin (`2.0 ms` → `0.5 ms` POSIX / `1.0 ms` Windows) + `cpuSpinRelax()` (`yield` / `_mm_pause` / `YieldProcessor`).
+- [x] `GameLogic.cpp` (both games): `thread_local` hardware FPU register fast-path in `setFPMode()` (`fpcr`/`fpsr` on ARM64, `fcw`/`mxcsr` on x86/x64).
+- [x] `cmake/compilers.cmake`: upgraded `RelWithDebInfo` to `-O3` (GCC/Clang non-Emscripten) and `/Ob2` (MSVC) while strictly preserving `-ffp-contract=off` and `/fp:precise`.
+
+### Measured macOS Results (`macos_2p_vanilla_map.rep`, 1x Speed, 60 FPS)
+
+| Backend | Metric | Before (Wave 1/2) | After (Wave 3.5) |
+|---|---|---|---|
+| **Metal** | `pass_breaks` | `152/s` (max `321/s`) | **`0.0/s`** (0 across 3,319 texture uploads) |
+| **Metal** | `render - present` | — | **`2.82 ms` avg** (`2.80 ms` med, `3.52 ms` max, `8.5 µs/dx8-draw`) |
+| **Metal** | `up_draws` | `6.0/f` | **`2.0/f`** |
+| **Metal** | Post-load spike (`w=2`) | `7.25 ms` | **`3.38 ms`** |
+| **Metal** | `crc_ms` / OOS | — | **`0.002 ms` / 0 Out of Sync** |
+| **DXVK** | `render - present` | `2.78 ms` avg (`2.86 ms` med) | **`2.34 ms` avg** (`2.23 ms` med, `8.3 µs/dx8-draw`) |
+| **DXVK** | `crc_ms` / OOS | — | **`0.003 ms` / 0 Out of Sync** |
+
+- **Automated Verification**: `graphics_driver_test` **35/35 PASSED**; `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) built cleanly on `macos-vulkan`; `-fsyntax-only` passed on `VulkanFunctions.cpp`, `VulkanBackend.cpp`, and `OpenGLBackend.cpp`.
+
+---
+
+## Wave 4 — Cross-Platform Engine, Rendering & CPU Optimizations
+
+Ordered by estimated ROI across macOS, Linux, Windows, and WebAssembly.
+
+### 4.1 `W3DTreeBuffer::drawModelShadows()` Caching / Shader Projection
+- [ ] **Files**: `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp`
+- **Problem**: `m_shadowsForProps` defaults to `TRUE`. Every frame, CPU transforms every prop/tree shadow vertex and calls `getHeightMapHeight()` per vertex into DynamicVB/IB per texture, plus triggers up to 3x `Invalidate_Cached_Render_States()`.
+- **Proposed Fix**: Cache projected shadow geometry per tree/prop chunk (invalidating only on terrain height change, sun direction change, or tree add/remove) or offload projection to a vertex shader; remove redundant cache invalidations when using cached `DX8Wrapper` setters.
+- **Verification**: Compare `render_ms` in dense-tree skirmish maps via `-perfStats` and confirm identical shadow visuals.
+
+### 4.2 Isolate `USE_DETERMINISTIC_MATH` (`gm_*f`) to Simulation Scope
+- [ ] **Files**: `Core/Libraries/Source/Lib/Include/Lib/BaseDefines.h`, `cmake/gamemath.cmake`, `Core/Libraries/Source/WWVegas/WWMath/{wwmath.h, matrix3d.h, vector3.h, quat.cpp, euler.cpp}`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/{W3DView.cpp, BaseHeightMap.cpp}`
+- **Problem**: `USE_DETERMINISTIC_MATH=1` with `GM_ENABLE_INTRINSICS=OFF` leaks into shared math headers used by purely visual/client/WW3D2 code that does not contribute to simulation CRCs.
+- **Proposed Fix**: Route visual/client/WW3D2 code paths through standard CRT/SIMD math (`sinf`, `cosf`, `sqrtf`, etc.) while keeping `GameLogic` and shared deterministic primitives strictly on `WWMath` / `gm_*f`.
+- **Verification**: Cross-platform replay CRC parity (`macOS ARM64` ↔ `Linux x86_64`) with **0 Out of Sync** plus measurable CPU gain in `client_ms` / `render_ms`.
+
+### 4.3 Low-End Hardware Quality Presets & Release FPS/Stats HUD Toggle
+- [ ] **Files**: `GlobalData.cpp` (both games), `Core/GeneralsX/UI/Source/GeneralsXMenu.cpp`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp`
+- **Problem**: `m_enablePostProcessing` (Bloom + HDR, 4–5 RT passes), `m_shadowsForProps`, and `m_useShadowVolumesForSkins` all default to `TRUE`, penalizing older integrated GPUs. There is also no user-facing FPS/stats overlay toggle in Release builds.
+- **Proposed Fix**: Introduce a lightweight graphics preset/default tier for older hardware (disabling or downgrading post-processing, prop shadows, and skin shadow volumes when selected) and expose an Options toggle reusing the existing `StatDebugDisplay` (`gatherDebugStats()` / `drawDebugStats()`).
+- **Verification**: Toggle preset and HUD in both `GeneralsXZH` and `GeneralsX`; confirm FPS drop removal on low tier and clean overlay rendering in Release.
+
+### 4.4 ThinLTO / Interprocedural Optimization for Deploy Builds
+- [ ] **Files**: `cmake/compilers.cmake`, `CMakePresets.json`
+- **Problem**: Deploy presets now use `-O3` / `/Ob2`, but `CMAKE_INTERPROCEDURAL_OPTIMIZATION` (ThinLTO) is not enabled, leaving cross-TU inlining opportunities across `WW3D2` ↔ `D3D8Frontend` ↔ backends untouched.
+- **Proposed Fix**: Evaluate opt-in or deploy-preset ThinLTO (GCC/Clang/MSVC) while strictly preserving `-ffp-contract=off` and `/fp:precise`. Measure link-time cost and binary size impact.
+- **Verification**: Replay benchmark before/after + cross-platform determinism check (no FMA contraction introduced by LTO).
+
+### 4.5 Reduce POSIX `CriticalSection` / `GameMemory` / String Lock Overhead
+- [ ] **Files**: `Core/GeneralsX/CompatLib/Include/threads_compat.h`, `Generals{,MD}/Code/GameEngine/Include/Common/CriticalSection.h`, `Core/GameEngine/Source/Common/System/GameMemory.cpp`
+- **Problem**: POSIX `CriticalSection` uses `PTHREAD_MUTEX_RECURSIVE` + `pthread_self()`, `ScopedCriticalSection` has a `virtual` destructor, and `DynamicMemoryAllocator` nests two critical sections per alloc/free. `AsciiString`/`UnicodeString` also lock on mutations.
+- **Proposed Fix**: Remove the unnecessary `virtual` destructor on `ScopedCriticalSection`, audit single-lock or non-recursive fast paths in `DynamicMemoryAllocator`, and profile lock contention under Tracy before altering string ownership semantics.
+- **Verification**: Thread-safety sanity check (audio + main thread + loader) + Tracy lock-wait reduction.
+
+### 4.6 True Dirty-Rect Texture Uploads (`W3DShroud` + `D3D8Texture`)
+- [ ] **Files**: `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp`, `Core/GeneralsX/Drivers/Graphics/Common/Source/D3D8Frontend.cpp`
+- **Problem**: Wave 2 skips unchanged shroud frames entirely, but when any cell updates (e.g., moving units), `W3DShroud` still locks and copies the entire map texture, and `D3D8Texture::UnlockRect()` marks the entire mip dirty.
+- **Proposed Fix**: Track dirty row/rect bounds (`minY..maxY` / `RECT`) in `W3DShroud` and propagate locked sub-rects through `D3D8Texture` to backend `replaceRegion` / `TexSubImage2D` / `UpdateSubresource` paths.
+- **Verification**: Lower texture upload byte volume during unit scouting/movement with zero shroud artifacts.
+
+### 4.7 Eliminate Redundant CPU Mirrors & Temporary Allocations in `D3D8Frontend`
+- [ ] **Files**: `Core/GeneralsX/Drivers/Graphics/Common/Source/D3D8Frontend.cpp`
+- **Problem**:
+  - `D3D8VertexBuffer` and `D3D8IndexBuffer` unconditionally allocate `m_data(length)` even for `D3DUSAGE_DYNAMIC` buffers in `m_directMapped` mode.
+  - `CopyRects` and `GetFrontBuffer` allocate a fresh `std::vector<uint8_t> rgba(w * h * 4)` per readback rect.
+- **Proposed Fix**: Allocate `m_data` lazily only when non-direct-mapped reads/writes require a CPU shadow mirror; reuse a member scratch buffer for readbacks.
+- **Verification**: Lower RSS memory usage and zero regressions in `graphics_driver_test`.
+
+### 4.8 Residual W3D / WW3D2 Pipeline Cleanup
+- [ ] **`W3DVolumetricShadow::renderStencilShadows()`** (`Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp`): replace the fullscreen `DrawPrimitiveUP` quad with a static VB.
+- [ ] **`W3DWater::renderWaterMesh()`** (`Core/GameEngineDevice/Source/W3DDevice/GameClient/Water/W3DWater.cpp`): skip CPU wave vertex rebuilds and shader cache invalidation when water mesh is off-screen or unchanged.
+- [ ] **`W3DParticleSys.cpp`** (`Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DParticleSys.cpp`): cache resolved texture pointers and atlas handles on the particle system template/instance instead of calling `Get_Texture(name)` + `Find_Or_Insert()` per visible system every frame.
+- [ ] **`dx8wrapper.cpp`** (`Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp`): cache depth-stencil presence instead of querying `GetDepthStencilSurface()` + `GetDesc()` on every `Clear()`; review `Draw_Sorting_IB_VB()` state-cache bypass and `Pillarbox` double-RT + end-of-frame `Invalidate_Cached_Render_States()`.
+- **Verification**: Visual parity in water/particles/shadows/letterbox modes + lower `up_draws` and CPU render overhead.
+
+### 4.9 Residual `MetalBackend.mm` Optimizations
+- [ ] **Files**: `Core/GeneralsX/Drivers/Graphics/Metal/Source/MetalBackend.mm`
+- **Problem**: Custom VS/PS constant buffers lack `memcmp`/dirty skip (forcing ring allocations on repeated draws); in-pass partial/sub-viewport clears draw a quad with full pipeline/state churn.
+- **Proposed Fix**: Cache last uploaded custom VS/PS constant hashes/contents (skipping ring slices when unchanged) and preserve/restore encoder state cleanly around sub-viewport clears.
+- **Verification**: `graphics_driver_test` + macOS `-perfStats` replay.
+
+---
+
+## Wave 5 — Platform-Specific Backend Optimization & Benchmarking
+
+Requires target hardware outside the macOS dev environment.
+
+### 5A. Linux (`linux64-deploy`) — Vulkan 1.1+ & OpenGL 3.3 Core
+- [ ] **Baseline validation**: Run `-perfStats` replays on Linux for both `vulkan` and `opengl`; confirm Wave 1 `SDL_GetWindowSizeInPixels` cache and warm-start speedup from on-disk `VkPipelineCache`.
+- [ ] **Vulkan (`Core/GeneralsX/Drivers/Graphics/Vulkan/Source/VulkanBackend.cpp`)**:
+  - Replace per-resource `vkAllocateMemory` with a memory sub-allocator (block pool or VMA).
+  - Avoid per-frame descriptor cache wipe and `vkUpdateDescriptorSets` churn.
+  - Eliminate mid-pass staging allocations and per-mip fence stalls (align with pre-pass dirty upload queue).
+  - Adopt `GfxDrawBindings::combinerVersion` cache, O(1) flat vector handle tables, and custom VS/PS UBO `memcmp`/dirty skip.
+- [ ] **OpenGL (`Core/GeneralsX/Drivers/Graphics/OpenGL/Source/OpenGLBackend.cpp`)**:
+  - Switch `uploadRingUbo()` to persistent-mapped ring (`GL_ARB_buffer_storage` with fallback) instead of per-change `glMapBufferRange` + `glUnmapBuffer`.
+  - Eliminate per-`Draw*UP` buffer orphaning + map/unmap.
+  - Cache `glGetUniformLocation()` lookups and add custom shader UBO dirty skip.
+  - Remove per-target-switch `glCheckFramebufferStatus()` validation stalls.
+  - Adopt `combinerVersion` cache and O(1) flat vector handle tables.
+
+### 5B. Windows x64 (`win64`) — D3D11 & `d3d8to9`
+- [ ] **Baseline validation**: Run `-perfStats` replays comparing `d3d11` vs `d3d8to9` on Windows hardware.
+- [ ] **D3D11 (`Core/GeneralsX/Drivers/Graphics/D3D11/Source/D3D11Backend.cpp`)**:
+  - Cache `IASetVertexBuffers` (slots 0 & 1) and `IASetIndexBuffer` to skip redundant binds.
+  - Add `memcmp`/dirty skip for `vsCustomConstCB` (matching `psCB` / `psConstCB`).
+  - Eliminate full-buffer `res.shadow` copy on partial Dynamic `Default` updates and `shrink_to_fit()` heap churn on `Discard`.
+  - Avoid unconditional `PSSetShaderResources(0, 4, nullSrvs)` on every `beginPass` when no RTV/SRV hazard exists.
+  - Replace full 3,800-entry `trimStateCache` wipe with incremental/LRU eviction.
+  - Adopt `combinerVersion` cache and O(1) flat vector handle tables.
+- [ ] **`d3d8to9`**: Validate `PerfStats` telemetry, VSync/frame pacing behavior, and post-process/shadow overhead.
+
+### 5C. WebAssembly (`webgpu`, `webgl2`)
+- [ ] Adopt `combinerVersion` cache and O(1) flat vector handle tables in `WebGPUBackend.cpp` and `WebGLBackend.cpp`.
+- [ ] Audit runtime `AUDIO_SKIP` stderr spam on Emscripten and per-draw UBO churn.
+
+---
+
+## Wave 6 — Long-Term Structural Optimizations (Late-Game / 4v4–8p)
+
+Higher architectural effort; prioritize based on heavy late-game replay profiles rather than light 2-player maps.
+
+### 6.1 GPU Skinning & Instanced / Batched Mesh Rendering
+- [ ] **Files**: `Core/Libraries/Source/WWVegas/WW3D2/{mesh.cpp, dx8renderer.cpp}`
+- **Problem**: 100% of animated meshes perform CPU software skinning (`Get_Deformed_Vertices()`) into a dynamic VB clamped at 65,535 vertices, and each mesh instance submits its own draw call, world transform, and light environment.
+- **Proposed Fix**: Introduce optional GPU matrix-palette skinning via the modular backend interface (keeping CPU fallback for `Null` / legacy paths) and batch identical static/rigid mesh instances.
+- **Verification**: Heavy 4v4 / 8-player late-game replay benchmark across Metal, Vulkan, and D3D11 with identical visual output.
+
+### 6.2 Parallel Command Encoding on Metal
+- [ ] **Files**: `Core/GeneralsX/Drivers/Graphics/Metal/Source/MetalBackend.mm`
+- **Condition**: Evaluate `MTLParallelRenderCommandEncoder` or a dedicated submission worker thread **only if** heavy 4v4 / 8-player replays (>1,500 draws/frame) show CPU command encoding becoming a measurable bottleneck. On 2-player replays (~2.82 ms total render time), single-threaded encoding already keeps `pass_breaks = 0.0/s`.
+
+---
+
+## Verification & Determinism Guardrails
+
+Run this baseline checklist after every optimization wave:
+
+```bash
+# Unit tests & dual-game build (macOS example)
+cmake --build build/macos-vulkan --target graphics_driver_test z_generals g_generals -j$(sysctl -n hw.ncpu)
+./build/macos-vulkan/Tests/Google/graphics_driver_test --gtest_brief=1
+
+# Replay telemetry capture (1x speed, no fast-forward)
+./run.sh -win -graphicsDriver metal -replay macos_2p_vanilla_map.rep -perfStats /tmp/perf_metal.csv
+./run.sh -win -graphicsDriver dxvk  -replay macos_2p_vanilla_map.rep -perfStats /tmp/perf_dxvk.csv
+```
+
+1. **Zero Out of Sync**: Every simulation/math/CRC/build-flag change must pass existing retail/saved replays with zero CRC mismatches.
+2. **Cross-Platform Determinism**: Never bypass `-ffp-contract=off` (GCC/Clang) or `/fp:precise` (MSVC); keep `ScopedFPUGuard` at `GameLogic::update()`, audio callbacks, and picking boundaries.
+3. **Dual-Game Parity**: Always build and verify both `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) when modifying `Core/` or mirroring `GeneralsMD/` changes to `Generals/`.
+4. **No Spurious `pass_breaks` / Allocations**: Re-check `pass_breaks`, `up_draws`, `rs_skipped`, `vu_rebuilds`, and `crc_ms` in CSV outputs after RHI changes.
