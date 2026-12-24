@@ -40,6 +40,7 @@
 #include "GameClient/TerrainVisual.h" // for TERRAIN_LOD_MIN definition
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 
 
@@ -427,6 +428,18 @@ Int parseHeadless(char *args[], int num)
 	extern bool DX8Wrapper_IsWindowed;
 	DX8Wrapper_IsWindowed = false;
 
+	return 1;
+}
+
+// GeneralsX @feature Mr. Meeseeks 24/12/2026 Enable lightweight runtime performance telemetry via -perfStats [csv_path]
+Int parsePerfStats(char *args[], int num)
+{
+	if (num > 1 && args[1] != nullptr && args[1][0] != '\0' && args[1][0] != '-')
+	{
+		GeneralsX::Diagnostics::PerfStats::enable(args[1]);
+		return 2;
+	}
+	GeneralsX::Diagnostics::PerfStats::enable();
 	return 1;
 }
 
@@ -1245,6 +1258,9 @@ static CommandLineParam paramsForStartup[] =
 	// GeneralsX @feature Mr. Meeseeks 08/12/2026 Select modular graphics driver ("auto", "dxvk", "d3d8to9", "d3d8", "webgpu", "null")
 	{ "-graphicsDriver", parseGraphicsDriver },
 
+	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Enable lightweight runtime perf telemetry ("-perfStats" or "-perfStats path.csv")
+	{ "-perfStats", parsePerfStats },
+
 	// TheSuperHackers @feature helmutbuhler 13/04/2025
 	// Play back a replay. Pass the filename including .rep afterwards.
 	// You can pass this multiple times to play back multiple replays.
@@ -1536,6 +1552,9 @@ void CommandLine::parseCommandLineForStartup()
 	if (TheGlobalData->m_commandLineData.m_hasParsedCommandLineForStartup)
 		return;
 	TheWritableGlobalData->m_commandLineData.m_hasParsedCommandLineForStartup = true;
+
+	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Initialize perf telemetry from environment before CLI overrides
+	GeneralsX::Diagnostics::PerfStats::initializeFromEnv();
 
 	parseCommandLine(paramsForStartup, ARRAY_SIZE(paramsForStartup),
 		TheWritableGlobalData->m_commandLineData.m_parsedArguments);

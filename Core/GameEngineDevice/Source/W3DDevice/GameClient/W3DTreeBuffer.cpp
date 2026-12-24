@@ -66,6 +66,7 @@ enum
 #include "Common/FileSystem.h"
 #include "Common/file.h"
 #include "Common/PerfTimer.h"
+#include "Lib/Profile.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "GameLogic/ScriptEngine.h"
@@ -2428,6 +2429,7 @@ void W3DTreeBuffer::removeModelShadow(DrawableID id)
 //=============================================================================
 void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real stretchY)
 {
+	PROFILER_SECTION_NAME("W3DTreeBuffer::drawModelShadows");
 	if (m_numModelShadows == 0 || m_numShadowTextures == 0) {
 		return;
 	}

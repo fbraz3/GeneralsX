@@ -48,6 +48,7 @@
 #endif
 
 #include "dx8wrapper.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 #include "dx8fvf.h"
 #include "dx8vertexbuffer.h"
@@ -2152,10 +2153,12 @@ void DX8Wrapper::End_Scene(bool flip_frames)
 		HRESULT hr;
 		{
 			WWPROFILE("DX8Device::Present()");
+			GeneralsX::Diagnostics::PerfStats::ScopedTimer perfPresentTimer(GeneralsX::Diagnostics::PerfStats::addPresentUs);
 			hr=_Get_D3D_Device8()->Present(nullptr, nullptr, nullptr, nullptr);
 		}
 
 		DX8_RECORD_DX8_CALLS();
+		GeneralsX::Diagnostics::PerfStats::addDx8DrawCalls(FrameStatistics.draw_calls);
 
 		if (SUCCEEDED(hr)) {
 #ifdef EXTENDED_STATS
