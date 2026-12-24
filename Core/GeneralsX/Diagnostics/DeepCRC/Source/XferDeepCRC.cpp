@@ -32,24 +32,43 @@
 
 #if DEEP_CRC_TO_MEMORY
 #include "GameLogic/GameLogic.h"
+
+namespace
+{
+inline void ensureBufferCapacity(std::vector<UnsignedByte> *buffer, UnsignedInt currentIndex, size_t extraBytes)
+{
+	if (buffer->empty())
+	{
+		buffer->resize(1024u * 1024u);
+	}
+	const size_t needed = static_cast<size_t>(currentIndex) + extraBytes;
+	while (needed >= buffer->size())
+	{
+		buffer->resize(buffer->size() * 2u);
+	}
+}
+}
 #endif
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-XferDeepCRC::XferDeepCRC()
-{
-
 #if DEEP_CRC_TO_MEMORY
+// GeneralsX @bugfix Mr. Meeseeks 24/12/2026 Support CRC-only mode with identical length-prefixed string hashing
+XferDeepCRC::XferDeepCRC(Bool recordToMemory)
+{
 	m_xferMode = XFER_CRC;
 	m_buffer = nullptr;
 	m_bufferIndex = 0;
-#else
-	m_xferMode = XFER_SAVE;
-#endif
-
+	m_recordToMemory = recordToMemory;
 	m_fileFP = nullptr;
-
 }
+#else
+XferDeepCRC::XferDeepCRC()
+{
+	m_xferMode = XFER_SAVE;
+	m_fileFP = nullptr;
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -95,20 +114,21 @@ void XferDeepCRC::open( AsciiString identifier )
 	Xfer::open( identifier );
 
 #if DEEP_CRC_TO_MEMORY
-	m_buffer = &TheGameLogic->getCRCBuffer();
+	m_buffer = nullptr;
 	m_bufferIndex = 0;
-
-	AsciiString str;
-	str.format("[ START OF DEEP CRC FRAME %d ]", TheGameLogic->getFrame());
-	const UnsignedInt length = str.getLength();
-
-	while (m_bufferIndex + length >= m_buffer->size())
+	if (m_recordToMemory)
 	{
-		m_buffer->resize(m_buffer->size() * 2);
-	}
+		m_buffer = &TheGameLogic->getCRCBuffer();
 
-	memcpy(&(*m_buffer)[m_bufferIndex], str.str(), length);
-	m_bufferIndex += length;
+		AsciiString str;
+		str.format("[ START OF DEEP CRC FRAME %d ]", TheGameLogic->getFrame());
+		const UnsignedInt length = str.getLength();
+
+		ensureBufferCapacity(m_buffer, m_bufferIndex, length);
+
+		memcpy(&(*m_buffer)[m_bufferIndex], str.str(), length);
+		m_bufferIndex += length;
+	}
 #else
 	// open the file
 	m_fileFP = fopen( identifier.str(), "w+b" );
@@ -133,19 +153,19 @@ void XferDeepCRC::close()
 {
 
 #if DEEP_CRC_TO_MEMORY
-	AsciiString str;
-	str.format("[ END OF DEEP CRC FRAME %d ]", TheGameLogic->getFrame());
-	const UnsignedInt length = str.getLength();
-
-	while (m_bufferIndex + length >= m_buffer->size())
+	if (m_recordToMemory && m_buffer != nullptr)
 	{
-		m_buffer->resize(m_buffer->size() * 2);
+		AsciiString str;
+		str.format("[ END OF DEEP CRC FRAME %d ]", TheGameLogic->getFrame());
+		const UnsignedInt length = str.getLength();
+
+		ensureBufferCapacity(m_buffer, m_bufferIndex, length);
+
+		memcpy(&(*m_buffer)[m_bufferIndex], str.str(), length);
+		m_bufferIndex += length;
+
+		TheGameLogic->storeCRCBuffer(m_bufferIndex);
 	}
-
-	memcpy(&(*m_buffer)[m_bufferIndex], str.str(), length);
-	m_bufferIndex += length;
-
-	TheGameLogic->storeCRCBuffer(m_bufferIndex);
 #else
 	// sanity, if we don't have an open file we can do nothing
 	if( m_fileFP == nullptr )
@@ -182,13 +202,13 @@ void XferDeepCRC::xferImplementation( void *data, Int dataSize )
 	}
 
 #if DEEP_CRC_TO_MEMORY
-	while (m_bufferIndex + dataSize >= m_buffer->size())
+	if (m_recordToMemory && m_buffer != nullptr)
 	{
-		m_buffer->resize(m_buffer->size() * 2);
-	}
+		ensureBufferCapacity(m_buffer, m_bufferIndex, static_cast<size_t>(dataSize));
 
-	memcpy(&(*m_buffer)[m_bufferIndex], data, dataSize);
-	m_bufferIndex += dataSize;
+		memcpy(&(*m_buffer)[m_bufferIndex], data, dataSize);
+		m_bufferIndex += dataSize;
+	}
 #else
 	// sanity
 	DEBUG_ASSERTCRASH( m_fileFP != nullptr, ("XferSave - file pointer for '%s' is null",
@@ -274,9 +294,16 @@ void XferDeepCRC::changeXferMode(XferMode xferMode)
 
 void XferDeepCRC::xferLogString(const AsciiString& str)
 {
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Append log text without computing wasted CRC32
 	if (m_buffer)
 	{
-		xferUser(const_cast<char*>(str.str()), str.getLength());
+		const UnsignedInt length = str.getLength();
+		if (length > 0)
+		{
+			ensureBufferCapacity(m_buffer, m_bufferIndex, length);
+			memcpy(&(*m_buffer)[m_bufferIndex], str.str(), length);
+			m_bufferIndex += length;
+		}
 	}
 }
 #endif

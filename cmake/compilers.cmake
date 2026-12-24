@@ -54,11 +54,19 @@ if (NOT IS_VS6_BUILD)
         add_compile_options(/Zc:__cplusplus)
         # Prevent FMA contraction to avoid cross-platform divergence
         add_compile_options(/fp:precise)
+        # GeneralsX @performance Mr. Meeseeks 24/12/2026 Enable full inlining (/Ob2) in RelWithDebInfo while keeping /fp:precise determinism.
+        string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+        string(REPLACE "/Ob1" "/Ob2" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
     else()
         add_compile_options(-Wsuggest-override)
         # Prevent FMA contraction (a*b+c -> fmadd) which skips intermediate
         # rounding and breaks cross-platform deterministic math parity with MSVC (/fp:precise).
         add_compile_options(-ffp-contract=off)
+        # GeneralsX @performance Mr. Meeseeks 24/12/2026 Upgrade RelWithDebInfo from -O2 to -O3 while keeping -ffp-contract=off determinism.
+        if (NOT EMSCRIPTEN)
+            string(REPLACE "-O2" "-O3" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+            string(REPLACE "-O2" "-O3" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
+        endif()
     endif()
 else()
     if(RTS_BUILD_OPTION_VC6_FULL_DEBUG)

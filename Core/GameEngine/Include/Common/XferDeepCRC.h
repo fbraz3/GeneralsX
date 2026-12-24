@@ -47,7 +47,12 @@ class XferDeepCRC : public XferCRC
 
 public:
 
+#if DEEP_CRC_TO_MEMORY
+	// GeneralsX @bugfix Mr. Meeseeks 24/12/2026 Preserve length-prefixed CRC parity when skipping memory recording
+	explicit XferDeepCRC(Bool recordToMemory = TRUE);
+#else
 	XferDeepCRC();
+#endif
 	virtual ~XferDeepCRC() override;
 
 	// Xfer methods
@@ -71,6 +76,7 @@ protected:
 #if DEEP_CRC_TO_MEMORY
 	std::vector<UnsignedByte>* m_buffer;									///< pointer to buffer
 	size_t m_bufferIndex;																	///< current index in buffer
+	Bool m_recordToMemory;																///< true to record snapshot bytes to memory
 #endif
 	FILE * m_fileFP;																			///< pointer to file
 };
