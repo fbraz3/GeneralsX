@@ -56,6 +56,10 @@
 #include "Common/GameSounds.h"
 #include "Common/CRCDebug.h"
 #include "Common/GlobalData.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
+#include "Lib/Profile.h"
+#include <cctype>
+#include <cstring>
 
 #include "GameClient/DebugDisplay.h"
 #include "GameClient/Drawable.h"
@@ -259,6 +263,7 @@ void MiniAudioManager::reset()
 //-------------------------------------------------------------------------------------------------
 void MiniAudioManager::update()
 {
+	PROFILER_SECTION_NAME("MiniAudioManager::update");
 	ScopedFPUGuard fpuGuard;
 
 	AudioManager::update();
@@ -385,8 +390,25 @@ void MiniAudioManager::stopAllAmbientsBy(Drawable *draw)
 }
 
 #ifdef RTS_HAS_FFMPEG
+static std::string normalizeAudioCacheKey(const char *filename)
+{
+	std::string key;
+	if (!filename)
+	{
+		return key;
+	}
+	const size_t len = std::strlen(filename);
+	key.reserve(len);
+	for (size_t i = 0; i < len; ++i)
+	{
+		key.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(filename[i]))));
+	}
+	return key;
+}
+
 // The decoder takes ownership of the file and closes it on all paths.
-static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Decode into a single pre-sized PCM buffer for zero-copy LRU caching
+static std::shared_ptr<CachedPcmSample> decodePcmSample(File *file, const char *filename)
 {
 	FFmpegFile ffmpegFile;
 	if (!ffmpegFile.open(file)) {
@@ -394,8 +416,8 @@ static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
 		return nullptr;
 	}
 
-	// Decode all audio frames into a buffer
-	std::vector<uint8_t> pcmData;
+	auto sample = std::make_shared<CachedPcmSample>();
+	std::vector<uint8_t> &pcmData = sample->pcmData;
 	int sampleRate = 0;
 	int channels = 0;
 	int bytesPerSample = 0;
@@ -411,16 +433,35 @@ static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
 			static_cast<AVSampleFormat>(frame->format), 1);
 		if (frameSize <= 0) return;
 
+		const size_t prevSize = pcmData.size();
+		pcmData.resize(prevSize + static_cast<size_t>(frameSize));
+		uint8_t *dst = pcmData.data() + prevSize;
+
 		if (av_sample_fmt_is_planar(static_cast<AVSampleFormat>(frame->format))) {
-			// Interleave planar audio
-			for (int s = 0; s < frame->nb_samples; s++) {
-				for (int c = 0; c < channels; c++) {
-					const uint8_t *src = frame->data[c] + s * bytesPerSample;
-					pcmData.insert(pcmData.end(), src, src + bytesPerSample);
+			if (bytesPerSample == 2) {
+				int16_t *dst16 = reinterpret_cast<int16_t *>(dst);
+				for (int s = 0; s < frame->nb_samples; ++s) {
+					for (int c = 0; c < channels; ++c) {
+						dst16[s * channels + c] = reinterpret_cast<const int16_t *>(frame->data[c])[s];
+					}
+				}
+			} else if (bytesPerSample == 4) {
+				uint32_t *dst32 = reinterpret_cast<uint32_t *>(dst);
+				for (int s = 0; s < frame->nb_samples; ++s) {
+					for (int c = 0; c < channels; ++c) {
+						dst32[s * channels + c] = reinterpret_cast<const uint32_t *>(frame->data[c])[s];
+					}
+				}
+			} else {
+				for (int s = 0; s < frame->nb_samples; ++s) {
+					for (int c = 0; c < channels; ++c) {
+						std::memcpy(dst, frame->data[c] + s * bytesPerSample, static_cast<size_t>(bytesPerSample));
+						dst += bytesPerSample;
+					}
 				}
 			}
 		} else {
-			pcmData.insert(pcmData.end(), frame->data[0], frame->data[0] + frameSize);
+			std::memcpy(dst, frame->data[0], static_cast<size_t>(frameSize));
 		}
 	};
 
@@ -431,7 +472,7 @@ static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
 
 	ffmpegFile.close();
 
-	if (pcmData.empty() || sampleRate == 0 || bytesPerSample == 0) {
+	if (pcmData.empty() || sampleRate == 0 || bytesPerSample == 0 || channels <= 0) {
 		DEBUG_LOG(("MiniAudio: No audio data decoded from: %s\n", filename));
 		return nullptr;
 	}
@@ -447,22 +488,91 @@ static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
 		return nullptr;
 	}
 
-	// Create audio buffer — init_copy copies data into internal storage
-	// so it's safe when pcmData goes out of scope after this function returns.
-	ma_audio_buffer *audioBuffer = (ma_audio_buffer *)malloc(sizeof(ma_audio_buffer));
-	ma_audio_buffer_config abConfig = ma_audio_buffer_config_init(maFmt, channels,
-		pcmData.size() / ma_get_bytes_per_frame(maFmt, channels),
-		pcmData.data(), NULL);
-
-	ma_result result = ma_audio_buffer_init_copy(&abConfig, audioBuffer);
-	if (result != MA_SUCCESS) {
-		DEBUG_LOG(("MiniAudio: Failed to create audio buffer: %d for '%s'\n", result, filename));
-		free(audioBuffer);
+	const ma_uint32 bytesPerFrame = ma_get_bytes_per_frame(maFmt, static_cast<ma_uint32>(channels));
+	if (bytesPerFrame == 0) {
 		return nullptr;
 	}
-	audioBuffer->ref.sampleRate = sampleRate;
+	sample->format = maFmt;
+	sample->channels = static_cast<ma_uint32>(channels);
+	sample->sampleRate = static_cast<ma_uint32>(sampleRate);
+	sample->frameCount = static_cast<ma_uint64>(pcmData.size() / bytesPerFrame);
+	return sample;
+}
 
+ma_audio_buffer *MiniAudioManager::acquireAudioBuffer(
+	const AsciiString &fileToPlay,
+	Bool allowCache,
+	std::shared_ptr<CachedPcmSample> &outSample)
+{
+	outSample.reset();
+	if (fileToPlay.isEmpty()) {
+		return nullptr;
+	}
+
+	const std::string key = allowCache ? normalizeAudioCacheKey(fileToPlay.str()) : std::string();
+	if (allowCache) {
+		auto it = m_pcmCacheMap.find(key);
+		if (it != m_pcmCacheMap.end()) {
+			m_pcmCacheLru.splice(m_pcmCacheLru.begin(), m_pcmCacheLru, it->second);
+			outSample = it->second->second;
+			GeneralsX::Diagnostics::PerfStats::incAudioCacheHit();
+		}
+	}
+
+	if (!outSample) {
+		GeneralsX::Diagnostics::PerfStats::incAudioDecode();
+		File *file = gxOpenAudioFile(fileToPlay.str(), File::NONE);
+		if (!file) {
+			DEBUG_LOG(("MiniAudio: Failed to open file: %s\n", fileToPlay.str()));
+			return nullptr;
+		}
+		std::shared_ptr<CachedPcmSample> decoded = decodePcmSample(file, fileToPlay.str());
+		if (!decoded) {
+			return nullptr;
+		}
+		if (allowCache && decoded->pcmData.size() <= kMaxCacheableSampleBytes) {
+			m_pcmCacheLru.emplace_front(key, decoded);
+			m_pcmCacheMap[key] = m_pcmCacheLru.begin();
+			m_pcmCacheBytes += decoded->pcmData.size();
+			while (m_pcmCacheBytes > kMaxPcmCacheBytes && m_pcmCacheLru.size() > 1u) {
+				auto backIt = std::prev(m_pcmCacheLru.end());
+				m_pcmCacheBytes -= backIt->second->pcmData.size();
+				m_pcmCacheMap.erase(backIt->first);
+				m_pcmCacheLru.pop_back();
+			}
+		}
+		outSample = std::move(decoded);
+	}
+
+	ma_audio_buffer *audioBuffer = (ma_audio_buffer *)malloc(sizeof(ma_audio_buffer));
+	if (!audioBuffer) {
+		outSample.reset();
+		return nullptr;
+	}
+	// Zero-copy: outSample->pcmData stays alive via PlayingAudio::m_cachedPcm until after uninit.
+	ma_audio_buffer_config abConfig = ma_audio_buffer_config_init(
+		outSample->format,
+		outSample->channels,
+		outSample->frameCount,
+		outSample->pcmData.data(),
+		NULL);
+
+	ma_result result = ma_audio_buffer_init(&abConfig, audioBuffer);
+	if (result != MA_SUCCESS) {
+		DEBUG_LOG(("MiniAudio: Failed to create audio buffer: %d for '%s'\n", result, fileToPlay.str()));
+		free(audioBuffer);
+		outSample.reset();
+		return nullptr;
+	}
+	audioBuffer->ref.sampleRate = outSample->sampleRate;
 	return audioBuffer;
+}
+
+void MiniAudioManager::clearPcmCache(void)
+{
+	m_pcmCacheMap.clear();
+	m_pcmCacheLru.clear();
+	m_pcmCacheBytes = 0u;
 }
 #endif
 
@@ -485,6 +595,7 @@ static AsciiString getPortionFilename(AudioEventRTS *event)
 
 void MiniAudioManager::playAudioEvent(AudioRequest *req)
 {
+	PROFILER_SECTION_NAME("MiniAudioManager::playAudioEvent");
 	AudioEventRTS *event = req->m_pendingEvent.Peek();
 	if (!event) {
 		return;
@@ -556,27 +667,23 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 	}
 
 #ifdef RTS_HAS_FFMPEG
-	Int access = File::NONE;
-#ifndef __EMSCRIPTEN__
-	if (info->m_soundType == AT_Music) access = File::INDEPENDENT_STREAM;
-#endif
-	File *file = gxOpenAudioFile(fileToPlay.str(), access);
-	if (!file) {
-		DEBUG_LOG(("MiniAudio: Failed to open file: %s\n", fileToPlay.str()));
-		releasePlayingAudio(audio);
-		return;
-	}
-
-	ma_data_source *source;
+	ma_data_source *source = nullptr;
 #ifndef __EMSCRIPTEN__
 	// GeneralsX @bugfix Codex 24/11/2026 Keep soundtrack decoding off the game thread.
 	if (info->m_soundType == AT_Music) {
+		File *file = gxOpenAudioFile(fileToPlay.str(), File::INDEPENDENT_STREAM);
+		if (!file) {
+			DEBUG_LOG(("MiniAudio: Failed to open file: %s\n", fileToPlay.str()));
+			releasePlayingAudio(audio);
+			return;
+		}
 		audio->m_musicStream = NEW MiniAudioMusicStream();
 		source = audio->m_musicStream->open(file) ? audio->m_musicStream->source() : nullptr;
 	} else
 #endif
 	{
-		audio->m_audioBuffer = decodeSampleBuffer(file, fileToPlay.str());
+		const Bool allowCache = (info->m_soundType == AT_SoundEffect || info->m_soundType == AT_Streaming);
+		audio->m_audioBuffer = acquireAudioBuffer(fileToPlay, allowCache, audio->m_cachedPcm);
 		source = audio->m_audioBuffer;
 	}
 	if (!source) {
@@ -782,6 +889,8 @@ void MiniAudioManager::releaseMiniAudioHandles(PlayingAudio *release)
 		free(release->m_audioBuffer);
 		release->m_audioBuffer = NULL;
 	}
+	// Release cached PCM shared_ptr AFTER ma_sound and ma_audio_buffer uninit.
+	release->m_cachedPcm.reset();
 #if defined(RTS_HAS_FFMPEG) && !defined(__EMSCRIPTEN__)
 	// The mixer has detached. Let any in-flight file read finish off the game thread.
 	if (release->m_musicStream) {
@@ -1070,6 +1179,9 @@ void MiniAudioManager::closeDevice(void)
 #if defined(RTS_HAS_FFMPEG) && !defined(__EMSCRIPTEN__)
 	for (auto *stream : m_retiringMusic) delete stream;
 	m_retiringMusic.clear();
+#endif
+#ifdef RTS_HAS_FFMPEG
+	clearPcmCache();
 #endif
 
 	ma_sound_group_uninit(&m_speechGroup);
@@ -1663,10 +1775,10 @@ Bool MiniAudioManager::playCurrentPortion(PlayingAudio *playing)
 	ma_sound *sound = (ma_sound *)malloc(sizeof(ma_sound));
 	if (!sound) return FALSE;
 	ma_audio_buffer *buffer = NULL;
+	std::shared_ptr<CachedPcmSample> cachedPcm;
 
 #ifdef RTS_HAS_FFMPEG
-	File *file = gxOpenAudioFile(fileToPlay.str());
-	if (file) buffer = decodeSampleBuffer(file, fileToPlay.str());
+	buffer = acquireAudioBuffer(fileToPlay, TRUE, cachedPcm);
 	ma_result result = buffer
 		? ma_sound_init_from_data_source(&m_engine, buffer, flags, group, sound)
 		: MA_ERROR;
@@ -1680,6 +1792,7 @@ Bool MiniAudioManager::playCurrentPortion(PlayingAudio *playing)
 			ma_audio_buffer_uninit(buffer);
 			free(buffer);
 		}
+		cachedPcm.reset();
 		return FALSE;
 	}
 
@@ -1689,6 +1802,7 @@ Bool MiniAudioManager::playCurrentPortion(PlayingAudio *playing)
 	playing->m_type = type;
 	playing->m_sound = sound;
 	playing->m_audioBuffer = buffer;
+	playing->m_cachedPcm = std::move(cachedPcm);
 	playing->m_loadedFile = fileToPlay;
 
 	if (is3D) {
