@@ -132,6 +132,8 @@ ALuint OpenALAudioFileCache::getBufferForFile(const OpenFileInfo &fileInfo)
 		return it->second.m_buffer;
 	}
 
+	retryDeferredDeletes();
+
 	// Couldn't find the file, so actually open it.
 	File* file = TheFileSystem->openFile(strToFind.str());
 	if (!file) {
@@ -226,6 +228,29 @@ void OpenALAudioFileCache::setMaxSize(UnsignedInt size)
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix fadi-labib 24/12/2026 Keep buffers whose delete is refused and retry them later.
+// A source that moves on to its next sound closes its old buffer before the new one is attached. If the
+// cache evicts the old buffer in between, alDeleteBuffers fails with AL_INVALID_OPERATION and the buffer leaked.
+void OpenALAudioFileCache::deleteBuffer(ALuint buffer)
+{
+	alGetError();
+	alDeleteBuffers(1, &buffer);
+	if (alGetError() == AL_INVALID_OPERATION) {
+		m_deferredDeletes.push_back(buffer);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void OpenALAudioFileCache::retryDeferredDeletes()
+{
+	std::vector<ALuint> buffers;
+	buffers.swap(m_deferredDeletes);
+	for (ALuint buffer : buffers) {
+		deleteBuffer(buffer);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 void OpenALAudioFileCache::releaseOpenAudioFile(OpenAudioFile* fileToRelease)
 {
 	if (fileToRelease->m_openCount > 0) {
@@ -241,7 +266,7 @@ void OpenALAudioFileCache::releaseOpenAudioFile(OpenAudioFile* fileToRelease)
 	if (fileToRelease->m_buffer)
 	{
 		// Free the OpenAL buffer
-		alDeleteBuffers(1, &fileToRelease->m_buffer);
+		deleteBuffer(fileToRelease->m_buffer);
 	}
 	fileToRelease->m_ffmpegFile = NULL;
 	fileToRelease->m_buffer = 0;

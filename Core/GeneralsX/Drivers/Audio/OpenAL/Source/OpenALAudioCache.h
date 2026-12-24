@@ -30,6 +30,7 @@
 
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace GeneralsX
 {
@@ -124,6 +125,8 @@ public:
 
 protected:
 	void releaseOpenAudioFile(OpenAudioFile* fileToRelease);
+	void deleteBuffer(ALuint buffer);
+	void retryDeferredDeletes();
 
 	// This function will return TRUE if it was able to free enough space, and FALSE otherwise.
 	Bool freeEnoughSpaceForSample(const OpenAudioFile& sampleThatNeedsSpace);
@@ -134,6 +137,7 @@ protected:
 	OpenFilesHash m_openFiles;
 	UnsignedInt m_currentlyUsedSize;
 	UnsignedInt m_maxSize;
+	std::vector<ALuint> m_deferredDeletes;	///< Buffers that were still attached to a source when deleted
 };
 
 } // namespace OpenAL
