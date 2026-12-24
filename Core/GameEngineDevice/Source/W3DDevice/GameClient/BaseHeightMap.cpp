@@ -96,6 +96,7 @@
 #include "W3DDevice/GameClient/FlatHeightMap.h"
 #include "W3DDevice/GameClient/W3DSmudge.h"
 #include "W3DDevice/GameClient/W3DSnow.h"
+#include <vector>
 
 
 extern FlatHeightMapRenderObjClass *TheFlatHeightMap;
@@ -2543,6 +2544,78 @@ void BaseHeightMapRenderObjClass::renderShoreLinesSorted(CameraClass *pCamera)
 			return;	//nothing to draw
 	}
 
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Gather visible shoreline tiles first so DynamicVB/IB lock only exact count.
+	struct VisibleShoreLineTile
+	{
+		const shoreLineTileInfo *info;
+		Int x;
+		Int y;
+	};
+	static std::vector<VisibleShoreLineTile> visibleTiles;
+	visibleTiles.clear();
+
+	if (m_shoreLineSortInfosXMajor)	//map is wider than taller.
+	{
+		for (Int x=drawStartX; x<drawEdgeX; x++)
+		{
+			shoreLineTileSortInfo *sortInfo=&m_shoreLineSortInfos[x];
+			if (!sortInfo->numTiles)
+				continue;
+
+			Int startY=drawStartY;
+			if (sortInfo->minTileCoordinate > startY)
+				startY = sortInfo->minTileCoordinate;
+			Int edgeY=drawEdgeY;
+			if ((sortInfo->maxTileCoordinate+1) < edgeY)
+				edgeY = sortInfo->maxTileCoordinate+1;
+			if ((edgeY-startY) <= 0)
+				continue;
+
+			shoreLineTileInfo *shoreInfo=m_shoreLineTilePositions+sortInfo->tileStartIndex;
+			for (Int k=0; k<sortInfo->numTiles; k++, shoreInfo++)
+			{
+				Int tileY = shoreInfo->m_xy >> 16;
+				if (tileY < startY)
+					continue;
+				if (tileY >= edgeY)
+					break;
+				visibleTiles.push_back({ shoreInfo, x, tileY });
+			}
+		}
+	}
+	else
+	{
+		for (Int y=drawStartY; y<drawEdgeY; y++)
+		{
+			shoreLineTileSortInfo *sortInfo=&m_shoreLineSortInfos[y];
+			if (!sortInfo->numTiles)
+				continue;
+
+			Int startX=drawStartX;
+			if (sortInfo->minTileCoordinate > startX)
+				startX = sortInfo->minTileCoordinate;
+			Int edgeX=drawEdgeX;
+			if ((sortInfo->maxTileCoordinate+1) < edgeX)
+				edgeX = sortInfo->maxTileCoordinate+1;
+			if ((edgeX-startX) <= 0)
+				continue;
+
+			shoreLineTileInfo *shoreInfo=m_shoreLineTilePositions+sortInfo->tileStartIndex;
+			for (Int k=0; k<sortInfo->numTiles; k++, shoreInfo++)
+			{
+				Int tileX = shoreInfo->m_xy & 0xffff;
+				if (tileX < startX)
+					continue;
+				if (tileX >= edgeX)
+					break;
+				visibleTiles.push_back({ shoreInfo, tileX, y });
+			}
+		}
+	}
+
+	if (visibleTiles.empty())
+		return;
+
 	ShaderClass unlitShader=ShaderClass::_PresetOpaque2DShader;
 	unlitShader.Set_Depth_Compare(ShaderClass::PASS_LEQUAL);
 	Renderer::Set_Shader(unlitShader);
@@ -2555,13 +2628,14 @@ void BaseHeightMapRenderObjClass::renderShoreLinesSorted(CameraClass *pCamera)
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_ALPHA);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0,  D3DTSS_TEXCOORDINDEX, 0);
 
-	Bool isDone=FALSE;
-	Int lastRenderedTile=0;
+	const size_t totalVisible = visibleTiles.size();
+	size_t cursor = 0;
 
-	while (!isDone)
+	while (cursor < totalVisible)
 	{
-		DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,DEFAULT_MAX_BATCH_SHORELINE_TILES*4);
-		DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,DEFAULT_MAX_BATCH_SHORELINE_TILES*6);
+		const Int chunkCount = static_cast<Int>(std::min<size_t>(totalVisible - cursor, DEFAULT_MAX_BATCH_SHORELINE_TILES));
+		DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,chunkCount*4);
+		DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,chunkCount*6);
 
 		{
 			//Need to put this in another code block so vb/ib gets automatically locked/unlocked by destructors
@@ -2574,250 +2648,84 @@ void BaseHeightMapRenderObjClass::renderShoreLinesSorted(CameraClass *pCamera)
 				return;
 			}
 
-			//Loop over visible terrain and extract all the tiles that need shoreline blend
-			if (m_shoreLineSortInfosXMajor)	//map is wider than taller.
+			for (Int i=0; i<chunkCount; i++)
 			{
-				Int x=drawStartX;
-				for (; x<drawEdgeX; x++)
+				const VisibleShoreLineTile &entry = visibleTiles[cursor + i];
+				const shoreLineTileInfo *shoreInfo = entry.info;
+
+				vb->x = shoreInfo->verts[0];
+				vb->y = shoreInfo->verts[1];
+				vb->z = shoreInfo->verts[2];
+				vb->nx=0;	//filling these to keep AGP write buffer happy.
+				vb->ny=0;
+				vb->nz=0;
+				vb->diffuse=0;
+				vb->u1=shoreInfo->t0;
+				vb->v1=0;
+				vb->u2=0;
+				vb->v2=0;
+				vb++;
+
+				vb->x = shoreInfo->verts[3];
+				vb->y = shoreInfo->verts[4];
+				vb->z = shoreInfo->verts[5];
+				vb->nx=0;	//filling these to keep AGP write buffer happy.
+				vb->ny=0;
+				vb->nz=0;
+				vb->diffuse=0;
+				vb->u1=shoreInfo->t1;
+				vb->v1=0;
+				vb->u2=0;
+				vb->v2=0;
+				vb++;
+
+				vb->x = shoreInfo->verts[6];
+				vb->y = shoreInfo->verts[7];
+				vb->z = shoreInfo->verts[8];
+				vb->nx=0;	//filling these to keep AGP write buffer happy.
+				vb->ny=0;
+				vb->nz=0;
+				vb->diffuse=0;
+				vb->u1=shoreInfo->t2;
+				vb->v1=0;
+				vb->u2=0;
+				vb->v2=0;
+				vb++;
+
+				vb->x = shoreInfo->verts[9];
+				vb->y = shoreInfo->verts[10];
+				vb->z = shoreInfo->verts[11];
+				vb->nx=0;	//filling these to keep AGP write buffer happy.
+				vb->ny=0;
+				vb->nz=0;
+				vb->diffuse=0;
+				vb->u1=shoreInfo->t3;
+				vb->v1=0;
+				vb->u2=0;
+				vb->v2=0;
+				vb++;
+
+				if (m_map->getQuickFlipState(entry.x,entry.y))
 				{
-					//figure out how many tiles are available in this column
-					shoreLineTileSortInfo *sortInfo=&m_shoreLineSortInfos[x];
-
-					if (!sortInfo->numTiles)
-						continue;	//no tiles in this column.
-
-					//Clamp visible area to actual tiles in this column
-					Int startY=drawStartY;
-					if (sortInfo->minTileCoordinate > startY)
-						startY = sortInfo->minTileCoordinate;
-					Int edgeY=drawEdgeY;
-					if ((sortInfo->maxTileCoordinate+1) < edgeY)
-						edgeY = sortInfo->maxTileCoordinate+1;
-
-					if ((edgeY-startY) <= 0)
-						continue;	//no tiles visible in this column.
-
-					//Pointer to first tile in this column
-					shoreLineTileInfo *shoreInfo=m_shoreLineTilePositions+sortInfo->tileStartIndex+lastRenderedTile;
-					//Loop over tiles in this column and render visible ones
-					for (Int k=lastRenderedTile; k<sortInfo->numTiles; k++)
-					{
-						Int tileY = shoreInfo->m_xy >> 16;
-						if (tileY < startY)
-						{	shoreInfo++;	//advance to next tile.
-							continue;	//this tile is not visible
-						}
-
-						if (tileY >= edgeY)
-							break;	//since tiles are x-sorted, there will not be any visible ones after this one.
-
-						if (vertexCount >= (DEFAULT_MAX_BATCH_SHORELINE_TILES*4))
-						{	lastRenderedTile=k;
-							goto flushVertexBuffer0;
-						}
-
-						vb->x = shoreInfo->verts[0];
-						vb->y = shoreInfo->verts[1];
-						vb->z = shoreInfo->verts[2];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t0;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						vb->x = shoreInfo->verts[3];
-						vb->y = shoreInfo->verts[4];
-						vb->z = shoreInfo->verts[5];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t1;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						vb->x = shoreInfo->verts[6];
-						vb->y = shoreInfo->verts[7];
-						vb->z = shoreInfo->verts[8];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t2;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						vb->x = shoreInfo->verts[9];
-						vb->y = shoreInfo->verts[10];
-						vb->z = shoreInfo->verts[11];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t3;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						if (m_map->getQuickFlipState(x,tileY))
-						{
-							ib[0]=1+vertexCount;
-							ib[1]=3+vertexCount;
-							ib[2]=0+vertexCount;
-							ib[3]=1+vertexCount;
-							ib[4]=2+vertexCount;
-							ib[5]=3+vertexCount;
-						}
-						else
-						{
-							ib[0]=0+vertexCount;
-							ib[1]=2+vertexCount;
-							ib[2]=3+vertexCount;
-							ib[3]=0+vertexCount;
-							ib[4]=1+vertexCount;
-							ib[5]=2+vertexCount;
-						}
-						ib += 6;
-						vertexCount +=4;
-						indexCount +=6;
-						shoreInfo++;	//advance to next tile.
-					}
-					lastRenderedTile=0;
+					ib[0]=1+vertexCount;
+					ib[1]=3+vertexCount;
+					ib[2]=0+vertexCount;
+					ib[3]=1+vertexCount;
+					ib[4]=2+vertexCount;
+					ib[5]=3+vertexCount;
 				}
-flushVertexBuffer0:
-				drawStartX = x;	//record how far we've moved so far
-				isDone = x >= drawEdgeX;
-			}
-			else
-			{
-				Int y=drawStartY;
-				for (; y<drawEdgeY; y++)
+				else
 				{
-					//figure out how many tiles are available in this row
-					shoreLineTileSortInfo *sortInfo=&m_shoreLineSortInfos[y];
-
-					if (!sortInfo->numTiles)
-						continue;	//no tiles in this row.
-
-					//Clamp visible area to actual tiles in this row
-					Int startX=drawStartX;
-					if (sortInfo->minTileCoordinate > startX)
-						startX = sortInfo->minTileCoordinate;
-					Int edgeX=drawEdgeX;
-					if ((sortInfo->maxTileCoordinate+1) < edgeX)
-						edgeX = sortInfo->maxTileCoordinate+1;
-
-					if ((edgeX-startX) <= 0)
-						continue;	//no tiles visible in this row.
-
-					//Pointer to first tile in this row
-					shoreLineTileInfo *shoreInfo=m_shoreLineTilePositions+sortInfo->tileStartIndex+lastRenderedTile;
-					//Loop over tiles in this row and render visible ones
-					for (Int k=lastRenderedTile; k<sortInfo->numTiles; k++)
-					{
-						Int tileX = shoreInfo->m_xy & 0xffff;
-						if (tileX < startX)
-						{	shoreInfo++;	//advance to next tile.
-							continue;	//this tile is not visible
-						}
-
-						if (tileX >= edgeX)
-							break;	//since tiles are x-sorted, there will not be any visible ones after this one.
-
-						if (vertexCount >= (DEFAULT_MAX_BATCH_SHORELINE_TILES*4))
-						{	lastRenderedTile=k;
-							goto flushVertexBuffer1;
-						}
-
-						vb->x = shoreInfo->verts[0];
-						vb->y = shoreInfo->verts[1];
-						vb->z = shoreInfo->verts[2];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t0;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						vb->x = shoreInfo->verts[3];
-						vb->y = shoreInfo->verts[4];
-						vb->z = shoreInfo->verts[5];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t1;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						vb->x = shoreInfo->verts[6];
-						vb->y = shoreInfo->verts[7];
-						vb->z = shoreInfo->verts[8];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t2;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						vb->x = shoreInfo->verts[9];
-						vb->y = shoreInfo->verts[10];
-						vb->z = shoreInfo->verts[11];
-						vb->nx=0;	//filling these to keep AGP write buffer happy.
-						vb->ny=0;
-						vb->nz=0;
-						vb->diffuse=0;
-						vb->u1=shoreInfo->t3;
-						vb->v1=0;
-						vb->u2=0;
-						vb->v2=0;
-						vb++;
-
-						if (m_map->getQuickFlipState(tileX,y))
-						{
-							ib[0]=1+vertexCount;
-							ib[1]=3+vertexCount;
-							ib[2]=0+vertexCount;
-							ib[3]=1+vertexCount;
-							ib[4]=2+vertexCount;
-							ib[5]=3+vertexCount;
-						}
-						else
-						{
-							ib[0]=0+vertexCount;
-							ib[1]=2+vertexCount;
-							ib[2]=3+vertexCount;
-							ib[3]=0+vertexCount;
-							ib[4]=1+vertexCount;
-							ib[5]=2+vertexCount;
-						}
-						ib += 6;
-						vertexCount +=4;
-						indexCount +=6;
-						shoreInfo++;	//advance to next tile.
-					}
-					lastRenderedTile=0;
+					ib[0]=0+vertexCount;
+					ib[1]=2+vertexCount;
+					ib[2]=3+vertexCount;
+					ib[3]=0+vertexCount;
+					ib[4]=1+vertexCount;
+					ib[5]=2+vertexCount;
 				}
-flushVertexBuffer1:
-				drawStartY = y;	//record how far we've moved so far
-				isDone = y >= drawEdgeY;
+				ib += 6;
+				vertexCount +=4;
+				indexCount +=6;
 			}
 		}
 
@@ -2829,6 +2737,7 @@ flushVertexBuffer1:
 			m_numVisibleShoreLineTiles += indexCount/6;
 		}
 
+		cursor += chunkCount;
 		vertexCount=0;
 		indexCount=0;
 	}

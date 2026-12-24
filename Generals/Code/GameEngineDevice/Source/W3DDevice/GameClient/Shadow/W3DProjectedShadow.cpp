@@ -33,6 +33,7 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "WWLib/always.h"
+#include "Lib/Profile.h"
 #include "GameClient/View.h"
 #include "WW3D2/camera.h"
 #include "WW3D2/light.h"
@@ -349,9 +350,91 @@ void W3DProjectedShadowManager::updateRenderTargetTextures()
 	}
 }
 
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Hoist per-shadow terrain render state save/restore out of the inner shadow loop.
+struct TerrainShadowSavedStates
+{
+	Bool batchActive;
+	Bool saved;
+	DWORD prevAlphaTest;
+	DWORD prevStencilEnable;
+	DWORD prevStencilPass;
+	DWORD prevStencilFail;
+	DWORD prevStencilZFail;
+	DWORD prevStencilFunc;
+	DWORD prevStencilRef;
+	DWORD prevStencilMask;
+	DWORD prevStencilWriteMask;
+	DWORD prevLighting;
+	DWORD prevSrcBlend;
+	DWORD prevDestBlend;
+	DWORD prevAlphaBlend;
+};
+
+static TerrainShadowSavedStates s_terrainShadowStates = {};
+
+static void saveTerrainShadowStates(LPDIRECT3DDEVICE8 dev)
+{
+	if (!dev || s_terrainShadowStates.saved)
+		return;
+	s_terrainShadowStates.prevAlphaTest = FALSE;
+	s_terrainShadowStates.prevStencilEnable = FALSE;
+	s_terrainShadowStates.prevStencilPass = D3DSTENCILOP_KEEP;
+	s_terrainShadowStates.prevStencilFail = D3DSTENCILOP_KEEP;
+	s_terrainShadowStates.prevStencilZFail = D3DSTENCILOP_KEEP;
+	s_terrainShadowStates.prevStencilFunc = D3DCMP_ALWAYS;
+	s_terrainShadowStates.prevStencilRef = 0;
+	s_terrainShadowStates.prevStencilMask = 0xffffffff;
+	s_terrainShadowStates.prevStencilWriteMask = 0xffffffff;
+	s_terrainShadowStates.prevLighting = TRUE;
+	s_terrainShadowStates.prevSrcBlend = D3DBLEND_ONE;
+	s_terrainShadowStates.prevDestBlend = D3DBLEND_ZERO;
+	s_terrainShadowStates.prevAlphaBlend = FALSE;
+
+	dev->GetRenderState(D3DRS_ALPHATESTENABLE, &s_terrainShadowStates.prevAlphaTest);
+	dev->GetRenderState(D3DRS_STENCILENABLE, &s_terrainShadowStates.prevStencilEnable);
+	dev->GetRenderState(D3DRS_STENCILPASS, &s_terrainShadowStates.prevStencilPass);
+	dev->GetRenderState(D3DRS_STENCILFAIL, &s_terrainShadowStates.prevStencilFail);
+	dev->GetRenderState(D3DRS_STENCILZFAIL, &s_terrainShadowStates.prevStencilZFail);
+	dev->GetRenderState(D3DRS_STENCILFUNC, &s_terrainShadowStates.prevStencilFunc);
+	dev->GetRenderState(D3DRS_STENCILREF, &s_terrainShadowStates.prevStencilRef);
+	dev->GetRenderState(D3DRS_STENCILMASK, &s_terrainShadowStates.prevStencilMask);
+	dev->GetRenderState(D3DRS_STENCILWRITEMASK, &s_terrainShadowStates.prevStencilWriteMask);
+	dev->GetRenderState(D3DRS_LIGHTING, &s_terrainShadowStates.prevLighting);
+	dev->GetRenderState(D3DRS_SRCBLEND, &s_terrainShadowStates.prevSrcBlend);
+	dev->GetRenderState(D3DRS_DESTBLEND, &s_terrainShadowStates.prevDestBlend);
+	dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &s_terrainShadowStates.prevAlphaBlend);
+	s_terrainShadowStates.saved = TRUE;
+}
+
+static void restoreTerrainShadowStates(LPDIRECT3DDEVICE8 dev)
+{
+	if (!s_terrainShadowStates.saved)
+		return;
+	if (dev)
+	{
+		dev->SetRenderState(D3DRS_ALPHATESTENABLE, s_terrainShadowStates.prevAlphaTest);
+		dev->SetRenderState(D3DRS_STENCILENABLE, s_terrainShadowStates.prevStencilEnable);
+		dev->SetRenderState(D3DRS_STENCILPASS, s_terrainShadowStates.prevStencilPass);
+		dev->SetRenderState(D3DRS_STENCILFAIL, s_terrainShadowStates.prevStencilFail);
+		dev->SetRenderState(D3DRS_STENCILZFAIL, s_terrainShadowStates.prevStencilZFail);
+		dev->SetRenderState(D3DRS_STENCILFUNC, s_terrainShadowStates.prevStencilFunc);
+		dev->SetRenderState(D3DRS_STENCILREF, s_terrainShadowStates.prevStencilRef);
+		dev->SetRenderState(D3DRS_STENCILMASK, s_terrainShadowStates.prevStencilMask);
+		dev->SetRenderState(D3DRS_STENCILWRITEMASK, s_terrainShadowStates.prevStencilWriteMask);
+		dev->SetRenderState(D3DRS_SRCBLEND, s_terrainShadowStates.prevSrcBlend);
+		dev->SetRenderState(D3DRS_DESTBLEND, s_terrainShadowStates.prevDestBlend);
+		dev->SetRenderState(D3DRS_ALPHABLENDENABLE, s_terrainShadowStates.prevAlphaBlend);
+		dev->SetRenderState(D3DRS_LIGHTING, s_terrainShadowStates.prevLighting);
+	}
+	s_terrainShadowStates.saved = FALSE;
+	DX8Wrapper::Invalidate_Cached_Render_States();
+	ShaderClass::Invalidate();
+}
+
 ///Renders shadow on part of terrain covered by world-space bounding box.
 Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *shadow, AABoxClass &box)
 {
+	PROFILER_SECTION_NAME("W3DProjectedShadowManager::renderProjectedTerrainShadow");
 	static	Matrix4x4 mWorld(true);	//initialize to identity matrix
 	struct SHADOW_VOLUME_VERTEX	//vertex structure passed to D3D
 	{
@@ -507,33 +590,8 @@ Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *
 		Int numPolys = (endX - startX)*(endY - startY)*2;	//2 triangles per cell
 
 		// GeneralsX @bugfix Mr. Meeseeks 12/10/2026 Save and restore render states to prevent D3D blend and stencil state leaks causing black screen
-		DWORD prevAlphaTest = FALSE;
-		DWORD prevStencilEnable = FALSE;
-		DWORD prevStencilPass = D3DSTENCILOP_KEEP;
-		DWORD prevStencilFail = D3DSTENCILOP_KEEP;
-		DWORD prevStencilZFail = D3DSTENCILOP_KEEP;
-		DWORD prevStencilFunc = D3DCMP_ALWAYS;
-		DWORD prevStencilRef = 0;
-		DWORD prevStencilMask = 0xffffffff;
-		DWORD prevStencilWriteMask = 0xffffffff;
-		DWORD prevLighting = TRUE;
-		DWORD prevSrcBlend = D3DBLEND_ONE;
-		DWORD prevDestBlend = D3DBLEND_ZERO;
-		DWORD prevAlphaBlend = FALSE;
-
-		m_pDev->GetRenderState(D3DRS_ALPHATESTENABLE, &prevAlphaTest);
-		m_pDev->GetRenderState(D3DRS_STENCILENABLE, &prevStencilEnable);
-		m_pDev->GetRenderState(D3DRS_STENCILPASS, &prevStencilPass);
-		m_pDev->GetRenderState(D3DRS_STENCILFAIL, &prevStencilFail);
-		m_pDev->GetRenderState(D3DRS_STENCILZFAIL, &prevStencilZFail);
-		m_pDev->GetRenderState(D3DRS_STENCILFUNC, &prevStencilFunc);
-		m_pDev->GetRenderState(D3DRS_STENCILREF, &prevStencilRef);
-		m_pDev->GetRenderState(D3DRS_STENCILMASK, &prevStencilMask);
-		m_pDev->GetRenderState(D3DRS_STENCILWRITEMASK, &prevStencilWriteMask);
-		m_pDev->GetRenderState(D3DRS_LIGHTING, &prevLighting);
-		m_pDev->GetRenderState(D3DRS_SRCBLEND, &prevSrcBlend);
-		m_pDev->GetRenderState(D3DRS_DESTBLEND, &prevDestBlend);
-		m_pDev->GetRenderState(D3DRS_ALPHABLENDENABLE, &prevAlphaBlend);
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Save once per shadow loop when batchActive; restore before decals/objects/loop exit.
+		saveTerrainShadowStates(m_pDev);
 
 		m_pDev->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);	//should reject background pixels
 		m_pDev->SetRenderState( D3DRS_STENCILENABLE, TRUE );
@@ -556,22 +614,10 @@ Int W3DProjectedShadowManager::renderProjectedTerrainShadow(W3DProjectedShadow *
 			m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,numVerts,nShadowStartBatchIndex,numPolys);
 		}
 
-		m_pDev->SetRenderState(D3DRS_ALPHATESTENABLE, prevAlphaTest);
-		m_pDev->SetRenderState(D3DRS_STENCILENABLE, prevStencilEnable);
-		m_pDev->SetRenderState(D3DRS_STENCILPASS, prevStencilPass);
-		m_pDev->SetRenderState(D3DRS_STENCILFAIL, prevStencilFail);
-		m_pDev->SetRenderState(D3DRS_STENCILZFAIL, prevStencilZFail);
-		m_pDev->SetRenderState(D3DRS_STENCILFUNC, prevStencilFunc);
-		m_pDev->SetRenderState(D3DRS_STENCILREF, prevStencilRef);
-		m_pDev->SetRenderState(D3DRS_STENCILMASK, prevStencilMask);
-		m_pDev->SetRenderState(D3DRS_STENCILWRITEMASK, prevStencilWriteMask);
-		m_pDev->SetRenderState(D3DRS_SRCBLEND, prevSrcBlend);
-		m_pDev->SetRenderState(D3DRS_DESTBLEND, prevDestBlend);
-		m_pDev->SetRenderState(D3DRS_ALPHABLENDENABLE, prevAlphaBlend);
-		m_pDev->SetRenderState(D3DRS_LIGHTING, prevLighting);
-
-		DX8Wrapper::Invalidate_Cached_Render_States();
-		ShaderClass::Invalidate();
+		if (!s_terrainShadowStates.batchActive)
+		{
+			restoreTerrainShadowStates(m_pDev);
+		}
 
 		nShadowVertsInBuf += numVerts;
 		nShadowStartBatchVertex=nShadowVertsInBuf;
@@ -1473,12 +1519,15 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 		W3DShadowTexture *lastShadowDecalTexture=nullptr;
 		ShadowType lastShadowType = SHADOW_NONE;
 
+		s_terrainShadowStates.batchActive = TRUE;
+		s_terrainShadowStates.saved = FALSE;
 		for( shadow = m_shadowList; shadow; shadow = shadow->m_next )
 		{
 			if (shadow->m_isEnabled && !shadow->m_isInvisibleEnabled)
 			{
 				if (shadow->m_type & SHADOW_DECAL)
 				{
+					restoreTerrainShadowStates(DX8Wrapper::_Get_D3D_Device8());
 					if (lastShadowDecalTexture == nullptr)
 						lastShadowDecalTexture=shadow->m_shadowTexture[0];
 					if (lastShadowType == SHADOW_NONE)
@@ -1568,6 +1617,7 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 											//do a more accurate test against W3D render bounding boxes.
 											if (robj->Intersect_AABox(boxtest))
 											{
+												restoreTerrainShadowStates(DX8Wrapper::_Get_D3D_Device8());
 												//Shadow reached a visible object so it needs to be rendered with shadow applied.
 												rinfo.Push_Material_Pass(projector->Peek_Material_Pass());
 												rinfo.Push_Override_Flags(RenderInfoClass::RINFO_OVERRIDE_ADDITIONAL_PASSES_ONLY);
@@ -1583,6 +1633,9 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 				}
 			}
 		}
+
+		restoreTerrainShadowStates(DX8Wrapper::_Get_D3D_Device8());
+		s_terrainShadowStates.batchActive = FALSE;
 
 		flushDecals(lastShadowDecalTexture,lastShadowType);	//make sure there are not any unrendered decals left over.
 		TheDX8MeshRenderer.Flush();	//draw all the shadow receiving objects

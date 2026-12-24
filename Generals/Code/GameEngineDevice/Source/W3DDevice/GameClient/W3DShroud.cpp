@@ -34,6 +34,7 @@
 #include "WWMath/vector2i.h"
 #include "Common/MapObject.h"
 #include "Common/PerfTimer.h"
+#include "Lib/Profile.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
@@ -79,6 +80,8 @@ W3DShroud::W3DShroud()
 	m_dstTextureHeight=m_numMaxVisibleCellsY=0;
 	m_boderShroudLevel = (W3DShroudLevel)TheGlobalData->m_shroudAlpha;	//assume border is black
 	m_clearDstTexture = TRUE;	//force clearing of destination texture;
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Track shroud mutations to avoid re-uploading unchanged shroud texture every frame.
+	m_shroudDirty = TRUE;
 
 	m_cellWidth=DEFAULT_SHROUD_CELL_SIZE;
 	m_cellHeight=DEFAULT_SHROUD_CELL_SIZE;
@@ -172,6 +175,7 @@ void W3DShroud::init(WorldHeightMap *pMap, Real worldCellSizeX, Real worldCellSi
 	}
 
 	//Force a refresh of shroud data since we just created a new source texture.
+	m_shroudDirty = TRUE;
 	if (ThePartitionManager)
 		ThePartitionManager->refreshShroudForLocalPlayer();
 }
@@ -191,6 +195,7 @@ void W3DShroud::reset()
 	m_currentFogData=nullptr;
 
 	m_clearDstTexture = TRUE;	//always refill the destination texture after a reset
+	m_shroudDirty = TRUE;
 }
 
 //-----------------------------------------------------------------------------
@@ -232,6 +237,7 @@ Bool W3DShroud::ReAcquireResources()
 		m_pDstTexture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		m_pDstTexture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_NONE);
 		m_clearDstTexture = TRUE;	//force clearing of destination texture first time it's used.
+		m_shroudDirty = TRUE;
 
 		return TRUE;
 }
@@ -286,7 +292,12 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 			Int alphaVal = 255 - level;
 
 			UnsignedShort pixel=((blueVal>>4)&0xf) | (((greenVal>>4)&0xf)<<4) | (((redVal>>4)&0xf)<<8) | (((alphaVal>>4)&0xf)<<12);
-			m_shroudData[x + y*m_numCellsX]=pixel;
+			UnsignedShort *texel = &m_shroudData[x + y*m_numCellsX];
+			if (*texel != pixel)
+			{
+				*texel = pixel;
+				m_shroudDirty = TRUE;
+			}
 		}
 		else
 #endif
@@ -322,7 +333,12 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 //				bluepixel -= redpixel;
 //			}
 
-			*texel = ( ((bluepixel&0xf8) >> 3) | ((greenpixel&0xfc)<<3) | ((redpixel&0xf8)<<8));
+			const UnsignedShort newPixel = ( ((bluepixel&0xf8) >> 3) | ((greenpixel&0xfc)<<3) | ((redpixel&0xf8)<<8));
+			if (*texel != newPixel)
+			{
+				*texel = newPixel;
+				m_shroudDirty = TRUE;
+			}
 		}
 		return;
 	}
@@ -379,6 +395,7 @@ void W3DShroud::fillShroudData(W3DShroudLevel level)
 		for (x=0; x<m_numCellsX; x++)
 			*ptr++=pixel;
 	}
+	m_shroudDirty = TRUE;
 
 #ifdef DO_FOG_INTERPOLATION
 	//Set the final shroud state.  May differe from current state because of time interpolation.
@@ -446,6 +463,7 @@ void W3DShroud::setBorderShroudLevel(W3DShroudLevel level)
 {
 	m_boderShroudLevel = level;
 	m_clearDstTexture = TRUE;
+	m_shroudDirty = TRUE;
 }
 
 //-----------------------------------------------------------------------------
@@ -461,11 +479,9 @@ TextureClass *DummyTexture=nullptr;
 /** Updates video memory surface with currently visible shroud data */
 void W3DShroud::render(CameraClass *cam)
 {
+	PROFILER_SECTION_NAME("W3DShroud::render");
 	if (!m_shroudData)
 		return; //nothing to update from.  Must be in reset state.
-
-	if (DX8Wrapper::_Get_D3D_Device8() && (DX8Wrapper::_Get_D3D_Device8()->TestCooperativeLevel()) != D3D_OK)
-		return;	//device not ready to render anything
 
 #if defined(RTS_DEBUG)
 	if (TheGlobalData && TheGlobalData->m_fogOfWarOn != m_drawFogOfWar)
@@ -477,8 +493,26 @@ void W3DShroud::render(CameraClass *cam)
 		ThePartitionManager->refreshShroudForLocalPlayer();
 		m_drawFogOfWar=TheGlobalData->m_fogOfWarOn;
 		m_clearDstTexture=TRUE;
+		m_shroudDirty=TRUE;
 	}
 #endif
+
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Keep origin/filter in sync and skip lock+upload when shroud data is unchanged.
+	m_drawOriginX = 0.0f;
+	m_drawOriginY = 0.0f;
+	if (m_pDstTexture && m_pDstTexture->Get_Filter().Get_Mag_Filter() != m_shroudFilter)
+	{
+		m_pDstTexture->Get_Filter().Set_Mag_Filter(m_shroudFilter);
+		m_pDstTexture->Get_Filter().Set_Min_Filter(m_shroudFilter);
+	}
+
+#ifndef DO_FOG_INTERPOLATION
+	if (!m_shroudDirty && !m_clearDstTexture)
+		return;
+#endif
+
+	if (DX8Wrapper::_Get_D3D_Device8() && (DX8Wrapper::_Get_D3D_Device8()->TestCooperativeLevel()) != D3D_OK)
+		return;	//device not ready to render anything
 
 	DEBUG_ASSERTCRASH( m_shroudData != nullptr, ("Updating unallocated shroud texture"));
 
@@ -599,12 +633,6 @@ void W3DShroud::render(CameraClass *cam)
 		m_pDstTexture->Get_Filter().Set_Min_Filter(m_shroudFilter);
 	}
 
-	//Update video memory texture with sysmem copy
-	SurfaceClass* pDestSurface;
-	{
-		pDestSurface=m_pDstTexture->Get_Surface_Level(0);
-	}
-
 	RECT	srcRect;
 	POINT	dstPoint={1,1};	//first row/column is reserved for border.
 
@@ -616,7 +644,15 @@ void W3DShroud::render(CameraClass *cam)
 #ifdef DO_FOG_INTERPOLATION
 	//interpolate current shroud state to the final one
 	interpolateFogLevels(&srcRect);
+	if (!m_shroudDirty && !m_clearDstTexture)
+		return;
 #endif
+
+	//Update video memory texture with sysmem copy
+	SurfaceClass* pDestSurface;
+	{
+		pDestSurface=m_pDstTexture->Get_Surface_Level(0);
+	}
 
 	if (m_clearDstTexture)
 	{
@@ -643,6 +679,7 @@ void W3DShroud::render(CameraClass *cam)
 				src += m_numCellsX;
 			}
 			pDestSurface->Unlock();
+			m_shroudDirty = FALSE;
 		}
 	}
 

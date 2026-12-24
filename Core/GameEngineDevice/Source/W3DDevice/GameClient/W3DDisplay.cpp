@@ -56,6 +56,8 @@ static void drawFramerateBar();
 #include "Common/ThingFactory.h"
 #include "Common/GlobalData.h"
 #include "Common/PerfTimer.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
+#include "Lib/Profile.h"
 #include "Common/FileSystem.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/Player.h"
@@ -2022,6 +2024,8 @@ void W3DDisplay::step()
 void W3DDisplay::draw()
 {
 	//USE_PERF_TIMER(W3DDisplay_draw)
+	PROFILER_SECTION_NAME("W3DDisplay::draw");
+	GeneralsX::Diagnostics::PerfStats::ScopedTimer perfRenderTimer(GeneralsX::Diagnostics::PerfStats::addRenderUs);
 
 	// GeneralsX @feature xxorza 15/04/2026 Process deferred window resize for pillarbox
 	DX8Wrapper::Pillarbox_Process_Resize();
@@ -2206,8 +2210,10 @@ AGAIN:
     #endif
 		{
 			//USE_PERF_TIMER(BigAssRenderLoop)
+			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip backbuffer color+Z clear when post-processing redirects and clears m_sceneSurface immediately.
+			const Bool postProcessWillRun = (TheGlobalData->m_loadScreenRender == FALSE) && TheW3DPostProcess && TheW3DPostProcess->willActivate();
 			static Bool couldRender = true;
-			if ((TheGlobalData->m_breakTheMovie == FALSE) && (TheGlobalData->m_disableRender == false) && WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK)
+			if ((TheGlobalData->m_breakTheMovie == FALSE) && (TheGlobalData->m_disableRender == false) && WW3D::Begin_Render( !postProcessWillRun, !postProcessWillRun, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK)
 			{
 
 				if(TheGlobalData->m_loadScreenRender == TRUE)
@@ -2224,9 +2230,14 @@ AGAIN:
 					Debug_Statistics::Record_DX8_Polys_And_Vertices(numRenderTargetPolygons,numRenderTargetVertices,ShaderClass::_PresetOpaqueShader);
 
 				// GeneralsX @feature fbraz3 08/10/2026 Redirect 3D world rendering to post-processing pipeline
+				Bool postProcessActive = FALSE;
 				if (TheW3DPostProcess)
 				{
-					TheW3DPostProcess->beginScene();
+					postProcessActive = TheW3DPostProcess->beginScene();
+				}
+				if (postProcessWillRun && !postProcessActive)
+				{
+					DX8Wrapper::Clear(true, true, Vector3(0.0f, 0.0f, 0.0f), TheWaterTransparency->m_minWaterOpacity);
 				}
 
 				// draw all views of the world
@@ -2237,6 +2248,15 @@ AGAIN:
 				{
 					TheW3DPostProcess->endSceneAndApply();
 				}
+
+				// GeneralsX @performance Mr. Meeseeks 24/12/2026 Set identity 2D transforms once before UI rendering so Render2DClass avoids per-widget 3D<->2D matrix ping-pong.
+				Matrix4x4 savedUiView, savedUiProj;
+				Renderer::Get_Transform(RenderTransform_View, savedUiView);
+				Renderer::Get_Transform(RenderTransform_Projection, savedUiProj);
+				const Matrix4x4 uiIdentity(true);
+				Renderer::Set_World_Identity();
+				Renderer::Set_View_Identity();
+				Renderer::Set_Transform(RenderTransform_Projection, uiIdentity);
 
 				// GeneralsX @feature ClaudeCode 22/11/2026 Menus are laid out in the centred UI layout rect on displays wider
 				// than 16:9. Cover the shell map on both sides of that rect so the menu sits between black bars.
@@ -2332,6 +2352,8 @@ AGAIN:
 				}
 #endif
 				// render is all done!
+				Renderer::Set_Transform(RenderTransform_View, savedUiView);
+				Renderer::Set_Transform(RenderTransform_Projection, savedUiProj);
 				WW3D::End_Render();
 			}
 			else

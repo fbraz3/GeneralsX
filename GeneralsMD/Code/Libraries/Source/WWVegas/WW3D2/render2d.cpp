@@ -38,6 +38,7 @@
 
 #include "WWLib/always.h"
 #include "render2d.h"
+#include <cstring>
 #include "WWLib/mutex.h"
 #include "ww3d.h"
 #include "Renderer.h"
@@ -604,11 +605,16 @@ void Render2DClass::Render()
 	}
 
 	// save the view and projection matrices since we're nuking them
-	Matrix4x4 view,proj;
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Avoid redundant 3D<->2D transform changes when matrices are already identity.
+	Matrix4x4 world,view,proj;
 	Matrix4x4 identity(true);
 
+	Renderer::Get_Transform(RenderTransform_World,world);
 	Renderer::Get_Transform(RenderTransform_View,view);
 	Renderer::Get_Transform(RenderTransform_Projection,proj);
+	const bool worldIsIdentity = (std::memcmp(&world, &identity, sizeof(Matrix4x4)) == 0);
+	const bool viewIsIdentity = (std::memcmp(&view, &identity, sizeof(Matrix4x4)) == 0);
+	const bool projIsIdentity = (std::memcmp(&proj, &identity, sizeof(Matrix4x4)) == 0);
 
 	//
 	//	Configure the viewport for entire screen
@@ -630,9 +636,12 @@ void Render2DClass::Render()
 	Renderer::Set_Material(vm);
 	REF_PTR_RELEASE(vm);
 
-	Renderer::Set_World_Identity();
-	Renderer::Set_View_Identity();
-	Renderer::Set_Transform(RenderTransform_Projection,identity);
+	if (!worldIsIdentity)
+		Renderer::Set_World_Identity();
+	if (!viewIsIdentity)
+		Renderer::Set_View_Identity();
+	if (!projIsIdentity)
+		Renderer::Set_Transform(RenderTransform_Projection,identity);
 
 	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,Vertices.Count());
 	{
@@ -696,8 +705,10 @@ void Render2DClass::Render()
 		Renderer::Set_Shader(Shader);
 	Renderer::Draw_Triangles(0,Indices.Count()/3,0,Vertices.Count());
 
-	Renderer::Set_Transform(RenderTransform_View,view);
-	Renderer::Set_Transform(RenderTransform_Projection,proj);
+	if (!viewIsIdentity)
+		Renderer::Set_Transform(RenderTransform_View,view);
+	if (!projIsIdentity)
+		Renderer::Set_Transform(RenderTransform_Projection,proj);
 	if (IsGrayScale)
 		ShaderClass::Invalidate();	//force both stages to be reset.
 

@@ -874,6 +874,7 @@ W3DRadar::W3DRadar()
 	m_textureHeight = RADAR_CELL_HEIGHT;
 
 	m_reconstructViewBox = TRUE;
+	m_lastOverlayRefreshFrame = 0xffffffffu;
 
 	for( Int i = 0; i < 4; i++ )
 	{
@@ -1019,6 +1020,7 @@ void W3DRadar::reset()
 	// don't call Clear(); that wips to transparent. do this instead.
 	//gs Dude, it's called CLEARshroud.  It needs to clear the shroud.
 	clearShroud();
+	m_lastOverlayRefreshFrame = 0xffffffffu;
 
 }
 
@@ -1030,6 +1032,18 @@ void W3DRadar::update()
 
 	// extend base class
 	Radar::update();
+
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Refresh radar overlay texture pre-pass and at most once per game frame.
+	if (m_overlayTexture != nullptr && TheGameClient && rts::localPlayerHasRadar())
+	{
+		const UnsignedInt curFrame = TheGameClient->getFrame();
+		if (m_lastOverlayRefreshFrame == 0xffffffffu ||
+			(curFrame != m_lastOverlayRefreshFrame && (curFrame % OVERLAY_REFRESH_RATE) == 0))
+		{
+			updateObjectTexture(m_overlayTexture);
+			m_lastOverlayRefreshFrame = curFrame;
+		}
+	}
 
 }
 
@@ -1051,6 +1065,7 @@ void W3DRadar::newMap( TerrainLogic *terrain )
 
 	// build terrain texture
 	buildTerrainTexture( terrain );
+	m_lastOverlayRefreshFrame = 0xffffffffu;
 
 }
 
@@ -1509,10 +1524,11 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	// draw the terrain texture
 	TheDisplay->drawImage( m_terrainImage, ul.x, ul.y, lr.x, lr.y );
 
-	// refresh the overlay texture once every so many frames
-	if( TheGameClient->getFrame() % OVERLAY_REFRESH_RATE == 0 )
+	// refresh the overlay texture only as fallback if draw runs before any update
+	if (m_lastOverlayRefreshFrame == 0xffffffffu && m_overlayTexture != nullptr)
 	{
 		updateObjectTexture(m_overlayTexture);
+		m_lastOverlayRefreshFrame = TheGameClient ? TheGameClient->getFrame() : 0u;
 	}
 
 	// draw the overlay image
@@ -1566,6 +1582,7 @@ void W3DRadar::refreshObjects()
 		if (m_overlayTexture != nullptr)
 		{
 			updateObjectTexture(m_overlayTexture);
+			m_lastOverlayRefreshFrame = TheGameClient ? TheGameClient->getFrame() : 0u;
 		}
 	}
 }
