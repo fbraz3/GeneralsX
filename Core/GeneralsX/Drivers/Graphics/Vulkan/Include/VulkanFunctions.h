@@ -115,6 +115,7 @@ struct VulkanFunctions
 	PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool = nullptr;
 	PFN_vkResetDescriptorPool vkResetDescriptorPool = nullptr;
 	PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets = nullptr;
+	PFN_vkFreeDescriptorSets vkFreeDescriptorSets = nullptr;
 	PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets = nullptr;
 	PFN_vkCreatePipelineLayout vkCreatePipelineLayout = nullptr;
 	PFN_vkDestroyPipelineLayout vkDestroyPipelineLayout = nullptr;

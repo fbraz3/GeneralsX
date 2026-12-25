@@ -202,6 +202,7 @@ bool loadVulkanDevice(VulkanFunctions &vk, VkDevice device, std::string &outErro
 	GX_LOAD_VK_DEV(vkDestroyDescriptorPool);
 	GX_LOAD_VK_DEV(vkResetDescriptorPool);
 	GX_LOAD_VK_DEV(vkAllocateDescriptorSets);
+	GX_LOAD_VK_DEV(vkFreeDescriptorSets);
 	GX_LOAD_VK_DEV(vkUpdateDescriptorSets);
 	GX_LOAD_VK_DEV(vkCreatePipelineLayout);
 	GX_LOAD_VK_DEV(vkDestroyPipelineLayout);

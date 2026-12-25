@@ -605,12 +605,12 @@ const uint32_t kCombinerFragSpirv[] = {
 	0x00000023u, 0x00000080u, 0x00050048u, 0x00000058u, 0x00000004u, 0x00000023u, 0x00000090u, 0x00050048u,
 	0x00000058u, 0x00000005u, 0x00000023u, 0x000000a0u, 0x00050048u, 0x00000058u, 0x00000006u, 0x00000023u,
 	0x000000b0u, 0x00040047u, 0x0000005au, 0x00000021u, 0x00000001u, 0x00040047u, 0x0000005au, 0x00000022u,
-	0x00000000u, 0x00040047u, 0x000002f4u, 0x00000021u, 0x00000002u, 0x00040047u, 0x000002f4u, 0x00000022u,
-	0x00000000u, 0x00040047u, 0x000002f8u, 0x0000001eu, 0x00000001u, 0x00040047u, 0x000002fcu, 0x00000021u,
-	0x00000003u, 0x00040047u, 0x000002fcu, 0x00000022u, 0x00000000u, 0x00040047u, 0x000002feu, 0x0000001eu,
-	0x00000002u, 0x00040047u, 0x00000302u, 0x00000021u, 0x00000004u, 0x00040047u, 0x00000302u, 0x00000022u,
-	0x00000000u, 0x00040047u, 0x00000304u, 0x0000001eu, 0x00000003u, 0x00040047u, 0x00000308u, 0x00000021u,
-	0x00000005u, 0x00040047u, 0x00000308u, 0x00000022u, 0x00000000u, 0x00040047u, 0x0000030au, 0x0000001eu,
+	0x00000000u, 0x00040047u, 0x000002f4u, 0x00000021u, 0x00000000u, 0x00040047u, 0x000002f4u, 0x00000022u,
+	0x00000001u, 0x00040047u, 0x000002f8u, 0x0000001eu, 0x00000001u, 0x00040047u, 0x000002fcu, 0x00000021u,
+	0x00000001u, 0x00040047u, 0x000002fcu, 0x00000022u, 0x00000001u, 0x00040047u, 0x000002feu, 0x0000001eu,
+	0x00000002u, 0x00040047u, 0x00000302u, 0x00000021u, 0x00000002u, 0x00040047u, 0x00000302u, 0x00000022u,
+	0x00000001u, 0x00040047u, 0x00000304u, 0x0000001eu, 0x00000003u, 0x00040047u, 0x00000308u, 0x00000021u,
+	0x00000003u, 0x00040047u, 0x00000308u, 0x00000022u, 0x00000001u, 0x00040047u, 0x0000030au, 0x0000001eu,
 	0x00000004u, 0x00040047u, 0x0000031eu, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000419u, 0x0000001eu,
 	0x00000000u, 0x00040047u, 0x0000041fu, 0x0000001eu, 0x00000005u, 0x00020013u, 0x00000002u, 0x00030021u,
 	0x00000003u, 0x00000002u, 0x00040015u, 0x00000006u, 0x00000020u, 0x00000000u, 0x00030016u, 0x00000008u,
@@ -2245,9 +2245,22 @@ const uint32_t kCombinerFragSpirv[] = {
 
 } // namespace
 
-VulkanVertexUniformBlock packVulkanVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
+// GeneralsX @performance Mr. Meeseeks 25/12/2026 Direct-in-place vertex uniform packing skipping matrices/materials/lights for XYZRHW and unlit draws
+void packVulkanVertexUniformBlockInto(VulkanVertexUniformBlock &dst, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
 {
-	VulkanVertexUniformBlock dst;
+	const bool preTransformed = (fvfFlags & kVulkanFvfFlag_PreTransformed) != 0u;
+	std::memcpy(dst.viewport, src.viewport, sizeof(dst.viewport));
+	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
+	dst.fogFlags[0] = src.fogEnable;
+	dst.fogFlags[1] = src.fogVertexMode;
+	dst.fogFlags[2] = src.rangeFogEnable;
+	dst.fogFlags[3] = fvfFlags;
+
+	if (preTransformed)
+	{
+		return;
+	}
+
 	std::memcpy(dst.world, src.world, sizeof(dst.world));
 	std::memcpy(dst.view, src.view, sizeof(dst.view));
 	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
@@ -2255,56 +2268,61 @@ VulkanVertexUniformBlock packVulkanVertexUniformBlock(const RHI::GfxVertexUnifor
 	std::memcpy(dst.worldViewProj, src.worldViewProj, sizeof(dst.worldViewProj));
 	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
 	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
-	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
 	std::memcpy(dst.texTransformFlags, src.texTransformFlags, sizeof(dst.texTransformFlags));
-	std::memcpy(dst.viewport, src.viewport, sizeof(dst.viewport));
-	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
-	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
-	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
-	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
-	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
-
-	dst.lightFlags[0] = src.lightingEnable;
-	dst.lightFlags[1] = src.colorVertex;
-	dst.lightFlags[2] = src.normalizeNormals;
-	dst.lightFlags[3] = src.specularEnable;
-
-	dst.materialSources[0] = src.diffuseSource;
-	dst.materialSources[1] = src.ambientSource;
-	dst.materialSources[2] = src.emissiveSource;
-	dst.materialSources[3] = src.specularSource;
-
-	dst.fogFlags[0] = src.fogEnable;
-	dst.fogFlags[1] = src.fogVertexMode;
-	dst.fogFlags[2] = src.rangeFogEnable;
-	dst.fogFlags[3] = fvfFlags;
 
 	dst.fogParams[0] = src.fogStart;
 	dst.fogParams[1] = src.fogEnd;
 	dst.fogParams[2] = src.fogDensity;
 	dst.fogParams[3] = 1.0f;
 
-	for (size_t i = 0; i < 8; ++i)
-	{
-		const RHI::GfxLightData &lightSrc = src.lights[i];
-		VulkanLightBlock &lightDst = dst.lights[i];
-		lightDst.meta[0] = lightSrc.type;
-		lightDst.meta[1] = lightSrc.enabled;
-		std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
-		std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
-		std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
-		std::memcpy(lightDst.ambient, lightSrc.ambient, sizeof(lightDst.ambient));
-		std::memcpy(lightDst.specular, lightSrc.specular, sizeof(lightDst.specular));
-		lightDst.attenuation[0] = lightSrc.attenuation[0];
-		lightDst.attenuation[1] = lightSrc.attenuation[1];
-		lightDst.attenuation[2] = lightSrc.attenuation[2];
-		lightDst.attenuation[3] = lightSrc.range;
-		lightDst.spotAngles[0] = lightSrc.spotAngles[0];
-		lightDst.spotAngles[1] = lightSrc.spotAngles[1];
-		lightDst.spotAngles[2] = lightSrc.falloff;
-		lightDst.spotAngles[3] = 0.0f;
-	}
+	dst.lightFlags[0] = src.lightingEnable;
+	dst.lightFlags[1] = src.colorVertex;
+	dst.lightFlags[2] = src.normalizeNormals;
+	dst.lightFlags[3] = src.specularEnable;
 
+	if (src.lightingEnable != 0u)
+	{
+		std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
+		std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
+		std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
+		std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
+		std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
+
+		dst.materialSources[0] = src.diffuseSource;
+		dst.materialSources[1] = src.ambientSource;
+		dst.materialSources[2] = src.emissiveSource;
+		dst.materialSources[3] = src.specularSource;
+
+		for (size_t i = 0; i < 8; ++i)
+		{
+			const RHI::GfxLightData &lightSrc = src.lights[i];
+			VulkanLightBlock &lightDst = dst.lights[i];
+			lightDst.meta[0] = lightSrc.type;
+			lightDst.meta[1] = lightSrc.enabled;
+			if (lightSrc.enabled != 0u)
+			{
+				std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
+				std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
+				std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
+				std::memcpy(lightDst.ambient, lightSrc.ambient, sizeof(lightDst.ambient));
+				std::memcpy(lightDst.specular, lightSrc.specular, sizeof(lightDst.specular));
+				lightDst.attenuation[0] = lightSrc.attenuation[0];
+				lightDst.attenuation[1] = lightSrc.attenuation[1];
+				lightDst.attenuation[2] = lightSrc.attenuation[2];
+				lightDst.attenuation[3] = lightSrc.range;
+				lightDst.spotAngles[0] = lightSrc.spotAngles[0];
+				lightDst.spotAngles[1] = lightSrc.spotAngles[1];
+				lightDst.spotAngles[2] = lightSrc.falloff;
+				lightDst.spotAngles[3] = 0.0f;
+			}
+		}
+	}
+}
+
+VulkanVertexUniformBlock packVulkanVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
+{
+	VulkanVertexUniformBlock dst;
+	packVulkanVertexUniformBlockInto(dst, src, fvfFlags);
 	return dst;
 }
 
@@ -2579,10 +2597,10 @@ bool translateD3D8PixelShaderToGLSL450(
 	   << "layout(location = 3) in vec2 v_uv2;\n"
 	   << "layout(location = 4) in vec2 v_uv3;\n"
 	   << "layout(location = 5) in float v_fog;\n\n"
-	   << "layout(set = 0, binding = 2) uniform sampler2D u_tex0;\n"
-	   << "layout(set = 0, binding = 3) uniform sampler2D u_tex1;\n"
-	   << "layout(set = 0, binding = 4) uniform sampler2D u_tex2;\n"
-	   << "layout(set = 0, binding = 5) uniform sampler2D u_tex3;\n\n"
+	   << "layout(set = 1, binding = 0) uniform sampler2D u_tex0;\n"
+	   << "layout(set = 1, binding = 1) uniform sampler2D u_tex1;\n"
+	   << "layout(set = 1, binding = 2) uniform sampler2D u_tex2;\n"
+	   << "layout(set = 1, binding = 3) uniform sampler2D u_tex3;\n\n"
 	   << "layout(set = 0, binding = 1, std140) uniform PsCustomUniforms\n{\n"
 	   << "    vec4 psConst[8];\n"
 	   << "    vec4 fogColor;\n"

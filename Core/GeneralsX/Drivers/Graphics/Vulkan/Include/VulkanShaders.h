@@ -92,6 +92,8 @@ struct SpirvBytecodeView
 	size_t wordCount = 0u;
 };
 
+// GeneralsX @performance Mr. Meeseeks 25/12/2026 Direct-in-place vertex uniform packing skipping unused XYZRHW/unlit fields
+void packVulkanVertexUniformBlockInto(VulkanVertexUniformBlock &dst, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
 VulkanVertexUniformBlock packVulkanVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
 
 SpirvBytecodeView getCanonicalVertSpirv();
