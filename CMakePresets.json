@@ -179,6 +179,7 @@
                 "SAGE_USE_NGMP": "ON",
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_BUILD_OPTION_FFMPEG": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON",
                 "RTS_BUILD_OPTION_SAGE_PATCH": "OFF",
                 "RTS_BUILD_CORE_TOOLS": "OFF",
                 "RTS_BUILD_ZEROHOUR_TOOLS": "OFF",
@@ -266,7 +267,8 @@
                 "SAGE_USE_GLM": "ON",
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_CRASHDUMP_ENABLE": "OFF",
-                "RTS_BUILD_OPTION_FFMPEG": "ON"
+                "RTS_BUILD_OPTION_FFMPEG": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON"
             }
         },
         {
@@ -321,7 +323,8 @@
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_CRASHDUMP_ENABLE": "OFF",
                 "RTS_BUILD_OPTION_FFMPEG": "ON",
-                "RTS_BUILD_OPTION_SAGE_PATCH": "ON"
+                "RTS_BUILD_OPTION_SAGE_PATCH": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON"
             },
             "environment": {
                 "PKG_CONFIG_PATH": "/opt/homebrew/lib/pkgconfig"

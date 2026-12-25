@@ -2056,7 +2056,7 @@ void DynamicMemoryAllocator::init(MemoryPoolFactory *factory, Int numSubPools, c
 	m_numPools = numSubPools;
 	if (m_numPools > MAX_DYNAMICMEMORYALLOCATOR_SUBPOOLS)
 		m_numPools = MAX_DYNAMICMEMORYALLOCATOR_SUBPOOLS;
-	m_usedBlocksInDma = 0;
+	m_usedBlocksInDma.store(0, std::memory_order_relaxed);
 	for (Int i = 0; i < m_numPools; i++)
 	{
 		DEBUG_ASSERTCRASH(i == 0 || pParms[i].allocationSize > pParms[i-1].allocationSize, ("alloc size must increase monotonically for DMA"));
@@ -2070,7 +2070,7 @@ void DynamicMemoryAllocator::init(MemoryPoolFactory *factory, Int numSubPools, c
 */
 DynamicMemoryAllocator::~DynamicMemoryAllocator()
 {
-	DEBUG_ASSERTCRASH(m_usedBlocksInDma == 0, ("destroying a nonempty dma"));
+	DEBUG_ASSERTCRASH(m_usedBlocksInDma.load(std::memory_order_relaxed) == 0, ("destroying a nonempty dma"));
 
 	/// @todo this may cause double-destruction of the subpools -- test & fix
 	for (Int i = 0; i < m_numPools; i++)
@@ -2176,7 +2176,10 @@ void DynamicMemoryAllocator::debugIgnoreLeaksForThisBlock(void* pBlockPtr)
 */
 void *DynamicMemoryAllocator::allocateBytesDoNotZeroImplementation(Int numBytes DECLARE_LITERALSTRING_ARG2)
 {
+// GeneralsX @performance Mr. Meeseeks 25/12/2026 Avoid nested double-locking on pooled DMA allocations in release builds.
+#if defined(MEMORYPOOL_DEBUG) || defined(MEMORYPOOL_CHECKPOINTING) || defined(MEMORYPOOL_CHECK_BLOCK_OWNERSHIP)
 	ScopedCriticalSection scopedCriticalSection(TheDmaCriticalSection);
+#endif
 
 	void *result = nullptr;
 
@@ -2208,6 +2211,9 @@ void *DynamicMemoryAllocator::allocateBytesDoNotZeroImplementation(Int numBytes 
 	}
 	else
 	{
+#if !(defined(MEMORYPOOL_DEBUG) || defined(MEMORYPOOL_CHECKPOINTING) || defined(MEMORYPOOL_CHECK_BLOCK_OWNERSHIP))
+		ScopedCriticalSection scopedCriticalSection(TheDmaCriticalSection);
+#endif
 		// too big for our pools -- just go right to the metal.
 		MemoryPoolSingleBlock *block = MemoryPoolSingleBlock::rawAllocateSingleBlock(&m_rawBlocks, numBytes, m_factory PASS_LITERALSTRING_ARG2);
 
@@ -2250,8 +2256,8 @@ void *DynamicMemoryAllocator::allocateBytesDoNotZeroImplementation(Int numBytes 
 }
 #endif // MEMORYPOOL_DEBUG
 
-	++m_usedBlocksInDma;
-	DEBUG_ASSERTCRASH(m_usedBlocksInDma >= 0, ("negative count for m_usedBlocksInDma"));
+	m_usedBlocksInDma.fetch_add(1, std::memory_order_relaxed);
+	DEBUG_ASSERTCRASH(m_usedBlocksInDma.load(std::memory_order_relaxed) >= 0, ("negative count for m_usedBlocksInDma"));
 #ifdef MEMORYPOOL_DEBUG
 	#ifdef USE_FILLER_VALUE
 	{
@@ -2292,7 +2298,9 @@ void DynamicMemoryAllocator::freeBytes(void* pBlockPtr) noexcept
 	if (!pBlockPtr)
 		return;
 
+#if defined(MEMORYPOOL_DEBUG) || defined(MEMORYPOOL_CHECKPOINTING) || defined(MEMORYPOOL_CHECK_BLOCK_OWNERSHIP)
 	ScopedCriticalSection scopedCriticalSection(TheDmaCriticalSection);
+#endif
 
 #ifdef MEMORYPOOL_CHECK_BLOCK_OWNERSHIP
 	DEBUG_ASSERTCRASH(debugIsBlockInDma(pBlockPtr), ("block is not in this dma"));
@@ -2354,13 +2362,18 @@ void DynamicMemoryAllocator::freeBytes(void* pBlockPtr) noexcept
 		block->debugMarkBlockAsFree();
 #endif
 
-		block->removeBlockFromList(&m_rawBlocks);
+		{
+#if !(defined(MEMORYPOOL_DEBUG) || defined(MEMORYPOOL_CHECKPOINTING) || defined(MEMORYPOOL_CHECK_BLOCK_OWNERSHIP))
+			ScopedCriticalSection scopedCriticalSection(TheDmaCriticalSection);
+#endif
+			block->removeBlockFromList(&m_rawBlocks);
+		}
 
 		::sysFree((void *)block);
 
 	}
-	--m_usedBlocksInDma;
-	DEBUG_ASSERTCRASH(m_usedBlocksInDma >= 0, ("negative count for m_usedBlocksInDma"));
+	m_usedBlocksInDma.fetch_sub(1, std::memory_order_relaxed);
+	DEBUG_ASSERTCRASH(m_usedBlocksInDma.load(std::memory_order_relaxed) >= 0, ("negative count for m_usedBlocksInDma"));
 
 #ifdef INTENSE_DMA_BOOKKEEPING
 	if (isMemoryManagerOfficiallyInited() && doingIntenseDMA == 0)
@@ -2403,7 +2416,7 @@ void DynamicMemoryAllocator::reset()
 	while (m_rawBlocks)
 		freeBytes(m_rawBlocks->getUserData());
 
-	m_usedBlocksInDma = 0;
+	m_usedBlocksInDma.store(0, std::memory_order_relaxed);
 }
 
 //-----------------------------------------------------------------------------
@@ -3310,6 +3323,13 @@ void STLSpecialAlloc::deallocate(void* __p, size_t)
 	TheDynamicMemoryAllocator->freeBytes(__p);
 }
 
+// GeneralsX @bugfix Mr. Meeseeks 25/12/2026 Prevent ThinLTO/dead-strip from exporting operator new without operator delete (breaks dyld interposition with external dylibs like libprotobuf).
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(GAMEMEMORY_SYSTEM_NEW_OPERATORS)
+#define GAMEMEMORY_EXPORT_ALLOC __attribute__((used, visibility("default")))
+#else
+#define GAMEMEMORY_EXPORT_ALLOC
+#endif
+
 #ifdef GAMEMEMORY_SYSTEM_NEW_OPERATORS
 void *operator new(size_t size)
 {
@@ -3351,7 +3371,7 @@ void operator delete[](void *p, size_t) noexcept
 /**
 	overload for global operator new; send requests to TheDynamicMemoryAllocator.
 */
-void *operator new(size_t size)
+GAMEMEMORY_EXPORT_ALLOC void *operator new(size_t size)
 {
 	LINK_TESTER_INCREMENT();
 	preMainInitMemoryManager();
@@ -3363,7 +3383,7 @@ void *operator new(size_t size)
 /**
 	overload for global operator new[]; send requests to TheDynamicMemoryAllocator.
 */
-void *operator new[](size_t size)
+GAMEMEMORY_EXPORT_ALLOC void *operator new[](size_t size)
 {
 	LINK_TESTER_INCREMENT();
 	preMainInitMemoryManager();
@@ -3375,7 +3395,7 @@ void *operator new[](size_t size)
 /**
 	overload for global operator delete; send requests to TheDynamicMemoryAllocator.
 */
-void operator delete(void *p)
+GAMEMEMORY_EXPORT_ALLOC void operator delete(void *p)
 {
 	LINK_TESTER_INCREMENT();
 	if (p == nullptr)
@@ -3384,7 +3404,7 @@ void operator delete(void *p)
 	TheDynamicMemoryAllocator->freeBytes(p);
 }
 
-void operator delete(void *p, size_t)
+GAMEMEMORY_EXPORT_ALLOC void operator delete(void *p, size_t)
 {
 	LINK_TESTER_INCREMENT();
 	if (p == nullptr)
@@ -3397,7 +3417,7 @@ void operator delete(void *p, size_t)
 /**
 	overload for global operator delete[]; send requests to TheDynamicMemoryAllocator.
 */
-void operator delete[](void *p)
+GAMEMEMORY_EXPORT_ALLOC void operator delete[](void *p)
 {
 	LINK_TESTER_INCREMENT();
 	if (p == nullptr)
@@ -3406,7 +3426,7 @@ void operator delete[](void *p)
 	TheDynamicMemoryAllocator->freeBytes(p);
 }
 
-void operator delete[](void *p, size_t)
+GAMEMEMORY_EXPORT_ALLOC void operator delete[](void *p, size_t)
 {
 	LINK_TESTER_INCREMENT();
 	if (p == nullptr)
@@ -3503,7 +3523,7 @@ void operator delete[](void * p, const char *, int)
 #include <new>
 #include <cstdlib>
 
-void *operator new(size_t size, std::align_val_t alignment)
+GAMEMEMORY_EXPORT_ALLOC void *operator new(size_t size, std::align_val_t alignment)
 {
 	void *p = nullptr;
 	if (::posix_memalign(&p, static_cast<size_t>(alignment), size) != 0)
@@ -3511,7 +3531,7 @@ void *operator new(size_t size, std::align_val_t alignment)
 	return p;
 }
 
-void *operator new[](size_t size, std::align_val_t alignment)
+GAMEMEMORY_EXPORT_ALLOC void *operator new[](size_t size, std::align_val_t alignment)
 {
 	void *p = nullptr;
 	if (::posix_memalign(&p, static_cast<size_t>(alignment), size) != 0)
@@ -3519,22 +3539,22 @@ void *operator new[](size_t size, std::align_val_t alignment)
 	return p;
 }
 
-void operator delete(void *p, std::align_val_t) noexcept
+GAMEMEMORY_EXPORT_ALLOC void operator delete(void *p, std::align_val_t) noexcept
 {
 	::free(p);
 }
 
-void operator delete[](void *p, std::align_val_t) noexcept
+GAMEMEMORY_EXPORT_ALLOC void operator delete[](void *p, std::align_val_t) noexcept
 {
 	::free(p);
 }
 
-void operator delete(void *p, size_t, std::align_val_t) noexcept
+GAMEMEMORY_EXPORT_ALLOC void operator delete(void *p, size_t, std::align_val_t) noexcept
 {
 	::free(p);
 }
 
-void operator delete[](void *p, size_t, std::align_val_t) noexcept
+GAMEMEMORY_EXPORT_ALLOC void operator delete[](void *p, size_t, std::align_val_t) noexcept
 {
 	::free(p);
 }

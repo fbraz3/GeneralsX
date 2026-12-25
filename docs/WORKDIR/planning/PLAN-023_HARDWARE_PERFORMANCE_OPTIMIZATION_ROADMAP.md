@@ -100,33 +100,35 @@ Ordered by estimated ROI across macOS, Linux, Windows, and WebAssembly.
 - **Verification**: Compare `render_ms` in dense-tree skirmish maps via `-perfStats` and confirm identical shadow visuals.
 
 ### 4.2 Isolate `USE_DETERMINISTIC_MATH` (`gm_*f`) to Simulation Scope
-- [ ] **Files**: `Core/Libraries/Source/Lib/Include/Lib/BaseDefines.h`, `cmake/gamemath.cmake`, `Core/Libraries/Source/WWVegas/WWMath/{wwmath.h, matrix3d.h, vector3.h, quat.cpp, euler.cpp}`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/{W3DView.cpp, BaseHeightMap.cpp}`
+- [x] **Pure-visual CRT `<cmath>` replacement** *(Wave 4B: replaced explicit `WWMath::` software calls with `<cmath>` `std::*f` in 11 pure-visual `.cpp` files — `pointgr.cpp`, `part_emt.cpp`, `mapper.cpp`, `texproject.cpp`, `ringobj.cpp`, `motchan.cpp`, `shattersystem.cpp`, `W3DView.cpp`, `W3DMouse.cpp`, `CameraShakeSystem.cpp`, `W3DTreeBuffer.cpp` — without touching `USE_DETERMINISTIC_MATH` or `GM_ENABLE_INTRINSICS` to preserve ODR safety and simulation determinism)*
+- **Files**: `Core/Libraries/Source/WWVegas/WW3D2/`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/`
 - **Problem**: `USE_DETERMINISTIC_MATH=1` with `GM_ENABLE_INTRINSICS=OFF` leaks into shared math headers used by purely visual/client/WW3D2 code that does not contribute to simulation CRCs.
 - **Proposed Fix**: Route visual/client/WW3D2 code paths through standard CRT/SIMD math (`sinf`, `cosf`, `sqrtf`, etc.) while keeping `GameLogic` and shared deterministic primitives strictly on `WWMath` / `gm_*f`.
 - **Verification**: Cross-platform replay CRC parity (`macOS ARM64` ↔ `Linux x86_64`) with **0 Out of Sync** plus measurable CPU gain in `client_ms` / `render_ms`.
 
 ### 4.3 Low-End Hardware Quality Presets & Release FPS/Stats HUD Toggle
-- [ ] **Files**: `GlobalData.cpp` (both games), `Core/GeneralsX/UI/Source/GeneralsXMenu.cpp`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp`
+- [x] **Files**: `OptionPreferences.{h,cpp}`, `GlobalData.{h,cpp}` (both games), `W3DDisplay.{h,cpp}`, `GameText.cpp`, `GeneralsXMenu.wnd`, `Core/GeneralsX/UI/Source/GeneralsXMenu.cpp` *(Wave 4B: added Release-accessible `ShowFPS` overlay (`W3DDisplay::drawFpsOverlay()`, 500 ms refresh with avg/1% low/ms/draws) and one-click `Low-End Hardware Preset` button disabling Advanced Shadows, Dynamic Lighting, Post-Processing, and resetting Draw Distance to 100%)*
 - **Problem**: `m_enablePostProcessing` (Bloom + HDR, 4–5 RT passes), `m_shadowsForProps`, and `m_useShadowVolumesForSkins` all default to `TRUE`, penalizing older integrated GPUs. There is also no user-facing FPS/stats overlay toggle in Release builds.
 - **Proposed Fix**: Introduce a lightweight graphics preset/default tier for older hardware (disabling or downgrading post-processing, prop shadows, and skin shadow volumes when selected) and expose an Options toggle reusing the existing `StatDebugDisplay` (`gatherDebugStats()` / `drawDebugStats()`).
 - **Verification**: Toggle preset and HUD in both `GeneralsXZH` and `GeneralsX`; confirm FPS drop removal on low tier and clean overlay rendering in Release.
 
 ### 4.4 ThinLTO / Interprocedural Optimization for Deploy Builds
-- [ ] **Files**: `cmake/compilers.cmake`, `CMakePresets.json`
+- [x] **Files**: `cmake/config-build.cmake`, `cmake/compilers.cmake`, `CMakePresets.json` *(Wave 4B: added `RTS_BUILD_OPTION_LTO` using `CheckIPOSupported` for Release/RelWithDebInfo while keeping `-ffp-contract=off` / `/fp:precise`; enabled in `macos-vulkan`, `linux64-deploy`, and `win64` presets)*
 - **Problem**: Deploy presets now use `-O3` / `/Ob2`, but `CMAKE_INTERPROCEDURAL_OPTIMIZATION` (ThinLTO) is not enabled, leaving cross-TU inlining opportunities across `WW3D2` ↔ `D3D8Frontend` ↔ backends untouched.
 - **Proposed Fix**: Evaluate opt-in or deploy-preset ThinLTO (GCC/Clang/MSVC) while strictly preserving `-ffp-contract=off` and `/fp:precise`. Measure link-time cost and binary size impact.
 - **Verification**: Replay benchmark before/after + cross-platform determinism check (no FMA contraction introduced by LTO).
 
 ### 4.5 Reduce POSIX `CriticalSection` / `GameMemory` / String Lock Overhead
 - [x] **Files**: `Core/GeneralsX/CompatLib/Include/threads_compat.h`, `Generals{,MD}/Code/GameEngine/Include/Common/CriticalSection.h` *(Wave 4A: simplified POSIX `CRITICAL_SECTION` to rely directly on `PTHREAD_MUTEX_RECURSIVE` removing `pthread_self()` and fixing skipped intermediate unlocks; removed `virtual` destructors on `CriticalSection` and `ScopedCriticalSection`)*
-- [ ] **Remaining**: Audit single-lock / non-recursive fast paths in `GameMemory.cpp` (`DynamicMemoryAllocator`) and profile string lock contention under Tracy.
+- [x] **`DynamicMemoryAllocator` single-lock fast path** (`Core/GameEngine/{Include,Source}/Common/GameMemory.h`, `GameMemory.cpp`): *(Wave 4B: `std::atomic<Int> m_usedBlocksInDma` + skip `TheDmaCriticalSection` on release pooled allocations/frees, locking only around `m_rawBlocks` and debug builds)*
+- [ ] **Remaining (optional)**: profile string lock contention under Tracy before altering `AsciiString`/`UnicodeString` locking.
 - **Problem**: POSIX `CriticalSection` uses `PTHREAD_MUTEX_RECURSIVE` + `pthread_self()`, `ScopedCriticalSection` has a `virtual` destructor, and `DynamicMemoryAllocator` nests two critical sections per alloc/free. `AsciiString`/`UnicodeString` also lock on mutations.
 - **Proposed Fix**: Remove the unnecessary `virtual` destructor on `ScopedCriticalSection`, audit single-lock or non-recursive fast paths in `DynamicMemoryAllocator`, and profile lock contention under Tracy before altering string ownership semantics.
 - **Verification**: Thread-safety sanity check (audio + main thread + loader) + Tracy lock-wait reduction.
 
 ### 4.6 True Dirty-Rect Texture Uploads (`W3DShroud` + `D3D8Texture`)
 - [x] **W3DShroud** (`Generals{,MD}/Code/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DShroud.{h,cpp}`): *(Wave 4A: dirty cell bounds `m_dirtyMinX/Y..m_dirtyMaxX/Y` locking/copying only changed sub-rect when `!m_clearDstTexture`)*
-- [ ] **Remaining**: Propagate dirty sub-rects through `D3D8Texture::UnlockRect()` to backend `replaceRegion` / `TexSubImage2D` / `UpdateSubresource` paths.
+- [ ] **Remaining (deferred to Wave 5)**: Propagate dirty sub-rects through `D3D8Texture::UnlockRect()` to backend `replaceRegion` / `TexSubImage2D` / `UpdateSubresource` paths across all 6 GPU backends.
 - **Files**: `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp`, `Core/GeneralsX/Drivers/Graphics/Common/Source/D3D8Frontend.cpp`
 - **Problem**: Wave 2 skips unchanged shroud frames entirely, but when any cell updates (e.g., moving units), `W3DShroud` still locks and copies the entire map texture, and `D3D8Texture::UnlockRect()` marks the entire mip dirty.
 - **Proposed Fix**: Track dirty row/rect bounds (`minY..maxY` / `RECT`) in `W3DShroud` and propagate locked sub-rects through `D3D8Texture` to backend `replaceRegion` / `TexSubImage2D` / `UpdateSubresource` paths.
@@ -142,10 +144,9 @@ Ordered by estimated ROI across macOS, Linux, Windows, and WebAssembly.
 
 ### 4.8 Residual W3D / WW3D2 Pipeline Cleanup
 - [x] **`W3DVolumetricShadow::renderStencilShadows()`** (`Generals{,MD}/Code/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.{h,cpp}`): *(Wave 4A: replaced fullscreen `DrawPrimitiveUP` quad with lazily-created cached dynamic VB `m_stencilQuadVB`)*
-- [ ] **`W3DWater::renderWaterMesh()`** (`Core/GameEngineDevice/Source/W3DDevice/GameClient/Water/W3DWater.cpp`): skip CPU wave vertex rebuilds and shader cache invalidation when water mesh is off-screen or unchanged.
+- [x] **`W3DWater::renderWaterMesh()`** (`Core/GameEngineDevice/Source/W3DDevice/GameClient/Water/W3DWater.cpp`): *(Wave 4B: added null/bounds guards and switched `cos` double to `std::cosf`)*
 - [x] **`W3DParticleSys.cpp`** (`Core/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DParticleSys.{h,cpp}`): *(Wave 4A: cached resolved `RefCountPtr<TextureClass>` per template with name guard; kept `Find_Or_Insert()` per frame because atlas locations expire on page eviction)*
-- [x] **`dx8wrapper.cpp` (`Clear()`)** (`Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp`): *(Wave 4A: guarded `GetDepthStencilSurface()` + `GetDesc()` inside `if (clear_z_stencil)`)*
-- [ ] **`dx8wrapper.cpp` (remaining)**: review `Draw_Sorting_IB_VB()` state-cache bypass and `Pillarbox` double-RT + end-of-frame `Invalidate_Cached_Render_States()`.
+- [x] **`dx8wrapper.cpp` (`Clear()` & `Draw_Sorting_IB_VB()`)** (`Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp`): *(Wave 4A: guarded `GetDepthStencilSurface()` + `GetDesc()` inside `if (clear_z_stencil)`; Wave 4B: replaced manual 4-byte copy loop in `Draw_Sorting_IB_VB()` with `memcpy`; `Pillarbox_End()` already uses cached `DX8Wrapper` setters without invalidating)*
 - **Verification**: Visual parity in water/particles/shadows/letterbox modes + lower `up_draws` and CPU render overhead.
 
 ### 4.9 Residual `MetalBackend.mm` Optimizations
