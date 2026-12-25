@@ -77,8 +77,10 @@ inline void LeaveCriticalSection(CRITICAL_SECTION *cs) {
     
     if (cs->ref_count == 0) {
         cs->owner = 0;
-        pthread_mutex_unlock(&cs->mutex);
     }
+    // GeneralsX @bugfix fadi-labib 24/12/2026 Unlock on every leave. The recursive mutex is locked
+    // once per enter, so unlocking only the outermost leave kept it locked after any nested enter.
+    pthread_mutex_unlock(&cs->mutex);
 }
 
 #ifdef __cplusplus
