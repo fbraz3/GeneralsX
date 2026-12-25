@@ -24,18 +24,18 @@
 
 - 🌐 **Cross-Play Online Multiplayer**: Native online matchmaking and lobbies powered by **GeneralsOnline (NGMP)**. Play seamlessly across **macOS, Linux, and Windows** without GameSpy, Hamachi, or VLAN tools.
 - 💻 **Native Modern Performance**: Runs natively on **macOS** (Apple Silicon), **Linux** (x86_64), and **Windows**. No legacy 32-bit baggage.
-- 🌋 **Modern Graphics**: Replaces the ancient DirectX 8 backend with Vulkan translation via DXVK for smooth performance on modern monitors and GPUs.
+- 🌋 **Modular Modern Graphics**: Replaces the legacy DirectX 8 backend with native **Direct3D 11** (Windows), **Metal** (macOS), **Vulkan** (Linux), and **WebGPU / WebGL2** (browser) drivers, plus runtime-selectable **DXVK**, **OpenGL 3.3**, and **d3d8to9** fallbacks.
 - 🔊 **Updated Audio & Video**: Crystal-clear cross-platform audio powered by **MiniAudio** and full video cinematics support via FFmpeg.
 - 🎯 **100% Retail Compatibility**: Full support for original singleplayer campaigns, Skirmish vs AI, replays, and community mods.
-- 📦 **Generals & Zero Hour**: Play both the base game and the expansion from a unified, modern codebase.
-- 🌍 **Play in Your Browser**: Play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in a WebGPU-capable browser at **[play.generalsx.org](https://play.generalsx.org/)** (WebAssembly + WebGPU) — no desktop installer required.
+- 📦 **Generals, Zero Hour & WorldBuilderX**: Play both the base game and the expansion from a unified modern codebase, alongside the cross-platform Qt 6 **WorldBuilderX** map editor.
+- 🌍 **Play in Your Browser**: Play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser at **[play.generalsx.org](https://play.generalsx.org/)** (WebAssembly + WebGPU / WebGL2) — no desktop installer required.
 
 ---
 
 ## 🚀 Getting Started
 
 ### 🌍 Play in Your Browser (Zero Hour — Single-Player)
-No desktop installer needed — you can play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser via WebAssembly + WebGPU:
+No desktop installer needed — you can play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser via WebAssembly + WebGPU / WebGL2:
 
 * 🎮 **[Play Zero Hour at play.generalsx.org](https://play.generalsx.org/)** – Instant browser play (requires your own original game data files; multiplayer is currently desktop-only)
 
@@ -71,6 +71,10 @@ The flexibility and modern foundation of GeneralsX have enabled several communit
 GeneralsX uses CMake with predefined presets for supported platforms:
 
 ```bash
+# Windows (x64, MSVC + vcpkg)
+cmake --preset win64
+cmake --build build/win64 --target z_generals
+
 # macOS (Apple Silicon)
 cmake --preset macos-vulkan
 cmake --build build/macos-vulkan --target z_generals
