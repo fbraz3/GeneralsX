@@ -60,6 +60,8 @@ using GLdouble    = double;
 using GLintptr    = std::ptrdiff_t;
 using GLsizeiptr  = std::ptrdiff_t;
 using GLchar      = char;
+using GLsync      = struct __GLsync *;
+using GLuint64    = uint64_t;
 
 // OpenGL 3.3 Core constants + S3TC / Anisotropy extensions
 inline constexpr GLboolean kGL_FALSE = 0;
@@ -211,6 +213,15 @@ inline constexpr GLbitfield kGL_MAP_WRITE_BIT             = 0x0002u;
 inline constexpr GLbitfield kGL_MAP_INVALIDATE_RANGE_BIT  = 0x0004u;
 inline constexpr GLbitfield kGL_MAP_INVALIDATE_BUFFER_BIT = 0x0008u;
 inline constexpr GLbitfield kGL_MAP_UNSYNCHRONIZED_BIT    = 0x0020u;
+// GeneralsX @performance Mr. Meeseeks 25/12/2026 Persistent coherent buffer storage and sync constants (GL_ARB_buffer_storage / GL 4.4+)
+inline constexpr GLbitfield kGL_MAP_PERSISTENT_BIT        = 0x0040u;
+inline constexpr GLbitfield kGL_MAP_COHERENT_BIT          = 0x0080u;
+inline constexpr GLenum kGL_SYNC_GPU_COMMANDS_COMPLETE    = 0x9117u;
+inline constexpr GLbitfield kGL_SYNC_FLUSH_COMMANDS_BIT   = 0x00000001u;
+inline constexpr GLenum kGL_ALREADY_SIGNALED              = 0x911Au;
+inline constexpr GLenum kGL_CONDITION_SATISFIED           = 0x911Cu;
+inline constexpr GLenum kGL_WAIT_FAILED                   = 0x911Du;
+inline constexpr GLuint64 kGL_TIMEOUT_IGNORED             = 0xFFFFFFFFFFFFFFFFull;
 
 inline constexpr GLenum kGL_FRAGMENT_SHADER  = 0x8B30;
 inline constexpr GLenum kGL_VERTEX_SHADER    = 0x8B31;
@@ -270,6 +281,11 @@ struct GLFunctionTable
 	void (GX_GLAPIENTRY *BindBufferRange)(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) = nullptr;
 	void *(GX_GLAPIENTRY *MapBufferRange)(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) = nullptr;
 	GLboolean (GX_GLAPIENTRY *UnmapBuffer)(GLenum target) = nullptr;
+	// Optional GL_ARB_buffer_storage / GL 4.4+ persistent mapping and sync primitives
+	void (GX_GLAPIENTRY *BufferStorage)(GLenum target, GLsizeiptr size, const void *data, GLbitfield flags) = nullptr;
+	GLsync (GX_GLAPIENTRY *FenceSync)(GLenum condition, GLbitfield flags) = nullptr;
+	GLenum (GX_GLAPIENTRY *ClientWaitSync)(GLsync sync, GLbitfield flags, GLuint64 timeout) = nullptr;
+	void (GX_GLAPIENTRY *DeleteSync)(GLsync sync) = nullptr;
 
 	// Vertex Arrays
 	void (GX_GLAPIENTRY *GenVertexArrays)(GLsizei n, GLuint *arrays) = nullptr;
@@ -349,6 +365,7 @@ struct GLCapabilities
 	uint64_t availableTextureMemBytes = 512ull * 1024ull * 1024ull;
 	bool hasS3TC         = false;
 	bool hasAnisotropy   = false;
+	bool hasBufferStorage = false;
 	bool hasNvxMemInfo   = false;
 	bool hasAtiMemInfo   = false;
 	std::string renderer;
