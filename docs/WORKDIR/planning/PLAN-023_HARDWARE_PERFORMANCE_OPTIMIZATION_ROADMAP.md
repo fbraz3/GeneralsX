@@ -163,6 +163,8 @@ Ordered by estimated ROI across macOS, Linux, Windows, and WebAssembly.
 Requires target hardware outside the macOS dev environment.
 
 ### 5A. Linux (`linux64-deploy`) — Vulkan 1.1+ & OpenGL 3.3 Core
+> **Execution Runbook**: [PLAN-023_WAVE5A_LINUX_RUNBOOK.md](PLAN-023_WAVE5A_LINUX_RUNBOOK.md) (self-contained Linux setup, line anchors, implementation checklist, and CSV benchmarking script).
+
 - [ ] **Baseline validation**: Run `-perfStats` replays on Linux for both `vulkan` and `opengl`; confirm Wave 1 `SDL_GetWindowSizeInPixels` cache and warm-start speedup from on-disk `VkPipelineCache`.
 - [ ] **Vulkan (`Core/GeneralsX/Drivers/Graphics/Vulkan/Source/VulkanBackend.cpp`)**:
   - Replace per-resource `vkAllocateMemory` with a memory sub-allocator (block pool or VMA).
@@ -177,6 +179,8 @@ Requires target hardware outside the macOS dev environment.
   - Adopt `combinerVersion` cache and O(1) flat vector handle tables.
 
 ### 5B. Windows x64 (`win64`) — D3D11 & `d3d8to9`
+> **Execution Runbook**: [PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md](PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md) (self-contained Windows setup, line anchors, implementation checklist, and CSV benchmarking script).
+
 - [ ] **Baseline validation**: Run `-perfStats` replays comparing `d3d11` vs `d3d8to9` on Windows hardware.
 - [ ] **D3D11 (`Core/GeneralsX/Drivers/Graphics/D3D11/Source/D3D11Backend.cpp`)**:
   - Cache `IASetVertexBuffers` (slots 0 & 1) and `IASetIndexBuffer` to skip redundant binds.
