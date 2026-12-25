@@ -87,7 +87,7 @@
     },
     {
       "title": "GeneralsX Shared UI, Services & Diagnostics",
-      "purpose": "Document shared utility subsystems under Core/GeneralsX/: Core/GeneralsX/UI/ (unified tabbed GeneralsXMenu.cpp for graphics driver, audio driver, and simulation settings across both games), Core/GeneralsX/Services/UpdateChecker/ (optional SAGE_UPDATE_CHECK auto-updater via libcurl), and Core/GeneralsX/Diagnostics/DeepCRC/ (XferDeepCRC and DeepCRCDumper binary state recorder controlled by RTS_BUILD_OPTION_DEEP_CRC).",
+      "purpose": "Document shared utility subsystems under Core/GeneralsX/: Core/GeneralsX/UI/ (unified tabbed GeneralsXMenu.cpp for graphics driver, audio driver, and simulation settings across both games), Core/GeneralsX/Services/UpdateChecker/ (optional SAGE_UPDATE_CHECK update checker and notification service via libcurl), and Core/GeneralsX/Diagnostics/DeepCRC/ (XferDeepCRC and DeepCRCDumper binary state recorder controlled by RTS_BUILD_OPTION_DEEP_CRC).",
       "parent": "Core Engine Architecture"
     },
     {

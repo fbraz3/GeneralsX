@@ -73,7 +73,7 @@ GeneralsX uses CMake with predefined presets for supported platforms:
 ```bash
 # Windows (x64, MSVC + vcpkg)
 cmake --preset win64
-cmake --build build/win64 --target z_generals
+cmake --build build/win64 --config RelWithDebInfo --target z_generals
 
 # macOS (Apple Silicon)
 cmake --preset macos-vulkan
