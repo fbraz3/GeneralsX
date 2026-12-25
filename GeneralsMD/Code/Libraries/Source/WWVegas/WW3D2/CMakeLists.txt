@@ -233,6 +233,14 @@ set_target_properties(z_ww3d2 PROPERTIES OUTPUT_NAME ww3d2)
 
 target_sources(z_ww3d2 PRIVATE ${WW3D2_SRC})
 
+if(EMSCRIPTEN)
+    # GeneralsX @build Mr. Meeseeks 25/12/2026 Avoid LLVM 24 WebAssembly LowerBUILD_VECTOR ICE on aabtreebuilder.cpp under -msimd128.
+    set_source_files_properties(
+        "${CMAKE_SOURCE_DIR}/Core/Libraries/Source/WWVegas/WW3D2/aabtreebuilder.cpp"
+        PROPERTIES COMPILE_OPTIONS "-mno-simd128"
+    )
+endif()
+
 target_include_directories(z_ww3d2 PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )

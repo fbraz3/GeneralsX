@@ -895,31 +895,11 @@ WebGLVertexUniformBlock packWebGLVertexUniformBlock(
 	float fbHeight)
 {
 	WebGLVertexUniformBlock dst;
-	std::memcpy(dst.world, src.world, sizeof(dst.world));
-	std::memcpy(dst.view, src.view, sizeof(dst.view));
-	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
-	std::memcpy(dst.worldView, src.worldView, sizeof(dst.worldView));
-	std::memcpy(dst.worldViewProj, src.worldViewProj, sizeof(dst.worldViewProj));
-	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
-	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
+	const bool preTransformed = (fvfFlags & 1u) != 0u;
+
 	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
 	std::memcpy(dst.texTransformFlags, src.texTransformFlags, sizeof(dst.texTransformFlags));
 	std::memcpy(dst.viewport, src.viewport, sizeof(dst.viewport));
-	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
-	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
-	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
-	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
-	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
-
-	dst.lightFlags[0] = src.lightingEnable;
-	dst.lightFlags[1] = src.colorVertex;
-	dst.lightFlags[2] = src.normalizeNormals;
-	dst.lightFlags[3] = src.specularEnable;
-
-	dst.materialSources[0] = src.diffuseSource;
-	dst.materialSources[1] = src.ambientSource;
-	dst.materialSources[2] = src.emissiveSource;
-	dst.materialSources[3] = src.specularSource;
 
 	dst.fogFlags[0] = src.fogEnable;
 	dst.fogFlags[1] = src.fogVertexMode;
@@ -931,18 +911,57 @@ WebGLVertexUniformBlock packWebGLVertexUniformBlock(
 	dst.fogParams[2] = src.fogDensity;
 	dst.fogParams[3] = src.materialPower;
 
-	dst.miscFlags[0] = src.localViewer;
-	dst.miscFlags[1] = src.clipPlaneMask;
-
 	dst.extraParams[0] = flipY ? -1.0f : 1.0f;
 	dst.extraParams[1] = fbWidth;
 	dst.extraParams[2] = fbHeight;
 
-	std::memcpy(dst.clipPlanes, src.clipPlanes, sizeof(dst.clipPlanes));
+	if (preTransformed)
+	{
+		return dst;
+	}
+
+	std::memcpy(dst.worldView, src.worldView, sizeof(dst.worldView));
+	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
+	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
+	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
+
+	dst.miscFlags[0] = src.localViewer;
+	dst.miscFlags[1] = src.clipPlaneMask;
+	if (src.clipPlaneMask != 0u)
+	{
+		std::memcpy(dst.world, src.world, sizeof(dst.world));
+		std::memcpy(dst.clipPlanes, src.clipPlanes, sizeof(dst.clipPlanes));
+	}
+
+	dst.lightFlags[0] = src.lightingEnable;
+	dst.lightFlags[1] = src.colorVertex;
+	dst.lightFlags[2] = src.normalizeNormals;
+	dst.lightFlags[3] = src.specularEnable;
+
+	if (src.lightingEnable == 0u)
+	{
+		return dst;
+	}
+
+	std::memcpy(dst.view, src.view, sizeof(dst.view));
+	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
+	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
+	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
+	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
+	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
+
+	dst.materialSources[0] = src.diffuseSource;
+	dst.materialSources[1] = src.ambientSource;
+	dst.materialSources[2] = src.emissiveSource;
+	dst.materialSources[3] = src.specularSource;
 
 	for (size_t i = 0; i < 8; ++i)
 	{
 		const RHI::GfxLightData &lightSrc = src.lights[i];
+		if (!lightSrc.enabled)
+		{
+			continue;
+		}
 		WebGLLightBlock &lightDst = dst.lights[i];
 		lightDst.meta[0] = lightSrc.type;
 		lightDst.meta[1] = lightSrc.enabled;

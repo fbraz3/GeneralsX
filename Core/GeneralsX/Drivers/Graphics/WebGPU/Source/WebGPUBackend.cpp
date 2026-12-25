@@ -96,34 +96,12 @@ struct alignas(16) WebGPUCombinerUniformBlock
 
 static_assert(sizeof(WebGPUCombinerUniformBlock) == 192u, "WebGPUCombinerUniformBlock must match WGSL std140 layout");
 
-WebGPUVertexUniformBlock packWebGPUVertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
+void packWebGPUVertexUniformBlockInto(WebGPUVertexUniformBlock &dst, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
 {
-	WebGPUVertexUniformBlock dst;
-	std::memcpy(dst.world, src.world, sizeof(dst.world));
-	std::memcpy(dst.view, src.view, sizeof(dst.view));
-	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
-	std::memcpy(dst.worldView, src.worldView, sizeof(dst.worldView));
-	std::memcpy(dst.worldViewProj, src.worldViewProj, sizeof(dst.worldViewProj));
-	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
-	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
+	const bool preTransformed = (fvfFlags & 1u) != 0u;
 	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
 	std::memcpy(dst.texTransformFlags, src.texTransformFlags, sizeof(dst.texTransformFlags));
 	std::memcpy(dst.viewport, src.viewport, sizeof(dst.viewport));
-	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
-	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
-	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
-	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
-	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
-
-	dst.lightFlags[0] = src.lightingEnable;
-	dst.lightFlags[1] = src.colorVertex;
-	dst.lightFlags[2] = src.normalizeNormals;
-	dst.lightFlags[3] = src.specularEnable;
-
-	dst.materialSources[0] = src.diffuseSource;
-	dst.materialSources[1] = src.ambientSource;
-	dst.materialSources[2] = src.emissiveSource;
-	dst.materialSources[3] = src.specularSource;
 
 	dst.fogFlags[0] = src.fogEnable;
 	dst.fogFlags[1] = src.fogVertexMode;
@@ -135,12 +113,54 @@ WebGPUVertexUniformBlock packWebGPUVertexUniformBlock(const RHI::GfxVertexUnifor
 	dst.fogParams[2] = src.fogDensity;
 	dst.fogParams[3] = src.materialPower;
 
+	if (preTransformed)
+	{
+		dst.lightFlags[0] = 0u;
+		dst.lightFlags[1] = 0u;
+		dst.lightFlags[2] = 0u;
+		dst.lightFlags[3] = 0u;
+		return;
+	}
+
+	std::memcpy(dst.world, src.world, sizeof(dst.world));
+	std::memcpy(dst.view, src.view, sizeof(dst.view));
+	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
+	std::memcpy(dst.worldView, src.worldView, sizeof(dst.worldView));
+	std::memcpy(dst.worldViewProj, src.worldViewProj, sizeof(dst.worldViewProj));
+	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
+	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
+
+	dst.lightFlags[0] = src.lightingEnable;
+	dst.lightFlags[1] = src.colorVertex;
+	dst.lightFlags[2] = src.normalizeNormals;
+	dst.lightFlags[3] = src.specularEnable;
+
+	if (src.lightingEnable == 0u)
+	{
+		return;
+	}
+
+	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
+	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
+	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
+	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
+	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
+
+	dst.materialSources[0] = src.diffuseSource;
+	dst.materialSources[1] = src.ambientSource;
+	dst.materialSources[2] = src.emissiveSource;
+	dst.materialSources[3] = src.specularSource;
+
 	for (size_t i = 0; i < 8; ++i)
 	{
 		const RHI::GfxLightData &lightSrc = src.lights[i];
 		WebGPULightBlock &lightDst = dst.lights[i];
 		lightDst.lightInfo[0] = lightSrc.type;
 		lightDst.lightInfo[1] = lightSrc.enabled;
+		if (!lightSrc.enabled)
+		{
+			continue;
+		}
 		std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
 		std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
 		std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
@@ -155,7 +175,6 @@ WebGPUVertexUniformBlock packWebGPUVertexUniformBlock(const RHI::GfxVertexUnifor
 		lightDst.spotAngles[2] = lightSrc.falloff;
 		lightDst.spotAngles[3] = 0.0f;
 	}
-	return dst;
 }
 
 uint32_t buildFvfFlagsForLayout(const RHI::GfxVertexLayout &layout)
@@ -1121,9 +1140,70 @@ fn vertex_ffp_main(input: FfpVertexInput) -> VertexOutput {
 		return false;
 	}
 
+	m_defaultSampler = getOrCreateSampler(RHI::GfxSamplerState{});
+	if (!m_defaultSampler)
+	{
+		destroyDevice();
+		return false;
+	}
+
 	m_deviceInitialized = true;
 	g_activeWebGPUBackend = this;
 	return true;
+}
+
+WebGPUBackend::TextureResource *WebGPUBackend::findTexture(RHI::TextureHandle handle)
+{
+	if (handle == RHI::kInvalidTexture || handle >= m_textureSlots.size() || !m_textureSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_textureSlots[handle].resource;
+}
+
+const WebGPUBackend::TextureResource *WebGPUBackend::findTexture(RHI::TextureHandle handle) const
+{
+	if (handle == RHI::kInvalidTexture || handle >= m_textureSlots.size() || !m_textureSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_textureSlots[handle].resource;
+}
+
+WebGPUBackend::BufferResource *WebGPUBackend::findBuffer(RHI::BufferHandle handle)
+{
+	if (handle == RHI::kInvalidBuffer || handle >= m_bufferSlots.size() || !m_bufferSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_bufferSlots[handle].resource;
+}
+
+const WebGPUBackend::BufferResource *WebGPUBackend::findBuffer(RHI::BufferHandle handle) const
+{
+	if (handle == RHI::kInvalidBuffer || handle >= m_bufferSlots.size() || !m_bufferSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_bufferSlots[handle].resource;
+}
+
+void WebGPUBackend::resetPassStateCache()
+{
+	m_boundPipeline = nullptr;
+	m_boundStencilRef = UINT32_MAX;
+	m_boundBindGroup0 = nullptr;
+	m_boundBindGroup0Offset = UINT32_MAX;
+	m_boundBindGroup1 = nullptr;
+	m_boundBindGroup1Offset = UINT32_MAX;
+	m_boundVb0 = nullptr;
+	m_boundVb0Offset = UINT64_MAX;
+	m_boundVb0Size = UINT64_MAX;
+	m_boundDummyVb1 = false;
+	m_boundIb = nullptr;
+	m_boundIbFormat = WGPUIndexFormat_Undefined;
+	m_boundIbOffset = UINT64_MAX;
+	m_boundIbSize = UINT64_MAX;
 }
 
 void WebGPUBackend::destroyDevice()
@@ -1134,18 +1214,23 @@ void WebGPUBackend::destroyDevice()
 	}
 	releaseFrame();
 
-	for (auto &[handle, resource] : m_textures)
+	for (TextureSlot &slot : m_textureSlots)
 	{
-		(void)handle;
-		for (const auto &[mip, view] : resource.renderViews)
+		if (!slot.alive)
+		{
+			continue;
+		}
+		for (const auto &[mip, view] : slot.resource.renderViews)
 		{
 			(void)mip;
 			if (view) wgpuTextureViewRelease(view);
 		}
-		if (resource.sampledView) wgpuTextureViewRelease(resource.sampledView);
-		if (resource.texture) wgpuTextureRelease(resource.texture);
+		if (slot.resource.sampledView) wgpuTextureViewRelease(slot.resource.sampledView);
+		if (slot.resource.texture) wgpuTextureRelease(slot.resource.texture);
+		slot.alive = false;
 	}
-	m_textures.clear();
+	m_textureSlots.clear();
+	m_freeTextureSlots.clear();
 
 	for (const auto &[key, pipelineObject] : m_pipelines)
 	{
@@ -1161,12 +1246,28 @@ void WebGPUBackend::destroyDevice()
 	}
 	m_ffpPipelines.clear();
 
-	for (const auto &[handle, res] : m_buffers)
+	for (BufferSlot &slot : m_bufferSlots)
 	{
-		(void)handle;
-		if (res.buffer) wgpuBufferRelease(res.buffer);
+		if (!slot.alive)
+		{
+			continue;
+		}
+		if (slot.resource.buffer) wgpuBufferRelease(slot.resource.buffer);
+		slot.alive = false;
 	}
-	m_buffers.clear();
+	m_bufferSlots.clear();
+	m_freeBufferSlots.clear();
+
+	for (const RetiredBuffer &pooled : m_freeVertexBuffers)
+	{
+		if (pooled.buffer) wgpuBufferRelease(pooled.buffer);
+	}
+	m_freeVertexBuffers.clear();
+	for (const RetiredBuffer &pooled : m_freeIndexBuffers)
+	{
+		if (pooled.buffer) wgpuBufferRelease(pooled.buffer);
+	}
+	m_freeIndexBuffers.clear();
 
 	releaseDepthAndMsaaBuffers();
 
@@ -1180,6 +1281,7 @@ void WebGPUBackend::destroyDevice()
 		wgpuTextureRelease(m_whiteTexture);
 		m_whiteTexture = nullptr;
 	}
+	m_defaultSampler = nullptr;
 	for (const auto &[key, samplerObject] : m_samplers)
 	{
 		(void)key;
@@ -1315,9 +1417,9 @@ void WebGPUBackend::releaseUploadFrame(UploadFrame &frame)
 		wgpuBindGroupRelease(group);
 	}
 	frame.bindGroups.clear();
-	for (WGPUBuffer retired : frame.retiredBuffers)
+	for (const RetiredBuffer &retired : frame.retiredBuffers)
 	{
-		if (retired) wgpuBufferRelease(retired);
+		if (retired.buffer) wgpuBufferRelease(retired.buffer);
 	}
 	frame.retiredBuffers.clear();
 	frame.vertices.clear();
@@ -1325,6 +1427,12 @@ void WebGPUBackend::releaseUploadFrame(UploadFrame &frame)
 	frame.uniforms.clear();
 	frame.vertexUniforms.clear();
 	frame.hasLastVertexUniform = false;
+	frame.lastVertexUniformVersion = 0u;
+	frame.hasLastCombiner = false;
+	frame.lastCombinerVersion = 0u;
+	frame.lastCombinerOffset = 0u;
+	frame.lastBindingKey = {};
+	frame.lastBindGroup = nullptr;
 	if (frame.vertexUniformBindGroup)
 	{
 		wgpuBindGroupRelease(frame.vertexUniformBindGroup);
@@ -1354,6 +1462,7 @@ void WebGPUBackend::releaseUploadFrame(UploadFrame &frame)
 
 bool WebGPUBackend::prepareUploadFrame()
 {
+	constexpr size_t kMaxPooledDynamicBuffers = 64u;
 	UploadFrame &frame = m_uploadFrames[m_nextUploadFrame];
 	if (frame.busy->load(std::memory_order_acquire))
 	{
@@ -1365,9 +1474,21 @@ bool WebGPUBackend::prepareUploadFrame()
 		wgpuBindGroupRelease(group);
 	}
 	frame.bindGroups.clear();
-	for (WGPUBuffer retired : frame.retiredBuffers)
+	for (const RetiredBuffer &retired : frame.retiredBuffers)
 	{
-		if (retired) wgpuBufferRelease(retired);
+		if (!retired.buffer)
+		{
+			continue;
+		}
+		std::vector<RetiredBuffer> &pool = retired.isIndex ? m_freeIndexBuffers : m_freeVertexBuffers;
+		if (pool.size() < kMaxPooledDynamicBuffers)
+		{
+			pool.push_back(retired);
+		}
+		else
+		{
+			wgpuBufferRelease(retired.buffer);
+		}
 	}
 	frame.retiredBuffers.clear();
 	frame.vertices.clear();
@@ -1375,6 +1496,12 @@ bool WebGPUBackend::prepareUploadFrame()
 	frame.uniforms.clear();
 	frame.vertexUniforms.clear();
 	frame.hasLastVertexUniform = false;
+	frame.lastVertexUniformVersion = 0u;
+	frame.hasLastCombiner = false;
+	frame.lastCombinerVersion = 0u;
+	frame.lastCombinerOffset = 0u;
+	frame.lastBindingKey = {};
+	frame.lastBindGroup = nullptr;
 	m_activeUploadFrame = m_nextUploadFrame;
 	return true;
 }
@@ -1448,31 +1575,48 @@ RHI::TextureHandle WebGPUBackend::createTexture(const RHI::GfxTextureDesc &desc)
 		}
 	}
 
-	const RHI::TextureHandle handle = m_nextTextureHandle++;
 	TextureResource resource;
 	resource.desc = desc;
 	resource.desc.mipLevels = descriptor.mipLevelCount;
 	resource.texture = gpuTex;
 	resource.sampledView = sampledView;
-	m_textures.emplace(handle, std::move(resource));
+	if (m_textureSlots.empty())
+	{
+		m_textureSlots.emplace_back();
+	}
+	RHI::TextureHandle handle = RHI::kInvalidTexture;
+	if (!m_freeTextureSlots.empty())
+	{
+		handle = m_freeTextureSlots.back();
+		m_freeTextureSlots.pop_back();
+	}
+	else
+	{
+		handle = static_cast<RHI::TextureHandle>(m_textureSlots.size());
+		m_textureSlots.emplace_back();
+	}
+	m_textureSlots[handle].alive = true;
+	m_textureSlots[handle].resource = std::move(resource);
 	return handle;
 }
 
 void WebGPUBackend::destroyTexture(RHI::TextureHandle handle)
 {
-	const auto found = m_textures.find(handle);
-	if (found == m_textures.end())
+	TextureResource *res = findTexture(handle);
+	if (!res)
 	{
 		return;
 	}
-	for (const auto &[mip, view] : found->second.renderViews)
+	for (const auto &[mip, view] : res->renderViews)
 	{
 		(void)mip;
 		if (view) wgpuTextureViewRelease(view);
 	}
-	if (found->second.sampledView) wgpuTextureViewRelease(found->second.sampledView);
-	if (found->second.texture) wgpuTextureRelease(found->second.texture);
-	m_textures.erase(found);
+	if (res->sampledView) wgpuTextureViewRelease(res->sampledView);
+	if (res->texture) wgpuTextureRelease(res->texture);
+	*res = TextureResource{};
+	m_textureSlots[handle].alive = false;
+	m_freeTextureSlots.push_back(handle);
 }
 
 bool WebGPUBackend::uploadTextureMip(
@@ -1484,8 +1628,8 @@ bool WebGPUBackend::uploadTextureMip(
 	uint32_t rowPitch,
 	uint32_t rowCount)
 {
-	const auto found = m_textures.find(handle);
-	if (found == m_textures.end() || !found->second.texture || !data || !width || !height || !rowCount)
+	TextureResource *res = findTexture(handle);
+	if (!res || !res->texture || !data || !width || !height || !rowCount)
 	{
 		return false;
 	}
@@ -1500,14 +1644,14 @@ bool WebGPUBackend::uploadTextureMip(
 	}
 
 	const bool isCompressed =
-		found->second.desc.format == RHI::GfxPixelFormat::BC1RGBAUnorm ||
-		found->second.desc.format == RHI::GfxPixelFormat::BC2RGBAUnorm ||
-		found->second.desc.format == RHI::GfxPixelFormat::BC3RGBAUnorm;
+		res->desc.format == RHI::GfxPixelFormat::BC1RGBAUnorm ||
+		res->desc.format == RHI::GfxPixelFormat::BC2RGBAUnorm ||
+		res->desc.format == RHI::GfxPixelFormat::BC3RGBAUnorm;
 	const uint32_t copyWidth = isCompressed ? ((width + 3U) & ~3U) : width;
 	const uint32_t copyHeight = isCompressed ? ((height + 3U) & ~3U) : height;
 
 	WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-	destination.texture = found->second.texture;
+	destination.texture = res->texture;
 	destination.mipLevel = mipLevel;
 	destination.aspect = WGPUTextureAspect_All;
 	WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -1520,28 +1664,28 @@ bool WebGPUBackend::uploadTextureMip(
 
 WGPUTextureView WebGPUBackend::getOrCreateRenderView(RHI::TextureHandle handle, uint32_t mipLevel)
 {
-	const auto found = m_textures.find(handle);
-	if (found == m_textures.end() || !found->second.texture || mipLevel >= found->second.desc.mipLevels)
+	TextureResource *res = findTexture(handle);
+	if (!res || !res->texture || mipLevel >= res->desc.mipLevels)
 	{
 		return nullptr;
 	}
-	auto existing = found->second.renderViews.find(mipLevel);
-	if (existing != found->second.renderViews.end())
+	auto existing = res->renderViews.find(mipLevel);
+	if (existing != res->renderViews.end())
 	{
 		return existing->second;
 	}
 	WGPUTextureViewDescriptor descriptor = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
-	descriptor.format = toWGPUTextureFormat(found->second.desc.format);
+	descriptor.format = toWGPUTextureFormat(res->desc.format);
 	descriptor.dimension = WGPUTextureViewDimension_2D;
 	descriptor.baseMipLevel = mipLevel;
 	descriptor.mipLevelCount = 1;
 	descriptor.baseArrayLayer = 0;
 	descriptor.arrayLayerCount = 1;
 	descriptor.aspect = WGPUTextureAspect_All;
-	WGPUTextureView view = wgpuTextureCreateView(found->second.texture, &descriptor);
+	WGPUTextureView view = wgpuTextureCreateView(res->texture, &descriptor);
 	if (view)
 	{
-		found->second.renderViews.emplace(mipLevel, view);
+		res->renderViews.emplace(mipLevel, view);
 	}
 	return view;
 }
@@ -1614,10 +1758,10 @@ bool WebGPUBackend::beginPass(
 	WGPUTextureFormat customColorFormat = WGPUTextureFormat_RGBA8Unorm;
 	if (customColorTarget)
 	{
-		const auto texIt = m_textures.find(target.colorTexture);
-		if (texIt != m_textures.end())
+		const TextureResource *texRes = findTexture(target.colorTexture);
+		if (texRes)
 		{
-			const WGPUTextureFormat fmt = toWGPUTextureFormat(texIt->second.desc.format);
+			const WGPUTextureFormat fmt = toWGPUTextureFormat(texRes->desc.format);
 			if (fmt != WGPUTextureFormat_Undefined)
 			{
 				customColorFormat = fmt;
@@ -1658,6 +1802,7 @@ bool WebGPUBackend::beginPass(
 	{
 		return false;
 	}
+	resetPassStateCache();
 	wgpuRenderPassEncoderSetViewport(
 		m_pass,
 		static_cast<float>(viewport.x),
@@ -1679,6 +1824,7 @@ void WebGPUBackend::endPass()
 	wgpuRenderPassEncoderEnd(m_pass);
 	wgpuRenderPassEncoderRelease(m_pass);
 	m_pass = nullptr;
+	resetPassStateCache();
 }
 
 void WebGPUBackend::setViewport(const RHI::GfxViewport &viewport)
@@ -1902,13 +2048,17 @@ WebGPUBackend::DrawBindingsResult WebGPUBackend::getOrCreateBindGroup(const RHI:
 		textureViews[stage] = m_whiteView;
 		if (bindings.textures[stage] != RHI::kInvalidTexture)
 		{
-			const auto found = m_textures.find(bindings.textures[stage]);
-			if (found != m_textures.end() && found->second.sampledView)
+			const TextureResource *texRes = findTexture(bindings.textures[stage]);
+			if (texRes && texRes->sampledView)
 			{
-				textureViews[stage] = found->second.sampledView;
+				textureViews[stage] = texRes->sampledView;
 			}
+			samplers[stage] = getOrCreateSampler(bindings.samplers[stage]);
 		}
-		samplers[stage] = getOrCreateSampler(bindings.samplers[stage]);
+		else
+		{
+			samplers[stage] = m_defaultSampler;
+		}
 		if (!samplers[stage])
 		{
 			return {};
@@ -1922,22 +2072,42 @@ WebGPUBackend::DrawBindingsResult WebGPUBackend::getOrCreateBindGroup(const RHI:
 		bindingKey[stage * 2 + 1] = reinterpret_cast<uintptr_t>(textureViews[stage]);
 	}
 
-	const size_t uniformOffset = (frame.uniforms.size() + kUniformOffsetAlignment - 1) & ~(kUniformOffsetAlignment - 1);
-	if (uniformOffset + sizeof(WebGPUCombinerUniformBlock) > kUniformUploadCapacity)
+	uint32_t uniformOffset = 0u;
+	if (frame.hasLastCombiner &&
+		bindings.combinerVersion != 0u &&
+		bindings.combinerVersion == frame.lastCombinerVersion)
 	{
-		return {};
+		uniformOffset = frame.lastCombinerOffset;
 	}
-	WebGPUCombinerUniformBlock combinerBlock;
-	combinerBlock.base = bindings.uniforms;
-	std::memcpy(combinerBlock.colorArg0, bindings.colorArg0.data(), sizeof(combinerBlock.colorArg0));
-	std::memcpy(combinerBlock.alphaArg0, bindings.alphaArg0.data(), sizeof(combinerBlock.alphaArg0));
-	frame.uniforms.resize(uniformOffset + sizeof(WebGPUCombinerUniformBlock));
-	std::memcpy(frame.uniforms.data() + uniformOffset, &combinerBlock, sizeof(WebGPUCombinerUniformBlock));
+	else
+	{
+		const size_t newOffset = (frame.uniforms.size() + kUniformOffsetAlignment - 1) & ~(kUniformOffsetAlignment - 1);
+		if (newOffset + sizeof(WebGPUCombinerUniformBlock) > kUniformUploadCapacity)
+		{
+			return {};
+		}
+		frame.uniforms.resize(newOffset + sizeof(WebGPUCombinerUniformBlock));
+		auto *dstBlock = reinterpret_cast<WebGPUCombinerUniformBlock *>(frame.uniforms.data() + newOffset);
+		dstBlock->base = bindings.uniforms;
+		std::memcpy(dstBlock->colorArg0, bindings.colorArg0.data(), sizeof(dstBlock->colorArg0));
+		std::memcpy(dstBlock->alphaArg0, bindings.alphaArg0.data(), sizeof(dstBlock->alphaArg0));
+		uniformOffset = static_cast<uint32_t>(newOffset);
+		frame.hasLastCombiner = true;
+		frame.lastCombinerVersion = bindings.combinerVersion;
+		frame.lastCombinerOffset = uniformOffset;
+	}
+
+	if (frame.lastBindGroup && bindingKey == frame.lastBindingKey)
+	{
+		return { frame.lastBindGroup, uniformOffset };
+	}
 
 	const auto existing = frame.bindGroups.find(bindingKey);
 	if (existing != frame.bindGroups.end())
 	{
-		return { existing->second, static_cast<uint32_t>(uniformOffset) };
+		frame.lastBindingKey = bindingKey;
+		frame.lastBindGroup = existing->second;
+		return { existing->second, uniformOffset };
 	}
 
 	std::array<WGPUBindGroupEntry, 9> entries = {
@@ -1971,8 +2141,10 @@ WebGPUBackend::DrawBindingsResult WebGPUBackend::getOrCreateBindGroup(const RHI:
 	if (group)
 	{
 		frame.bindGroups.emplace(bindingKey, group);
+		frame.lastBindingKey = bindingKey;
+		frame.lastBindGroup = group;
 	}
-	return { group, static_cast<uint32_t>(uniformOffset) };
+	return { group, uniformOffset };
 }
 
 bool WebGPUBackend::drawVertices(
@@ -2016,13 +2188,41 @@ bool WebGPUBackend::drawVertices(
 		return false;
 	}
 
-	wgpuRenderPassEncoderSetPipeline(m_pass, renderPipeline);
-	wgpuRenderPassEncoderSetStencilReference(m_pass, pipelineState.stencilRef & 0xffU);
-	wgpuRenderPassEncoderSetBindGroup(m_pass, 0, resolvedBindings.group, 1, &resolvedBindings.uniformOffset);
-	wgpuRenderPassEncoderSetVertexBuffer(m_pass, 0, frame.vertexBuffer, vertexOffset, vertexBytes);
+	if (m_boundPipeline != renderPipeline)
+	{
+		wgpuRenderPassEncoderSetPipeline(m_pass, renderPipeline);
+		m_boundPipeline = renderPipeline;
+	}
+	const uint32_t stencilRef = pipelineState.stencilRef & 0xffU;
+	if (m_boundStencilRef != stencilRef)
+	{
+		wgpuRenderPassEncoderSetStencilReference(m_pass, stencilRef);
+		m_boundStencilRef = stencilRef;
+	}
+	if (m_boundBindGroup0 != resolvedBindings.group || m_boundBindGroup0Offset != resolvedBindings.uniformOffset)
+	{
+		wgpuRenderPassEncoderSetBindGroup(m_pass, 0, resolvedBindings.group, 1, &resolvedBindings.uniformOffset);
+		m_boundBindGroup0 = resolvedBindings.group;
+		m_boundBindGroup0Offset = resolvedBindings.uniformOffset;
+	}
+	if (m_boundVb0 != frame.vertexBuffer || m_boundVb0Offset != vertexOffset || m_boundVb0Size != vertexBytes)
+	{
+		wgpuRenderPassEncoderSetVertexBuffer(m_pass, 0, frame.vertexBuffer, vertexOffset, vertexBytes);
+		m_boundVb0 = frame.vertexBuffer;
+		m_boundVb0Offset = vertexOffset;
+		m_boundVb0Size = vertexBytes;
+	}
 	if (indices && indexCount)
 	{
-		wgpuRenderPassEncoderSetIndexBuffer(m_pass, frame.indexBuffer, WGPUIndexFormat_Uint32, indexOffset, indexBytes);
+		if (m_boundIb != frame.indexBuffer || m_boundIbFormat != WGPUIndexFormat_Uint32 ||
+			m_boundIbOffset != indexOffset || m_boundIbSize != indexBytes)
+		{
+			wgpuRenderPassEncoderSetIndexBuffer(m_pass, frame.indexBuffer, WGPUIndexFormat_Uint32, indexOffset, indexBytes);
+			m_boundIb = frame.indexBuffer;
+			m_boundIbFormat = WGPUIndexFormat_Uint32;
+			m_boundIbOffset = indexOffset;
+			m_boundIbSize = indexBytes;
+		}
 		wgpuRenderPassEncoderDrawIndexed(m_pass, indexCount, 1, 0, 0, 0);
 	}
 	else
@@ -2048,7 +2248,6 @@ RHI::BufferHandle WebGPUBackend::createBuffer(const RHI::GfxBufferDesc &desc)
 	{
 		return RHI::kInvalidBuffer;
 	}
-	const RHI::BufferHandle handle = m_nextBufferHandle++;
 	BufferResource resource;
 	resource.desc = desc;
 	resource.buffer = gpuBuffer;
@@ -2057,29 +2256,51 @@ RHI::BufferHandle WebGPUBackend::createBuffer(const RHI::GfxBufferDesc &desc)
 	{
 		resource.cpuShadow.assign(alignedSize, 0u);
 	}
-	m_buffers.emplace(handle, std::move(resource));
+	if (m_bufferSlots.empty())
+	{
+		m_bufferSlots.emplace_back();
+	}
+	RHI::BufferHandle handle = RHI::kInvalidBuffer;
+	if (!m_freeBufferSlots.empty())
+	{
+		handle = m_freeBufferSlots.back();
+		m_freeBufferSlots.pop_back();
+	}
+	else
+	{
+		handle = static_cast<RHI::BufferHandle>(m_bufferSlots.size());
+		m_bufferSlots.emplace_back();
+	}
+	m_bufferSlots[handle].alive = true;
+	m_bufferSlots[handle].resource = std::move(resource);
 	return handle;
 }
 
 void WebGPUBackend::destroyBuffer(RHI::BufferHandle handle)
 {
-	const auto found = m_buffers.find(handle);
-	if (found == m_buffers.end())
+	BufferResource *res = findBuffer(handle);
+	if (!res)
 	{
 		return;
 	}
-	if (found->second.buffer)
+	if (res->buffer)
 	{
 		if (m_surfaceTexture.texture)
 		{
-			m_uploadFrames[m_activeUploadFrame].retiredBuffers.push_back(found->second.buffer);
+			m_uploadFrames[m_activeUploadFrame].retiredBuffers.push_back({
+				res->buffer,
+				res->sizeBytes,
+				res->desc.type == RHI::GfxBufferType::Index,
+			});
 		}
 		else
 		{
-			wgpuBufferRelease(found->second.buffer);
+			wgpuBufferRelease(res->buffer);
 		}
 	}
-	m_buffers.erase(found);
+	*res = BufferResource{};
+	m_bufferSlots[handle].alive = false;
+	m_freeBufferSlots.push_back(handle);
 }
 
 bool WebGPUBackend::updateBuffer(
@@ -2093,61 +2314,77 @@ bool WebGPUBackend::updateBuffer(
 	{
 		return false;
 	}
-	const auto found = m_buffers.find(handle);
-	if (found == m_buffers.end() || static_cast<size_t>(offsetBytes) + sizeBytes > found->second.desc.sizeBytes)
+	BufferResource *res = findBuffer(handle);
+	if (!res || static_cast<size_t>(offsetBytes) + sizeBytes > res->desc.sizeBytes)
 	{
 		return false;
 	}
 
 	// On Discard re-upload (or full Dynamic overwrite from 0) while the active command buffer may still
-	// reference the previous WGPUBuffer, swap in a fresh buffer and defer releasing the old handle until the frame completes.
+	// reference the previous WGPUBuffer, swap in a pooled/fresh buffer and defer releasing the old handle until the frame completes.
 	const bool replaceDynamicBuffer =
-		(offsetBytes == 0u && found->second.buffer != nullptr) &&
+		(offsetBytes == 0u && res->buffer != nullptr) &&
 		(mode == RHI::GfxBufferUpdateMode::Discard ||
-		 (found->second.desc.usage == RHI::GfxBufferUsage::Dynamic &&
+		 (res->desc.usage == RHI::GfxBufferUsage::Dynamic &&
 		  mode == RHI::GfxBufferUpdateMode::Default &&
-		  sizeBytes == found->second.desc.sizeBytes));
+		  sizeBytes == res->desc.sizeBytes));
 	if (replaceDynamicBuffer)
 	{
-		WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
-		descriptor.usage = WGPUBufferUsage_CopyDst |
-			((found->second.desc.type == RHI::GfxBufferType::Index) ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex);
-		descriptor.size = found->second.sizeBytes;
-		WGPUBuffer replacement = wgpuDeviceCreateBuffer(m_context.device(), &descriptor);
+		const bool isIndex = (res->desc.type == RHI::GfxBufferType::Index);
+		WGPUBuffer replacement = nullptr;
+		std::vector<RetiredBuffer> &pool = isIndex ? m_freeIndexBuffers : m_freeVertexBuffers;
+		for (size_t i = pool.size(); i > 0u; --i)
+		{
+			if (pool[i - 1u].sizeBytes == res->sizeBytes)
+			{
+				replacement = pool[i - 1u].buffer;
+				pool[i - 1u] = pool.back();
+				pool.pop_back();
+				break;
+			}
+		}
+		if (!replacement)
+		{
+			WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+			descriptor.usage = WGPUBufferUsage_CopyDst |
+				(isIndex ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex);
+			descriptor.size = res->sizeBytes;
+			replacement = wgpuDeviceCreateBuffer(m_context.device(), &descriptor);
+		}
 		if (replacement)
 		{
 			if (m_surfaceTexture.texture)
 			{
-				m_uploadFrames[m_activeUploadFrame].retiredBuffers.push_back(found->second.buffer);
+				m_uploadFrames[m_activeUploadFrame].retiredBuffers.push_back({ res->buffer, res->sizeBytes, isIndex });
 			}
 			else
 			{
-				wgpuBufferRelease(found->second.buffer);
+				wgpuBufferRelease(res->buffer);
 			}
-			found->second.buffer = replacement;
+			res->buffer = replacement;
 		}
 	}
 
-	if (!found->second.cpuShadow.empty() || (offsetBytes & 3u) != 0u)
+	if (!res->cpuShadow.empty() || (offsetBytes & 3u) != 0u)
 	{
-		if (found->second.cpuShadow.empty())
+		if (res->cpuShadow.empty())
 		{
-			found->second.cpuShadow.assign(found->second.sizeBytes, 0u);
+			res->cpuShadow.assign(res->sizeBytes, 0u);
 		}
-		std::memcpy(found->second.cpuShadow.data() + offsetBytes, data, sizeBytes);
+		std::memcpy(res->cpuShadow.data() + offsetBytes, data, sizeBytes);
 		const uint32_t alignedOffset = offsetBytes & ~3u;
 		const size_t alignedEnd = (std::min)(
-			found->second.sizeBytes,
+			res->sizeBytes,
 			(static_cast<size_t>(offsetBytes) + sizeBytes + 3u) & ~size_t(3u));
 		wgpuQueueWriteBuffer(
 			m_context.queue(),
-			found->second.buffer,
+			res->buffer,
 			alignedOffset,
-			found->second.cpuShadow.data() + alignedOffset,
+			res->cpuShadow.data() + alignedOffset,
 			alignedEnd - alignedOffset);
 		return true;
 	}
-	writeBufferAligned4(m_context.queue(), found->second.buffer, offsetBytes, data, sizeBytes);
+	writeBufferAligned4(m_context.queue(), res->buffer, offsetBytes, data, sizeBytes);
 	return true;
 }
 
@@ -2338,8 +2575,8 @@ uint32_t WebGPUBackend::appendVertexUniforms(
 		return UINT32_MAX;
 	}
 	frame.vertexUniforms.resize(offset + sizeof(WebGPUVertexUniformBlock));
-	const WebGPUVertexUniformBlock packed = packWebGPUVertexUniformBlock(src, fvfFlags);
-	std::memcpy(frame.vertexUniforms.data() + offset, &packed, sizeof(WebGPUVertexUniformBlock));
+	auto *dstBlock = reinterpret_cast<WebGPUVertexUniformBlock *>(frame.vertexUniforms.data() + offset);
+	packWebGPUVertexUniformBlockInto(*dstBlock, src, fvfFlags);
 
 	frame.hasLastVertexUniform = true;
 	frame.lastVertexUniformVersion = src.version;
@@ -2354,25 +2591,20 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		return false;
 	}
-	const auto vbIt = m_buffers.find(draw.vertexBuffer);
-	if (vbIt == m_buffers.end() || !vbIt->second.buffer || draw.vertexLayout.stride == 0u)
+	const BufferResource *vbRes = findBuffer(draw.vertexBuffer);
+	if (!vbRes || !vbRes->buffer || draw.vertexLayout.stride == 0u)
 	{
 		return false;
 	}
-	if (draw.vertexOffsetBytes > vbIt->second.sizeBytes)
+	if (draw.vertexOffsetBytes > vbRes->sizeBytes)
 	{
 		return false;
 	}
 
-	const WGPUBuffer ibGpu = [&]() -> WGPUBuffer {
-		if (draw.indexBuffer == RHI::kInvalidBuffer)
-		{
-			return nullptr;
-		}
-		const auto ibIt = m_buffers.find(draw.indexBuffer);
-		return (ibIt != m_buffers.end()) ? ibIt->second.buffer : nullptr;
-	}();
-	if (draw.indexBuffer != RHI::kInvalidBuffer && (!ibGpu || draw.indexCount == 0u))
+	const BufferResource *ibRes = (draw.indexBuffer != RHI::kInvalidBuffer)
+		? findBuffer(draw.indexBuffer)
+		: nullptr;
+	if (draw.indexBuffer != RHI::kInvalidBuffer && (!ibRes || !ibRes->buffer || draw.indexCount == 0u))
 	{
 		return false;
 	}
@@ -2414,36 +2646,62 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		}
 	}
 
-	wgpuRenderPassEncoderSetPipeline(m_pass, renderPipeline);
-	wgpuRenderPassEncoderSetStencilReference(m_pass, draw.pipeline.stencilRef & 0xffU);
-	wgpuRenderPassEncoderSetBindGroup(m_pass, 0, resolvedBindings.group, 1, &resolvedBindings.uniformOffset);
-	wgpuRenderPassEncoderSetBindGroup(m_pass, 1, frame.vertexUniformBindGroup, 1, &vsOffset);
-	wgpuRenderPassEncoderSetVertexBuffer(
-		m_pass,
-		0,
-		vbIt->second.buffer,
-		draw.vertexOffsetBytes,
-		vbIt->second.sizeBytes - draw.vertexOffsetBytes);
-	if (providedMask != 0xffu)
+	if (m_boundPipeline != renderPipeline)
+	{
+		wgpuRenderPassEncoderSetPipeline(m_pass, renderPipeline);
+		m_boundPipeline = renderPipeline;
+	}
+	const uint32_t stencilRef = draw.pipeline.stencilRef & 0xffU;
+	if (m_boundStencilRef != stencilRef)
+	{
+		wgpuRenderPassEncoderSetStencilReference(m_pass, stencilRef);
+		m_boundStencilRef = stencilRef;
+	}
+	if (m_boundBindGroup0 != resolvedBindings.group || m_boundBindGroup0Offset != resolvedBindings.uniformOffset)
+	{
+		wgpuRenderPassEncoderSetBindGroup(m_pass, 0, resolvedBindings.group, 1, &resolvedBindings.uniformOffset);
+		m_boundBindGroup0 = resolvedBindings.group;
+		m_boundBindGroup0Offset = resolvedBindings.uniformOffset;
+	}
+	if (m_boundBindGroup1 != frame.vertexUniformBindGroup || m_boundBindGroup1Offset != vsOffset)
+	{
+		wgpuRenderPassEncoderSetBindGroup(m_pass, 1, frame.vertexUniformBindGroup, 1, &vsOffset);
+		m_boundBindGroup1 = frame.vertexUniformBindGroup;
+		m_boundBindGroup1Offset = vsOffset;
+	}
+	const uint64_t vbSize = vbRes->sizeBytes - draw.vertexOffsetBytes;
+	if (m_boundVb0 != vbRes->buffer || m_boundVb0Offset != draw.vertexOffsetBytes || m_boundVb0Size != vbSize)
+	{
+		wgpuRenderPassEncoderSetVertexBuffer(m_pass, 0, vbRes->buffer, draw.vertexOffsetBytes, vbSize);
+		m_boundVb0 = vbRes->buffer;
+		m_boundVb0Offset = draw.vertexOffsetBytes;
+		m_boundVb0Size = vbSize;
+	}
+	if (providedMask != 0xffu && !m_boundDummyVb1)
 	{
 		wgpuRenderPassEncoderSetVertexBuffer(m_pass, 1, m_dummyVertexBuffer, 0, 16);
+		m_boundDummyVb1 = true;
 	}
 
-	if (ibGpu)
+	if (ibRes)
 	{
-		const auto ibIt = m_buffers.find(draw.indexBuffer);
 		const uint32_t indexStride = (draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? 4u : 2u;
 		const uint64_t indexOffset = static_cast<uint64_t>(draw.indexStart) * indexStride;
-		if (indexOffset >= ibIt->second.sizeBytes)
+		if (indexOffset >= ibRes->sizeBytes)
 		{
 			return false;
 		}
-		wgpuRenderPassEncoderSetIndexBuffer(
-			m_pass,
-			ibGpu,
-			(draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16,
-			0,
-			ibIt->second.sizeBytes);
+		const WGPUIndexFormat indexFormat =
+			(draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16;
+		if (m_boundIb != ibRes->buffer || m_boundIbFormat != indexFormat ||
+			m_boundIbOffset != 0u || m_boundIbSize != ibRes->sizeBytes)
+		{
+			wgpuRenderPassEncoderSetIndexBuffer(m_pass, ibRes->buffer, indexFormat, 0, ibRes->sizeBytes);
+			m_boundIb = ibRes->buffer;
+			m_boundIbFormat = indexFormat;
+			m_boundIbOffset = 0u;
+			m_boundIbSize = ibRes->sizeBytes;
+		}
 		wgpuRenderPassEncoderDrawIndexed(m_pass, draw.indexCount, 1, draw.indexStart, draw.baseVertex, 0);
 	}
 	else

@@ -4,14 +4,23 @@ if(NOT EMSCRIPTEN)
 endif()
 
 # GeneralsX @build Codex 04/08/2026 Keep the browser runtime single-threaded until game work is explicitly moved to workers.
-add_compile_options(-fexceptions)
+# GeneralsX @performance Mr. Meeseeks 25/12/2026 Enable deterministic WASM SIMD128 and -O3 for Release/RelWithDebInfo.
+add_compile_options(
+    -fexceptions
+    -msimd128
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
+)
 
 add_library(emscripten_runtime INTERFACE)
 target_compile_options(emscripten_runtime INTERFACE
     -fexceptions
+    -msimd128
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
 )
 target_link_options(emscripten_runtime INTERFACE
     -fexceptions
+    -msimd128
+    $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O3>
     # GeneralsX @feature Codex 04/08/2026 Suspend synchronous legacy initialization while async browser requests resolve.
     "-sASYNCIFY=1"
     # GeneralsX @port Codex 04/08/2026 Match the native process stack required by legacy global-data initialization.

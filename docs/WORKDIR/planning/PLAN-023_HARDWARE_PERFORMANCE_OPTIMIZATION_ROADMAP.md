@@ -188,8 +188,22 @@ Requires target hardware outside the macOS dev environment.
 - [ ] **`d3d8to9`**: Validate `PerfStats` telemetry, VSync/frame pacing behavior, and post-process/shadow overhead.
 
 ### 5C. WebAssembly (`webgpu`, `webgl2`)
-- [ ] Adopt `combinerVersion` cache and O(1) flat vector handle tables in `WebGPUBackend.cpp` and `WebGLBackend.cpp`.
-- [ ] Audit runtime `AUDIO_SKIP` stderr spam on Emscripten and per-draw UBO churn.
+- [x] **Emscripten build flags (`cmake/emscripten.cmake`, `Generals{,MD}/Code/Libraries/Source/WWVegas/WW3D2/CMakeLists.txt`)**: Enabled deterministic `-msimd128` (no `relaxed-simd`, keeping `-ffp-contract=off`) and `-O3` for `Release`/`RelWithDebInfo`. Isolated `aabtreebuilder.cpp` with `-mno-simd128` on Emscripten to avoid an LLVM 24.0.0git (`clang-24`) `LowerBUILD_VECTOR` ICE under `-msimd128`. Kept `-sINITIAL_MEMORY=2147483648` and `-sASYNCIFY=1` untouched.
+- [x] **`WebGPUBackend.{h,cpp}`**: Replaced `unordered_map` texture/buffer stores with O(1) flat vector handle tables (`m_textureSlots`/`m_bufferSlots` with free lists, eliminating duplicate index buffer lookup in `drawGpuBuffers()`), added `RenderPassEncoder` state cache (reset on `beginPass`/`endPass`), added `combinerVersion` cache + O(1) last-bind-group cache + cached `m_defaultSampler` for unbound stages, switched vertex uniform packing to direct-in-place `packWebGPUVertexUniformBlockInto()` (skipping matrices/materials/lights for `XYZRHW` and lights when `lightingEnable == 0`), and added a pooled recycling list (cap 64) for retired dynamic vertex/index `WGPUBuffer`s.
+- [x] **`WebGLBackend.{h,cpp}`, `WebGLShaders.cpp`**: Replaced `unordered_map` texture/buffer stores with O(1) flat vector handle tables, added `combinerVersion` fast-path skip (preserving `memcmp` for unversioned `0u` draws), and skipped unused fields in `packWebGLVertexUniformBlock()` when `preTransformed` or `lightingEnable == 0`. *(A multi-MB UBO ring buffer experiment was reverted after live WebKit/ANGLE-Metal testing showed `glBufferData(nullptr)` zero-fill regressed frame times — WebGPU is now the primary/sole active browser performance target, and WebGL2 deprecation/removal is tracked separately outside this branch.)*
+- [x] **Browser Audio (`MiniAudioManager.cpp`)**: Gated `AUDIO_SKIP` `stderr` spam behind `_DEBUG` on Emscripten and capped main-thread `ma_resource_manager_process_next_job()` draining to `4` jobs/frame (`kMaxBrowserAudioJobsPerFrame`) to prevent combat frame spikes.
+- [x] **Verification Tooling (`scripts/qa/smoke/run-wasm-replay.mjs`)**: Added `--perf-stats` pass-through (`-perfStats`) and wall-clock replay timing output.
+- **Verified Results (native macOS ARM64 Homebrew Emscripten `7.0.1-git` + GNU Make `4.4.1`)**:
+  - **Live Browser — WebGPU (`-perfStats` via `serve-webgpu.py`)**:
+    - Menu (`138–163 draws/frame`): **`60.0 FPS`**, `frame = 2.5–3.3 ms`, `render = 2.3–3.1 ms`, `passBrk = 0`.
+    - Gameplay light/medium (`360–550 draws/frame`): **`60.0 FPS`**, `frame = 4.5–5.8 ms`, `render = 3.8–4.7 ms`, `logic = 0.3–0.8 ms`, `present = 0.4–0.5 ms`, `passBrk = 0`.
+    - Gameplay heavy (`1,000–1,040 draws/frame`): **`60.0 FPS`**, `frame = 5.3–7.2 ms`, `render = 5.1–6.1 ms`, `present = 0.6–0.7 ms`, `passBrk = 0`.
+    - `ScoreScreen.wnd` (`1,327 draws/frame`): **`60.2 FPS`**, `frame = 4.23 ms`, `render = 4.02 ms`.
+  - **Headless Node.js Replay (`macos_2p_vanilla_map.rep`, full `24:39` 30 Hz game)**:
+    - `build/webgpu/GeneralsMD/GeneralsXZH.{js,wasm}` (`320K` / `16M`): **`REPLAY_CRC_CHECKPOINT frame=100 inGame=0x318EE459 replay=0x318EE459`**, **`443/443` CRC verified (0 Out of Sync)**, `0` `AUDIO_SKIP` lines (`164.01 s` wall time while `webgl2` compiled concurrently).
+    - `build/webgl2/GeneralsMD/GeneralsXZH.{js,wasm}` (`277K` / `16M`): **`VERIFIED Frame 100 InGame CRC: 0x318EE459`**, **`443/443` CRC verified (0 Out of Sync)**, **`43.69 s` wall time (~34× real-time)**.
+  - macOS native `graphics_driver_test`: **`37/37 PASSED`**.
+  - *Follow-up noted*: `554` `[TEX_MISSING]` stderr prints appeared during the headless replay log (candidate to gate in release builds). WebGL2 deprecation/removal should be handled in a dedicated follow-up PR.
 
 ---
 

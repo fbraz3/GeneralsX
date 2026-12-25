@@ -104,7 +104,9 @@ static File *gxOpenAudioFile(const char *name, Int access = File::NONE)
 #if defined(__EMSCRIPTEN__)
 	if (!GeneralsXFileResident(name))
 	{
+#if defined(_DEBUG)
 		fprintf(stderr, "AUDIO_SKIP %s\n", name);
+#endif
 		return NULL;
 	}
 #endif
@@ -269,7 +271,14 @@ void MiniAudioManager::update()
 	AudioManager::update();
 #if defined(__EMSCRIPTEN__)
 	// GeneralsX @bugfix Codex 06/08/2026 No job threads in the browser: drain decode jobs on the main thread.
-	while (ma_resource_manager_process_next_job(&m_resourceManager) == MA_SUCCESS) {}
+	// GeneralsX @performance Mr. Meeseeks 25/12/2026 Cap per-frame job draining to prevent combat frame spikes.
+	constexpr int kMaxBrowserAudioJobsPerFrame = 4;
+	int jobsProcessed = 0;
+	while (jobsProcessed < kMaxBrowserAudioJobsPerFrame &&
+		ma_resource_manager_process_next_job(&m_resourceManager) == MA_SUCCESS)
+	{
+		++jobsProcessed;
+	}
 #endif
 	setDeviceListenerPosition();
 	processRequestList();
