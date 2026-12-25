@@ -59,6 +59,7 @@
 #include "Common/GameType.h"
 #include "Common/AsciiString.h"
 #include "Common/GlobalData.h"
+#include <vector>
 
 //-----------------------------------------------------------------------------
 //           Forward References
@@ -285,7 +286,22 @@ private:
 
 	W3DProjectedShadow *m_shadow;
 
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Cached terrain-projected vertices for object tree/prop shadows.
+	struct ModelShadowMeshCache {
+		std::vector<VertexFormatXYZNDUV2> verts;
+		Matrix3D xform;
+		Real baseZ = 0.0f;
+		Real stretchX = 0.0f;
+		Real stretchY = 0.0f;
+		const void *terrainObj = nullptr;
+		Bool valid = false;
+	};
+	struct ModelShadowCache {
+		ModelShadowMeshCache mesh[4];
+	};
+
 	TModelShadow m_modelShadows[MAX_MODEL_SHADOWS];	///< shadows for trees the map placed as objects
+	std::vector<ModelShadowCache> m_modelShadowCache;
 	Int m_numModelShadows;
 	TextureClass *m_shadowTextures[MAX_SHADOW_TEXTURES];	///< their textures, held with a reference
 	Int m_numShadowTextures;

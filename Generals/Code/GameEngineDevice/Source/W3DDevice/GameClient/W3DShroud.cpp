@@ -80,8 +80,12 @@ W3DShroud::W3DShroud()
 	m_dstTextureHeight=m_numMaxVisibleCellsY=0;
 	m_boderShroudLevel = (W3DShroudLevel)TheGlobalData->m_shroudAlpha;	//assume border is black
 	m_clearDstTexture = TRUE;	//force clearing of destination texture;
-	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Track shroud mutations to avoid re-uploading unchanged shroud texture every frame.
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Track shroud mutations and dirty-rect bounds to upload only changed cells.
 	m_shroudDirty = TRUE;
+	m_dirtyMinX = 0;
+	m_dirtyMinY = 0;
+	m_dirtyMaxX = -1;
+	m_dirtyMaxY = -1;
 
 	m_cellWidth=DEFAULT_SHROUD_CELL_SIZE;
 	m_cellHeight=DEFAULT_SHROUD_CELL_SIZE;
@@ -175,9 +179,39 @@ void W3DShroud::init(WorldHeightMap *pMap, Real worldCellSizeX, Real worldCellSi
 	}
 
 	//Force a refresh of shroud data since we just created a new source texture.
-	m_shroudDirty = TRUE;
+	markAllDirty();
 	if (ThePartitionManager)
 		ThePartitionManager->refreshShroudForLocalPlayer();
+}
+
+//-----------------------------------------------------------------------------
+void W3DShroud::markDirtyCell(Int x, Int y)
+{
+	if (!m_shroudDirty || m_dirtyMaxX < m_dirtyMinX || m_dirtyMaxY < m_dirtyMinY)
+	{
+		m_dirtyMinX = x;
+		m_dirtyMaxX = x;
+		m_dirtyMinY = y;
+		m_dirtyMaxY = y;
+	}
+	else
+	{
+		if (x < m_dirtyMinX) m_dirtyMinX = x;
+		if (x > m_dirtyMaxX) m_dirtyMaxX = x;
+		if (y < m_dirtyMinY) m_dirtyMinY = y;
+		if (y > m_dirtyMaxY) m_dirtyMaxY = y;
+	}
+	m_shroudDirty = TRUE;
+}
+
+//-----------------------------------------------------------------------------
+void W3DShroud::markAllDirty()
+{
+	m_dirtyMinX = 0;
+	m_dirtyMinY = 0;
+	m_dirtyMaxX = (m_numCellsX > 0) ? (m_numCellsX - 1) : -1;
+	m_dirtyMaxY = (m_numCellsY > 0) ? (m_numCellsY - 1) : -1;
+	m_shroudDirty = TRUE;
 }
 
 //-----------------------------------------------------------------------------
@@ -195,7 +229,7 @@ void W3DShroud::reset()
 	m_currentFogData=nullptr;
 
 	m_clearDstTexture = TRUE;	//always refill the destination texture after a reset
-	m_shroudDirty = TRUE;
+	markAllDirty();
 }
 
 //-----------------------------------------------------------------------------
@@ -237,7 +271,7 @@ Bool W3DShroud::ReAcquireResources()
 		m_pDstTexture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		m_pDstTexture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_NONE);
 		m_clearDstTexture = TRUE;	//force clearing of destination texture first time it's used.
-		m_shroudDirty = TRUE;
+		markAllDirty();
 
 		return TRUE;
 }
@@ -296,7 +330,7 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 			if (*texel != pixel)
 			{
 				*texel = pixel;
-				m_shroudDirty = TRUE;
+				markDirtyCell(x, y);
 			}
 		}
 		else
@@ -337,7 +371,7 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 			if (*texel != newPixel)
 			{
 				*texel = newPixel;
-				m_shroudDirty = TRUE;
+				markDirtyCell(x, y);
 			}
 		}
 		return;
@@ -395,7 +429,7 @@ void W3DShroud::fillShroudData(W3DShroudLevel level)
 		for (x=0; x<m_numCellsX; x++)
 			*ptr++=pixel;
 	}
-	m_shroudDirty = TRUE;
+	markAllDirty();
 
 #ifdef DO_FOG_INTERPOLATION
 	//Set the final shroud state.  May differe from current state because of time interpolation.
@@ -463,7 +497,7 @@ void W3DShroud::setBorderShroudLevel(W3DShroudLevel level)
 {
 	m_boderShroudLevel = level;
 	m_clearDstTexture = TRUE;
-	m_shroudDirty = TRUE;
+	markAllDirty();
 }
 
 //-----------------------------------------------------------------------------
@@ -493,7 +527,7 @@ void W3DShroud::render(CameraClass *cam)
 		ThePartitionManager->refreshShroudForLocalPlayer();
 		m_drawFogOfWar=TheGlobalData->m_fogOfWarOn;
 		m_clearDstTexture=TRUE;
-		m_shroudDirty=TRUE;
+		markAllDirty();
 	}
 #endif
 
@@ -648,6 +682,35 @@ void W3DShroud::render(CameraClass *cam)
 		return;
 #endif
 
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Upload only the dirty cell sub-rect when destination texture does not need clearing.
+	if (!m_clearDstTexture && m_shroudDirty)
+	{
+		if (m_dirtyMaxX < m_dirtyMinX || m_dirtyMaxY < m_dirtyMinY)
+		{
+			m_shroudDirty = FALSE;
+			return;
+		}
+		const Int dirtyLeft = (m_dirtyMinX > visStartX) ? m_dirtyMinX : visStartX;
+		const Int dirtyTop = (m_dirtyMinY > visStartY) ? m_dirtyMinY : visStartY;
+		const Int dirtyRight = (m_dirtyMaxX + 1 < visEndX) ? (m_dirtyMaxX + 1) : visEndX;
+		const Int dirtyBottom = (m_dirtyMaxY + 1 < visEndY) ? (m_dirtyMaxY + 1) : visEndY;
+		if (dirtyRight <= dirtyLeft || dirtyBottom <= dirtyTop)
+		{
+			m_shroudDirty = FALSE;
+			m_dirtyMinX = 0;
+			m_dirtyMinY = 0;
+			m_dirtyMaxX = -1;
+			m_dirtyMaxY = -1;
+			return;
+		}
+		srcRect.left = dirtyLeft;
+		srcRect.top = dirtyTop;
+		srcRect.right = dirtyRight;
+		srcRect.bottom = dirtyBottom;
+		dstPoint.x = 1 + dirtyLeft;
+		dstPoint.y = 1 + dirtyTop;
+	}
+
 	//Update video memory texture with sysmem copy
 	SurfaceClass* pDestSurface;
 	{
@@ -680,6 +743,10 @@ void W3DShroud::render(CameraClass *cam)
 			}
 			pDestSurface->Unlock();
 			m_shroudDirty = FALSE;
+			m_dirtyMinX = 0;
+			m_dirtyMinY = 0;
+			m_dirtyMaxX = -1;
+			m_dirtyMaxY = -1;
 		}
 	}
 

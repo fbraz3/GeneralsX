@@ -3782,7 +3782,60 @@ void W3DVolumetricShadowManager::renderStencilShadows()
 	m_pDev->SetRenderState(D3DRS_SHADEMODE, D3DSHADE_FLAT);
 
 	if (DX8Wrapper::_Is_Triangle_Draw_Enabled())
-		m_pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(_TRANSLITVERTEX));
+	{
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Reuse cached fullscreen quad VB instead of per-frame DrawPrimitiveUP.
+		const DWORD shadowColor = TheW3DShadowManager->getShadowColor();
+		bool quadUploaded = false;
+		if (!m_stencilQuadVB)
+		{
+			if (SUCCEEDED(m_pDev->CreateVertexBuffer(
+				4 * sizeof(_TRANSLITVERTEX),
+				D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC,
+				D3DFVF_XYZRHW | D3DFVF_DIFFUSE,
+				D3DPOOL_DEFAULT,
+				&m_stencilQuadVB)) && m_stencilQuadVB)
+			{
+				m_stencilQuadW = -1;
+			}
+			else
+			{
+				m_stencilQuadVB = nullptr;
+			}
+		}
+		if (m_stencilQuadVB)
+		{
+			if (xpos != m_stencilQuadX || ypos != m_stencilQuadY ||
+				width != m_stencilQuadW || height != m_stencilQuadH ||
+				shadowColor != m_stencilQuadColor)
+			{
+				_TRANSLITVERTEX *vbData = nullptr;
+				if (SUCCEEDED(m_stencilQuadVB->Lock(0, sizeof(v), (BYTE **)&vbData, D3DLOCK_DISCARD)) && vbData)
+				{
+					memcpy(vbData, v, sizeof(v));
+					m_stencilQuadVB->Unlock();
+					m_stencilQuadX = xpos;
+					m_stencilQuadY = ypos;
+					m_stencilQuadW = width;
+					m_stencilQuadH = height;
+					m_stencilQuadColor = shadowColor;
+					quadUploaded = true;
+				}
+			}
+			else
+			{
+				quadUploaded = true;
+			}
+		}
+		if (quadUploaded)
+		{
+			m_pDev->SetStreamSource(0, m_stencilQuadVB, sizeof(_TRANSLITVERTEX));
+			m_pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+		}
+		else
+		{
+			m_pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(_TRANSLITVERTEX));
+		}
+	}
 
 	m_pDev->SetRenderState(D3DRS_SHADEMODE, D3DSHADE_GOURAUD);
 	m_pDev->SetRenderState( D3DRS_ALPHABLENDENABLE, FALSE );
@@ -4125,6 +4178,12 @@ W3DVolumetricShadowManager::W3DVolumetricShadowManager()
 {
 
 	m_shadowList = nullptr;
+	m_stencilQuadVB = nullptr;
+	m_stencilQuadX = 0;
+	m_stencilQuadY = 0;
+	m_stencilQuadW = -1;
+	m_stencilQuadH = -1;
+	m_stencilQuadColor = 0;
 
 	m_W3DShadowGeometryManager = NEW W3DShadowGeometryManager;
 
@@ -4156,8 +4215,13 @@ void W3DVolumetricShadowManager::ReleaseResources()
 		shadowIndexBufferD3D->Release();
 	if (shadowVertexBufferD3D)
 		shadowVertexBufferD3D->Release();
+	if (m_stencilQuadVB)
+		m_stencilQuadVB->Release();
 	shadowIndexBufferD3D=nullptr;
 	shadowVertexBufferD3D=nullptr;
+	m_stencilQuadVB=nullptr;
+	m_stencilQuadW=-1;
+	m_stencilQuadH=-1;
 	s_shadowVbDiscardEpoch++;
 	if (!s_shadowVbDiscardEpoch) s_shadowVbDiscardEpoch = 1;
 	s_shadowIbDiscardEpoch++;

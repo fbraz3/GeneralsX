@@ -90,6 +90,13 @@ protected:
 		W3DVolumetricShadow *m_shadowList;
 		W3DVolumetricShadowRenderTask *m_dynamicShadowVolumesToRender;
 		W3DShadowGeometryManager *m_W3DShadowGeometryManager;
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Reusable dynamic VB for fullscreen stencil shadow quad (replaces DrawPrimitiveUP).
+		IDirect3DVertexBuffer8 *m_stencilQuadVB;
+		Int m_stencilQuadX;
+		Int m_stencilQuadY;
+		Int m_stencilQuadW;
+		Int m_stencilQuadH;
+		DWORD m_stencilQuadColor;
 };
 
 extern W3DVolumetricShadowManager *TheW3DVolumetricShadowManager;

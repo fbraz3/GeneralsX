@@ -2264,24 +2264,27 @@ void DX8Wrapper::Clear(bool clear_color, bool clear_z_stencil, const Vector3 &co
 								_PresentParameters.AutoDepthStencilFormat == D3DFMT_D24S8 ||
 								_PresentParameters.AutoDepthStencilFormat == D3DFMT_D24X4S4);*/
 	bool has_stencil=false;
-	IDirect3DSurface8* depthbuffer;
-
-	_Get_D3D_Device8()->GetDepthStencilSurface(&depthbuffer);
-	DX8_RECORD_DX8_CALLS();
-
-	if (depthbuffer)
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Only query depth-stencil surface descriptor when clearing depth/stencil.
+	if (clear_z_stencil)
 	{
-		D3DSURFACE_DESC desc;
-		depthbuffer->GetDesc(&desc);
-		has_stencil=
-		(
-			desc.Format==D3DFMT_D15S1 ||
-			desc.Format==D3DFMT_D24S8 ||
-			desc.Format==D3DFMT_D24X4S4
-		);
+		IDirect3DSurface8* depthbuffer = nullptr;
+		_Get_D3D_Device8()->GetDepthStencilSurface(&depthbuffer);
+		DX8_RECORD_DX8_CALLS();
 
-		// release ref
-		depthbuffer->Release();
+		if (depthbuffer)
+		{
+			D3DSURFACE_DESC desc;
+			depthbuffer->GetDesc(&desc);
+			has_stencil=
+			(
+				desc.Format==D3DFMT_D15S1 ||
+				desc.Format==D3DFMT_D24S8 ||
+				desc.Format==D3DFMT_D24X4S4
+			);
+
+			// release ref
+			depthbuffer->Release();
+		}
 	}
 
 	DWORD flags = 0;

@@ -32,6 +32,7 @@
 #include "WW3D2/streak.h"
 #include "WW3D2/rinfo.h"
 #include "WWLib/bittype.h"
+#include <unordered_map>
 
 class W3DTerrainParticles;
 class TextureAtlasClass;
@@ -75,4 +76,11 @@ private:
 	ShaderClass m_batchShader;									///< the shader used for batched particle draws
 	Bool m_readyToRender;											///< if true, it is OK to render
 	ParticleSystemInfo::ParticleAlignmentType m_batchParticleAlignment;
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Cache resolved particle asset textures per template to avoid per-frame asset manager string lookups.
+	struct CachedParticleTexture
+	{
+		AsciiString name;
+		RefCountPtr<TextureClass> texture;
+	};
+	std::unordered_map<const ParticleSystemTemplate *, CachedParticleTexture> m_particleTextureCache;
 };
