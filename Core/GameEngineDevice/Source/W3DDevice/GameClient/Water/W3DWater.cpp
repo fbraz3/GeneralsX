@@ -33,6 +33,7 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 
 #include "W3DDevice/GameClient/W3DWater.h"
+#include <cmath>
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
 #include "W3DDevice/GameClient/W3DWaterTracks.h"
@@ -2305,7 +2306,7 @@ void WaterRenderObjClass::renderSkyBody(Matrix3D *mat)
 void WaterRenderObjClass::renderWaterMesh()
 {
 
-	if (!m_doWaterGrid)
+	if (!m_doWaterGrid || !m_meshData || !m_vertexBufferD3D || m_gridCellsX <= 0 || m_gridCellsY <= 0)
 		return;	//the water grid is disabled.
 
 	//According to Nvidia there's a D3D bug that happens if you don't start with a
@@ -2381,7 +2382,7 @@ void WaterRenderObjClass::renderWaterMesh()
 	diffuse |= alpha<<24;
 
 	//I pulled some of these constants out of the loops for speed:
-	Real uvCosScale=0.02*cos(3*m_riverVOrigin);
+	Real uvCosScale = 0.02f * std::cosf(3.0f * m_riverVOrigin);
 	Real sinOffset=25*m_riverVOrigin;
 	Real originScale=m_riverVOrigin/vScale;
 	Real bumpSizeDiv=cellSizeY/BUMP_SIZE;

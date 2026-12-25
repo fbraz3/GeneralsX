@@ -36,6 +36,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "mapper.h"
+#include <cmath>
 #include "ww3d.h"
 #include "WWLib/INI.h"
 #include "WWLib/chunkio.h"
@@ -370,8 +371,8 @@ void RotateTextureMapperClass::Calculate_Texture_Matrix(Matrix4x4 &tex_matrix)
 
 	// Set up the rotation matrix
 	float c,s;
-	c=WWMath::Cosf_Legacy(CurrentAngle);
-	s=WWMath::Sinf_Legacy(CurrentAngle);
+	c=std::cosf(CurrentAngle);
+	s=std::sinf(CurrentAngle);
 	tex_matrix.Make_Identity();
 
 	// subtract center

@@ -2422,13 +2422,8 @@ void DX8Wrapper::Draw_Sorting_IB_VB(
 		VertexFormatXYZNDUV2* src = static_cast<SortingVertexBufferClass*>(render_state.vertex_buffers[0])->VertexBuffer;
 		VertexFormatXYZNDUV2* dest= lock.Get_Formatted_Vertex_Array();
 		src += render_state.vba_offset + render_state.index_base_offset + min_vertex_index;
-		unsigned  size = dyn_vb_access.FVF_Info().Get_FVF_Size()*vertex_count/sizeof(unsigned);
-		unsigned *dest_u =(unsigned*) dest;
-		unsigned *src_u = (unsigned*) src;
-
-		for (unsigned i=0;i<size;++i) {
-			*dest_u++=*src_u++;
-		}
+		// GeneralsX @performance Mr. Meeseeks 25/12/2026 Replace manual 4-byte copy loop with memcpy.
+		memcpy(dest, src, static_cast<size_t>(dyn_vb_access.FVF_Info().Get_FVF_Size()) * vertex_count);
 	}
 
 	DX8CALL(SetStreamSource(
