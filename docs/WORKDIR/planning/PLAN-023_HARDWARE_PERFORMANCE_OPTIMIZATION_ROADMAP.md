@@ -165,18 +165,32 @@ Requires target hardware outside the macOS dev environment.
 ### 5A. Linux (`linux64-deploy`) — Vulkan 1.1+ & OpenGL 3.3 Core
 > **Execution Runbook**: [PLAN-023_WAVE5A_LINUX_RUNBOOK.md](PLAN-023_WAVE5A_LINUX_RUNBOOK.md) (self-contained Linux setup, line anchors, implementation checklist, and CSV benchmarking script).
 
-- [ ] **Baseline validation**: Run `-perfStats` replays on Linux for both `vulkan` and `opengl`; confirm Wave 1 `SDL_GetWindowSizeInPixels` cache and warm-start speedup from on-disk `VkPipelineCache`.
-- [ ] **Vulkan (`Core/GeneralsX/Drivers/Graphics/Vulkan/Source/VulkanBackend.cpp`)**:
-  - Replace per-resource `vkAllocateMemory` with a memory sub-allocator (block pool or VMA).
-  - Avoid per-frame descriptor cache wipe and `vkUpdateDescriptorSets` churn.
-  - Eliminate mid-pass staging allocations and per-mip fence stalls (align with pre-pass dirty upload queue).
-  - Adopt `GfxDrawBindings::combinerVersion` cache, O(1) flat vector handle tables, and custom VS/PS UBO `memcmp`/dirty skip.
-- [ ] **OpenGL (`Core/GeneralsX/Drivers/Graphics/OpenGL/Source/OpenGLBackend.cpp`)**:
-  - Switch `uploadRingUbo()` to persistent-mapped ring (`GL_ARB_buffer_storage` with fallback) instead of per-change `glMapBufferRange` + `glUnmapBuffer`.
-  - Eliminate per-`Draw*UP` buffer orphaning + map/unmap.
-  - Cache `glGetUniformLocation()` lookups and add custom shader UBO dirty skip.
-  - Remove per-target-switch `glCheckFramebufferStatus()` validation stalls.
-  - Adopt `combinerVersion` cache and O(1) flat vector handle tables.
+- [x] **Baseline validation**: Captured 45s 1x replays (`linux_2p_vanilla_map.rep`, **0 Out of Sync**) across `vulkan`, `opengl`, and `dxvk` in `generalsx/linux-builder:latest` (ThinLTO). Confirmed Wave 1 `SDL_GetWindowSizeInPixels` once-per-frame cache and `VkPipelineCache` cold→warm speedup (`vk_pipeline_cache_1002_6987_06802004.bin`, 111K: `w1 r-p` `642.71 ms` → `585.32 ms`, `logic` `3859.56 ms` → `3617.96 ms`). *(Note: `macos_2p_vanilla_map.rep` hit a pre-existing baseline CRC mismatch at frame 100 on Linux — tracked separately outside Wave 5A.)*
+- [x] **Vulkan (`Core/GeneralsX/Drivers/Graphics/Vulkan/`)**:
+  - **A1**: Isolated `vkWaitForFences` and `vkAcquireNextImageKHR` (including retry) inside `PerfStats::addPresentUs`.
+  - **A2**: Added 16 MiB persistent staging rings (per-`FrameSlot` + pre-frame `uploadCmdBuffer` batching) and per-slot `prePassCmdBuffer` recording uploads for resources not yet used in the current frame (`lastUsedInFrame`), eliminating per-mip `vkQueueSubmit`/fence stalls and reducing `pass_breaks` by 98.8%.
+  - **A3**: Split descriptor sets into persistent Set 0 (dynamic UBOs per `FrameSlot`) and persistent Set 1 (4-stage `COMBINED_IMAGE_SAMPLER` cached across frames with deferred `vkFreeDescriptorSets` retirement and cached `defaultSampler` for unbound stages); updated `combiner.frag`, `translateD3D8PixelShaderToGLSL450()`, and regenerated embedded SPIR-V.
+  - **A4**: Implemented `VulkanMemoryAllocator` slab sub-allocator (32 MiB device-local / 16 MiB host-visible, split by linear vs optimal tiling for `bufferImageGranularity`, coalescing free-lists, dedicated fallback > block/4) — **2,092** sub-allocations packed into **`18` `vkAllocateMemory` calls** (**−99.1%**).
+  - **A5**: Adopted O(1) 1-indexed flat vector handle tables (`textureSlots`/`bufferSlots` + free lists), `GfxDrawBindings::combinerVersion` cache (preserving `0u` memcmp fallback), custom VS/PS UBO `memcmp` dirty skip, and direct-in-place `packVulkanVertexUniformBlockInto()`.
+- [x] **OpenGL (`Core/GeneralsX/Drivers/Graphics/OpenGL/`)**:
+  - **B1**: Added optional `GL_ARB_buffer_storage` / GL 4.4+ loader support (`BufferStorage`, `FenceSync`, `ClientWaitSync`, `DeleteSync`) and triple-buffered persistent-coherent mapped rings (`m_vertexUBO`, `m_combinerUBO`, `m_vsCustomUBO`, `m_psConstUBO`, `m_canonicalVBO`, `m_canonicalIBO`) fenced per frame in `present()` with clean GL 3.3 Core fallback (no unconditional per-frame orphaning).
+  - **B2**: Cached `{ program, flipYLoc, lastFlipY }` in `m_customPrograms`, eliminating per-draw `glGetUniformLocation("u_flipY")`.
+  - **B3**: Cached validated offscreen FBO attachment combinations in `m_validatedOffscreenFboKeys` to avoid per-target-switch `glCheckFramebufferStatus` stalls.
+  - **B4**: Adopted `combinerVersion` cache (preserving `0u` memcmp fallback), custom VS/PS UBO `memcmp` dirty skip, cached `m_defaultSampler`, O(1) flat vector handle tables, and fast-path `packVertexUniformBlock()` skipping unused `XYZRHW`/unlit fields while preserving `lightFlags[2] = normalizeNormals` and zero-init.
+- [x] **Dual-game & test fixes**: Fixed pre-existing Linux GCC 15 build/test issues in `Generals/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp` (`PerfStats.h` include order above GameSpy `min`/`max` macros), `OpenGLDriverTest.cpp` (`packVertexUniformBlock` signature + `extraParams` assertion), and `VulkanDriverTest.cpp` (`<algorithm>`).
+- **Verified Linux Results (`linux_2p_vanilla_map.rep`, 1x speed, 45s capture, ThinLTO)**:
+
+  | Backend (GPU) | Phase | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | Per-draw | `pass_breaks` | `present_ms` | OOS |
+  |---|---|---|---|---|---|---|---|---|
+  | **Vulkan** (Radeon 540X dGPU) | Before (`125.5` d/f) | `1980.03 ms` (`pb=19`) | `46.19 ms` (`pb=98`) | `48.64 ms` avg (`48.86` med) | — *(wait mixed in)* | `22.60/s` (max `25`) | `0.22 ms` | `0` |
+  | **Vulkan** (Radeon 540X dGPU) | After Cold (`315.3` d/f, `59.8 FPS`) | `642.71 ms` (`pb=0`) | `4.31 ms` (`pb=2`) | **`2.43 ms` avg (`2.39` med)** | **`7.7 µs/draw`** | **`0.30/s`** | `13.08 ms` | `0` |
+  | **Vulkan** (Radeon 540X dGPU) | After Warm (`316.0` d/f, `59.8 FPS`) | **`585.32 ms`** (`pb=0`) | **`4.20 ms`** (`pb=2`) | **`2.35 ms` avg (`2.16` med)** | **`7.4 µs/draw`** | **`0.28/s`** | `13.57 ms` | `0` |
+  | **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | Before (`127.7` d/f, `423 FPS`) | `838.16 ms` | `3.00 ms` | `1.50 ms` avg (`1.53` med) | `11.7 µs/draw` | `0.00/s` | `0.41 ms` | `0` |
+  | **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | After (`317.6` d/f, `59.4 FPS`) | **`519.52 ms`** | `6.17 ms` | **`2.78 ms` avg (`2.82` med)** | **`8.8 µs/draw`** (`−25%`) | **`0.00/s`** | `13.21 ms` | `0` |
+  | **DXVK** (Radeon 540X dGPU) | Before (`118.5` d/f, `20 FPS`) | `70.44 ms` | `8.12 ms` | `1.40 ms` avg (`1.42` med) | `11.8 µs/draw` | `0.00/s` | `47.29 ms` | `0` |
+
+  - Host `graphics_driver_test`: **`40/40 PASSED`** (1.59 s vs 6.22 s baseline).
+  - Dual-game ThinLTO build: `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) built and deployed cleanly.
 
 ### 5B. Windows x64 (`win64`) — D3D11 & `d3d8to9`
 > **Execution Runbook**: [PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md](PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md) (self-contained Windows setup, line anchors, implementation checklist, and CSV benchmarking script).

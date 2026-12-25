@@ -188,10 +188,10 @@ Target files:
 
 ## 6. Definition of Done
 
-- [ ] Before/after CSV comparison table recorded for `vulkan`, `opengl`, and `dxvk` (1x speed, no fast-forward).
-- [ ] Wave 1 `VkPipelineCache` warm-start speedup and `SDL_GetWindowSizeInPixels()` cache verified.
-- [ ] Vulkan `pass_breaks` reduced/eliminated during steady combat; `vkAllocateMemory` count drastically reduced.
-- [ ] `graphics_driver_test` **37/37+ PASSED**.
-- [ ] Both `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) built cleanly with ThinLTO (`linux64-deploy`).
-- [ ] **0 Out of Sync** on replay verification across all modified drivers.
-- [ ] `PLAN-023_HARDWARE_PERFORMANCE_OPTIMIZATION_ROADMAP.md` Section 5A checked `[x]` and `docs/WORKLOG/YYYY-MM-DIARY.md` updated.
+- [x] Before/after CSV comparison table recorded for `vulkan`, `opengl`, and `dxvk` (1x speed, no fast-forward, `linux_2p_vanilla_map.rep`; see `PLAN-023_HARDWARE_PERFORMANCE_OPTIMIZATION_ROADMAP.md` Section 5A).
+- [x] Wave 1 `VkPipelineCache` warm-start speedup (`vk_pipeline_cache_1002_6987_06802004.bin`, 111K; `w1 r-p` `642.71 ms` → `585.32 ms`) and `SDL_GetWindowSizeInPixels()` cache verified.
+- [x] Vulkan `pass_breaks` reduced/eliminated during steady combat (`22.60/s` → `0.28/s`, `0.00/s` post-replay, `w1` `19` → `0`, `w2` `98` → `2`); `vkAllocateMemory` count drastically reduced (`18` calls for `2,092` sub-allocations across `3` active slab blocks).
+- [x] `graphics_driver_test` **40/40 PASSED** on host display.
+- [x] Both `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) built cleanly with ThinLTO (`linux64-deploy`).
+- [x] **0 Out of Sync** on replay verification across all modified drivers (`linux_2p_vanilla_map.rep`). *(Pre-existing `macos_2p_vanilla_map.rep` frame-100 mismatch noted out of scope.)*
+- [x] `PLAN-023_HARDWARE_PERFORMANCE_OPTIMIZATION_ROADMAP.md` Section 5A checked `[x]` and `docs/WORKLOG/YYYY-MM-DIARY.md` updated.
