@@ -337,14 +337,24 @@ public:
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC *desc) override;
 
 	const uint8_t *data() const { return m_data.data(); }
-	UINT size() const { return static_cast<UINT>(m_data.size()); }
+	bool hasCpuMirror() const { return !m_data.empty(); }
+	UINT size() const { return m_size; }
 	DWORD fvf() const { return m_fvf; }
 	RHI::BufferHandle ensureGpuBuffer();
 
 private:
+	void ensureCpuMirror()
+	{
+		if (m_data.empty() && m_size > 0u)
+		{
+			m_data.resize(m_size);
+		}
+	}
+
 	ULONG m_refs = 1;
 	D3D8Device *m_device;
 	std::vector<uint8_t> m_data;
+	UINT m_size = 0;
 	DWORD m_usage;
 	DWORD m_fvf;
 	D3DPOOL m_pool;
@@ -379,14 +389,24 @@ public:
 	HRESULT STDMETHODCALLTYPE GetDesc(D3DINDEXBUFFER_DESC *desc) override;
 
 	const uint8_t *data() const { return m_data.data(); }
-	UINT size() const { return static_cast<UINT>(m_data.size()); }
+	bool hasCpuMirror() const { return !m_data.empty(); }
+	UINT size() const { return m_size; }
 	D3DFORMAT format() const { return m_format; }
 	RHI::BufferHandle ensureGpuBuffer();
 
 private:
+	void ensureCpuMirror()
+	{
+		if (m_data.empty() && m_size > 0u)
+		{
+			m_data.resize(m_size);
+		}
+	}
+
 	ULONG m_refs = 1;
 	D3D8Device *m_device;
 	std::vector<uint8_t> m_data;
+	UINT m_size = 0;
 	DWORD m_usage;
 	D3DFORMAT m_format;
 	D3DPOOL m_pool;
@@ -626,6 +646,7 @@ public:
 	const RHI::GfxAdapterInfo &adapterInfo() const;
 	void queueDirtyTexture(D3D8Texture *texture);
 	void untrackDirtyTexture(D3D8Texture *texture);
+	std::vector<uint8_t> &scratchRgba() { return m_scratchRgba; }
 
 private:
 	friend class D3D8Direct3D;
@@ -778,6 +799,7 @@ private:
 	mutable bool m_combinerDirty = true;
 	bool m_inRenderPass = false;
 	std::vector<D3D8Texture *> m_dirtyTextures;
+	std::vector<uint8_t> m_scratchRgba;
 };
 
 class D3D8Direct3D final : public IDirect3D8
@@ -1371,7 +1393,8 @@ HRESULT D3D8Device::CopyRects(IDirect3DSurface8 *sourceInterface, const RECT *so
 				{
 					return true;
 				}
-				std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
+				std::vector<uint8_t> &rgba = m_scratchRgba;
+				rgba.resize(static_cast<size_t>(w) * h * 4u);
 				if (!m_backend->readbackTexture(srcHandle, srcMip, &rect, rgba.data(), w * 4u))
 				{
 					return false;
@@ -1484,7 +1507,8 @@ HRESULT D3D8Device::GetFrontBuffer(IDirect3DSurface8 *destSurface)
 		return D3D_OK;
 	}
 	const RHI::GfxRect rect = { 0u, 0u, w, h };
-	std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4u);
+	std::vector<uint8_t> &rgba = m_scratchRgba;
+	rgba.resize(static_cast<size_t>(w) * h * 4u);
 	if (!m_backend->readbackTexture(RHI::kInvalidTexture, 0u, &rect, rgba.data(), w * 4u))
 	{
 		return D3DERR_INVALIDCALL;
@@ -4107,6 +4131,10 @@ HRESULT D3D8Device::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT 
 		}
 	}
 
+	if (!m_vertexBuffer->hasCpuMirror())
+	{
+		return D3DERR_INVALIDCALL;
+	}
 	return draw(type, m_vertexBuffer->data() + offset, count, m_vertexStride, nullptr, D3DFMT_UNKNOWN, count, 0);
 }
 
@@ -4139,7 +4167,7 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 		uint32_t effectiveIdxStart = startIndex;
 		uint32_t effectiveIdxCount = indexCount;
 
-		if (type == D3DPT_TRIANGLEFAN)
+		if (type == D3DPT_TRIANGLEFAN && m_indexBuffer->hasCpuMirror())
 		{
 			const uint8_t *rawIdxBytes = m_indexBuffer->data() + indexOffset;
 			m_scratchIndices.resize(static_cast<size_t>(primitiveCount) * 3u);
@@ -4204,6 +4232,10 @@ HRESULT D3D8Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT minIndex, U
 		}
 	}
 
+	if (!m_vertexBuffer->hasCpuMirror() || !m_indexBuffer->hasCpuMirror())
+	{
+		return D3DERR_INVALIDCALL;
+	}
 	return draw(type, m_vertexBuffer->data() + vertexOffset, vertexCount, m_vertexStride, m_indexBuffer->data() + indexOffset, m_indexBuffer->format(), indexCount, minIndex);
 }
 
@@ -4410,11 +4442,16 @@ HRESULT D3D8Device::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT minVertex
 
 D3D8VertexBuffer::D3D8VertexBuffer(D3D8Device *device, UINT length, DWORD usage, DWORD fvf, D3DPOOL pool) :
 	m_device(device),
-	m_data(length),
+	m_size(length),
 	m_usage(usage),
 	m_fvf(fvf),
 	m_pool(pool)
 {
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Defer CPU shadow mirror allocation for GPU-direct-mapped dynamic vertex buffers.
+	if ((m_usage & D3DUSAGE_DYNAMIC) == 0 || !m_device->adapterInfo().supportsGpuFixedFunction)
+	{
+		m_data.resize(length);
+	}
 	m_device->AddRef();
 }
 
@@ -4460,11 +4497,11 @@ HRESULT D3D8VertexBuffer::GetDevice(IDirect3DDevice8 **device)
 
 HRESULT D3D8VertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 {
-	if (!data || offset > m_data.size() || (size && static_cast<size_t>(offset) + size > m_data.size()))
+	if (!data || offset > m_size || (size && static_cast<size_t>(offset) + size > m_size))
 	{
 		return D3DERR_INVALIDCALL;
 	}
-	const UINT lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
+	const UINT lockSize = size ? size : (m_size - offset);
 	m_locked = true;
 	m_directMapped = false;
 	m_lockOffset = offset;
@@ -4480,7 +4517,7 @@ HRESULT D3D8VertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 			RHI::GfxBufferDesc desc;
 			desc.type = RHI::GfxBufferType::Vertex;
 			desc.usage = RHI::GfxBufferUsage::Dynamic;
-			desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+			desc.sizeBytes = m_size;
 			m_gpuBuffer = m_device->backend()->createBuffer(desc);
 		}
 		if (m_gpuBuffer != RHI::kInvalidBuffer)
@@ -4494,6 +4531,7 @@ HRESULT D3D8VertexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 			}
 		}
 	}
+	ensureCpuMirror();
 	*data = m_data.data() + offset;
 	return D3D_OK;
 }
@@ -4520,15 +4558,16 @@ HRESULT D3D8VertexBuffer::Unlock()
 				RHI::GfxBufferDesc desc;
 				desc.type = RHI::GfxBufferType::Vertex;
 				desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
-				desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+				desc.sizeBytes = m_size;
 				m_gpuBuffer = m_device->backend()->createBuffer(desc);
 			}
 			if (m_gpuBuffer != RHI::kInvalidBuffer)
 			{
 				GeneralsX::Diagnostics::PerfStats::incBufferUpload();
-				if (newlyCreated && (m_lockOffset != 0u || m_lockSize != m_data.size()))
+				if (newlyCreated && (m_lockOffset != 0u || m_lockSize != m_size))
 				{
-					m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+					ensureCpuMirror();
+					m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), m_size, RHI::GfxBufferUpdateMode::Default);
 				}
 				else if (m_lockSize > 0u)
 				{
@@ -4551,18 +4590,19 @@ RHI::BufferHandle D3D8VertexBuffer::ensureGpuBuffer()
 	{
 		return m_gpuBuffer;
 	}
-	if (!m_device->adapterInfo().supportsGpuFixedFunction || m_data.empty())
+	if (!m_device->adapterInfo().supportsGpuFixedFunction || m_size == 0u)
 	{
 		return RHI::kInvalidBuffer;
 	}
+	ensureCpuMirror();
 	RHI::GfxBufferDesc desc;
 	desc.type = RHI::GfxBufferType::Vertex;
 	desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
-	desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+	desc.sizeBytes = m_size;
 	m_gpuBuffer = m_device->backend()->createBuffer(desc);
 	if (m_gpuBuffer != RHI::kInvalidBuffer)
 	{
-		m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+		m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), m_size, RHI::GfxBufferUpdateMode::Default);
 	}
 	return m_gpuBuffer;
 }
@@ -4575,7 +4615,7 @@ HRESULT D3D8VertexBuffer::GetDesc(D3DVERTEXBUFFER_DESC *desc)
 	desc->Type = D3DRTYPE_VERTEXBUFFER;
 	desc->Usage = m_usage;
 	desc->Pool = m_pool;
-	desc->Size = static_cast<UINT>(m_data.size());
+	desc->Size = m_size;
 	desc->FVF = m_fvf;
 	return D3D_OK;
 }
@@ -4586,11 +4626,16 @@ HRESULT D3D8VertexBuffer::GetDesc(D3DVERTEXBUFFER_DESC *desc)
 
 D3D8IndexBuffer::D3D8IndexBuffer(D3D8Device *device, UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool) :
 	m_device(device),
-	m_data(length),
+	m_size(length),
 	m_usage(usage),
 	m_format(format),
 	m_pool(pool)
 {
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Defer CPU shadow mirror allocation for GPU-direct-mapped dynamic index buffers.
+	if ((m_usage & D3DUSAGE_DYNAMIC) == 0 || !m_device->adapterInfo().supportsGpuFixedFunction)
+	{
+		m_data.resize(length);
+	}
 	m_device->AddRef();
 }
 
@@ -4636,11 +4681,11 @@ HRESULT D3D8IndexBuffer::GetDevice(IDirect3DDevice8 **device)
 
 HRESULT D3D8IndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 {
-	if (!data || offset > m_data.size() || (size && static_cast<size_t>(offset) + size > m_data.size()))
+	if (!data || offset > m_size || (size && static_cast<size_t>(offset) + size > m_size))
 	{
 		return D3DERR_INVALIDCALL;
 	}
-	const UINT lockSize = size ? size : static_cast<UINT>(m_data.size() - offset);
+	const UINT lockSize = size ? size : (m_size - offset);
 	m_locked = true;
 	m_directMapped = false;
 	m_lockOffset = offset;
@@ -4656,7 +4701,7 @@ HRESULT D3D8IndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 			RHI::GfxBufferDesc desc;
 			desc.type = RHI::GfxBufferType::Index;
 			desc.usage = RHI::GfxBufferUsage::Dynamic;
-			desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+			desc.sizeBytes = m_size;
 			m_gpuBuffer = m_device->backend()->createBuffer(desc);
 		}
 		if (m_gpuBuffer != RHI::kInvalidBuffer)
@@ -4670,6 +4715,7 @@ HRESULT D3D8IndexBuffer::Lock(UINT offset, UINT size, BYTE **data, DWORD flags)
 			}
 		}
 	}
+	ensureCpuMirror();
 	*data = m_data.data() + offset;
 	return D3D_OK;
 }
@@ -4696,15 +4742,16 @@ HRESULT D3D8IndexBuffer::Unlock()
 				RHI::GfxBufferDesc desc;
 				desc.type = RHI::GfxBufferType::Index;
 				desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
-				desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+				desc.sizeBytes = m_size;
 				m_gpuBuffer = m_device->backend()->createBuffer(desc);
 			}
 			if (m_gpuBuffer != RHI::kInvalidBuffer)
 			{
 				GeneralsX::Diagnostics::PerfStats::incBufferUpload();
-				if (newlyCreated && (m_lockOffset != 0u || m_lockSize != m_data.size()))
+				if (newlyCreated && (m_lockOffset != 0u || m_lockSize != m_size))
 				{
-					m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+					ensureCpuMirror();
+					m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), m_size, RHI::GfxBufferUpdateMode::Default);
 				}
 				else if (m_lockSize > 0u)
 				{
@@ -4727,18 +4774,19 @@ RHI::BufferHandle D3D8IndexBuffer::ensureGpuBuffer()
 	{
 		return m_gpuBuffer;
 	}
-	if (!m_device->adapterInfo().supportsGpuFixedFunction || m_data.empty())
+	if (!m_device->adapterInfo().supportsGpuFixedFunction || m_size == 0u)
 	{
 		return RHI::kInvalidBuffer;
 	}
+	ensureCpuMirror();
 	RHI::GfxBufferDesc desc;
 	desc.type = RHI::GfxBufferType::Index;
 	desc.usage = (m_usage & D3DUSAGE_DYNAMIC) ? RHI::GfxBufferUsage::Dynamic : RHI::GfxBufferUsage::Static;
-	desc.sizeBytes = static_cast<uint32_t>(m_data.size());
+	desc.sizeBytes = m_size;
 	m_gpuBuffer = m_device->backend()->createBuffer(desc);
 	if (m_gpuBuffer != RHI::kInvalidBuffer)
 	{
-		m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), static_cast<uint32_t>(m_data.size()), RHI::GfxBufferUpdateMode::Default);
+		m_device->backend()->updateBuffer(m_gpuBuffer, 0u, m_data.data(), m_size, RHI::GfxBufferUpdateMode::Default);
 	}
 	return m_gpuBuffer;
 }
@@ -4751,7 +4799,7 @@ HRESULT D3D8IndexBuffer::GetDesc(D3DINDEXBUFFER_DESC *desc)
 	desc->Type = D3DRTYPE_INDEXBUFFER;
 	desc->Usage = m_usage;
 	desc->Pool = m_pool;
-	desc->Size = static_cast<UINT>(m_data.size());
+	desc->Size = m_size;
 	return D3D_OK;
 }
 
@@ -4963,7 +5011,7 @@ bool D3D8Texture::upload()
 		}
 	}
 
-	std::vector<uint8_t> rgba;
+	std::vector<uint8_t> &rgba = m_device->scratchRgba();
 	for (UINT levelIndex = 0; levelIndex < m_levels.size(); ++levelIndex)
 	{
 		if (!fullUpload && !m_dirtyLevels[levelIndex])

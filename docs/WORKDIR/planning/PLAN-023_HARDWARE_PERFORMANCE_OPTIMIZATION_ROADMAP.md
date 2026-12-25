@@ -94,7 +94,7 @@ All Waves 0 through 3.5 are implemented, built with `-O3`, verified by unit test
 Ordered by estimated ROI across macOS, Linux, Windows, and WebAssembly.
 
 ### 4.1 `W3DTreeBuffer::drawModelShadows()` Caching / Shader Projection
-- [ ] **Files**: `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp`
+- [x] **Files**: `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp` *(Wave 4A: cached terrain-projected `VertexFormatXYZNDUV2` per mesh keyed by transform, `baseZ`, sun stretch, and terrain object; `memcpy` on hit)*
 - **Problem**: `m_shadowsForProps` defaults to `TRUE`. Every frame, CPU transforms every prop/tree shadow vertex and calls `getHeightMapHeight()` per vertex into DynamicVB/IB per texture, plus triggers up to 3x `Invalidate_Cached_Render_States()`.
 - **Proposed Fix**: Cache projected shadow geometry per tree/prop chunk (invalidating only on terrain height change, sun direction change, or tree add/remove) or offload projection to a vertex shader; remove redundant cache invalidations when using cached `DX8Wrapper` setters.
 - **Verification**: Compare `render_ms` in dense-tree skirmish maps via `-perfStats` and confirm identical shadow visuals.
@@ -118,19 +118,22 @@ Ordered by estimated ROI across macOS, Linux, Windows, and WebAssembly.
 - **Verification**: Replay benchmark before/after + cross-platform determinism check (no FMA contraction introduced by LTO).
 
 ### 4.5 Reduce POSIX `CriticalSection` / `GameMemory` / String Lock Overhead
-- [ ] **Files**: `Core/GeneralsX/CompatLib/Include/threads_compat.h`, `Generals{,MD}/Code/GameEngine/Include/Common/CriticalSection.h`, `Core/GameEngine/Source/Common/System/GameMemory.cpp`
+- [x] **Files**: `Core/GeneralsX/CompatLib/Include/threads_compat.h`, `Generals{,MD}/Code/GameEngine/Include/Common/CriticalSection.h` *(Wave 4A: simplified POSIX `CRITICAL_SECTION` to rely directly on `PTHREAD_MUTEX_RECURSIVE` removing `pthread_self()` and fixing skipped intermediate unlocks; removed `virtual` destructors on `CriticalSection` and `ScopedCriticalSection`)*
+- [ ] **Remaining**: Audit single-lock / non-recursive fast paths in `GameMemory.cpp` (`DynamicMemoryAllocator`) and profile string lock contention under Tracy.
 - **Problem**: POSIX `CriticalSection` uses `PTHREAD_MUTEX_RECURSIVE` + `pthread_self()`, `ScopedCriticalSection` has a `virtual` destructor, and `DynamicMemoryAllocator` nests two critical sections per alloc/free. `AsciiString`/`UnicodeString` also lock on mutations.
 - **Proposed Fix**: Remove the unnecessary `virtual` destructor on `ScopedCriticalSection`, audit single-lock or non-recursive fast paths in `DynamicMemoryAllocator`, and profile lock contention under Tracy before altering string ownership semantics.
 - **Verification**: Thread-safety sanity check (audio + main thread + loader) + Tracy lock-wait reduction.
 
 ### 4.6 True Dirty-Rect Texture Uploads (`W3DShroud` + `D3D8Texture`)
-- [ ] **Files**: `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp`, `Core/GeneralsX/Drivers/Graphics/Common/Source/D3D8Frontend.cpp`
+- [x] **W3DShroud** (`Generals{,MD}/Code/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DShroud.{h,cpp}`): *(Wave 4A: dirty cell bounds `m_dirtyMinX/Y..m_dirtyMaxX/Y` locking/copying only changed sub-rect when `!m_clearDstTexture`)*
+- [ ] **Remaining**: Propagate dirty sub-rects through `D3D8Texture::UnlockRect()` to backend `replaceRegion` / `TexSubImage2D` / `UpdateSubresource` paths.
+- **Files**: `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp`, `Core/GeneralsX/Drivers/Graphics/Common/Source/D3D8Frontend.cpp`
 - **Problem**: Wave 2 skips unchanged shroud frames entirely, but when any cell updates (e.g., moving units), `W3DShroud` still locks and copies the entire map texture, and `D3D8Texture::UnlockRect()` marks the entire mip dirty.
 - **Proposed Fix**: Track dirty row/rect bounds (`minY..maxY` / `RECT`) in `W3DShroud` and propagate locked sub-rects through `D3D8Texture` to backend `replaceRegion` / `TexSubImage2D` / `UpdateSubresource` paths.
 - **Verification**: Lower texture upload byte volume during unit scouting/movement with zero shroud artifacts.
 
 ### 4.7 Eliminate Redundant CPU Mirrors & Temporary Allocations in `D3D8Frontend`
-- [ ] **Files**: `Core/GeneralsX/Drivers/Graphics/Common/Source/D3D8Frontend.cpp`
+- [x] **Files**: `Core/GeneralsX/Drivers/Graphics/Common/Source/D3D8Frontend.cpp` *(Wave 4A: lazy `m_data` mirror on `D3DUSAGE_DYNAMIC` VB/IBs with `m_size` + `hasCpuMirror()` guards; reusable `D3D8Device::m_scratchRgba` across `D3D8Texture::upload()`, `CopyRects()`, and `GetFrontBuffer()`)*
 - **Problem**:
   - `D3D8VertexBuffer` and `D3D8IndexBuffer` unconditionally allocate `m_data(length)` even for `D3DUSAGE_DYNAMIC` buffers in `m_directMapped` mode.
   - `CopyRects` and `GetFrontBuffer` allocate a fresh `std::vector<uint8_t> rgba(w * h * 4)` per readback rect.
@@ -138,14 +141,16 @@ Ordered by estimated ROI across macOS, Linux, Windows, and WebAssembly.
 - **Verification**: Lower RSS memory usage and zero regressions in `graphics_driver_test`.
 
 ### 4.8 Residual W3D / WW3D2 Pipeline Cleanup
-- [ ] **`W3DVolumetricShadow::renderStencilShadows()`** (`Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp`): replace the fullscreen `DrawPrimitiveUP` quad with a static VB.
+- [x] **`W3DVolumetricShadow::renderStencilShadows()`** (`Generals{,MD}/Code/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.{h,cpp}`): *(Wave 4A: replaced fullscreen `DrawPrimitiveUP` quad with lazily-created cached dynamic VB `m_stencilQuadVB`)*
 - [ ] **`W3DWater::renderWaterMesh()`** (`Core/GameEngineDevice/Source/W3DDevice/GameClient/Water/W3DWater.cpp`): skip CPU wave vertex rebuilds and shader cache invalidation when water mesh is off-screen or unchanged.
-- [ ] **`W3DParticleSys.cpp`** (`Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DParticleSys.cpp`): cache resolved texture pointers and atlas handles on the particle system template/instance instead of calling `Get_Texture(name)` + `Find_Or_Insert()` per visible system every frame.
-- [ ] **`dx8wrapper.cpp`** (`Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp`): cache depth-stencil presence instead of querying `GetDepthStencilSurface()` + `GetDesc()` on every `Clear()`; review `Draw_Sorting_IB_VB()` state-cache bypass and `Pillarbox` double-RT + end-of-frame `Invalidate_Cached_Render_States()`.
+- [x] **`W3DParticleSys.cpp`** (`Core/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DParticleSys.{h,cpp}`): *(Wave 4A: cached resolved `RefCountPtr<TextureClass>` per template with name guard; kept `Find_Or_Insert()` per frame because atlas locations expire on page eviction)*
+- [x] **`dx8wrapper.cpp` (`Clear()`)** (`Core/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp`): *(Wave 4A: guarded `GetDepthStencilSurface()` + `GetDesc()` inside `if (clear_z_stencil)`)*
+- [ ] **`dx8wrapper.cpp` (remaining)**: review `Draw_Sorting_IB_VB()` state-cache bypass and `Pillarbox` double-RT + end-of-frame `Invalidate_Cached_Render_States()`.
 - **Verification**: Visual parity in water/particles/shadows/letterbox modes + lower `up_draws` and CPU render overhead.
 
 ### 4.9 Residual `MetalBackend.mm` Optimizations
-- [ ] **Files**: `Core/GeneralsX/Drivers/Graphics/Metal/Source/MetalBackend.mm`
+- [x] **Custom VS/PS constant caching** (`Core/GeneralsX/Drivers/Graphics/Metal/Source/MetalBackend.mm`): *(Wave 4A: cached `lastPsConstantsBlock` and `lastVsCustomBlock` with `std::memcmp` skip and clean reset on encoder/FFP↔custom transitions)*
+- [ ] **Remaining**: reduce pipeline/state churn on in-pass partial/sub-viewport clears.
 - **Problem**: Custom VS/PS constant buffers lack `memcmp`/dirty skip (forcing ring allocations on repeated draws); in-pass partial/sub-viewport clears draw a quad with full pipeline/state churn.
 - **Proposed Fix**: Cache last uploaded custom VS/PS constant hashes/contents (skipping ring slices when unchanged) and preserve/restore encoder state cleanly around sub-viewport clears.
 - **Verification**: `graphics_driver_test` + macOS `-perfStats` replay.

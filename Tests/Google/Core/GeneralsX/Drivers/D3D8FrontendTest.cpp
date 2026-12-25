@@ -1222,4 +1222,105 @@ TEST(D3D8FrontendTest, FirstUseManagedTextureFlushesBeforePassAndSystemMemSkippe
 	d3d8->Release();
 }
 
+TEST(D3D8FrontendTest, DynamicBuffersDeferCpuMirrorAndPreserveDescSize)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	IDirect3DVertexBuffer8 *vb = nullptr;
+	ASSERT_EQ(device->CreateVertexBuffer(1024, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFVF_XYZ, D3DPOOL_DEFAULT, &vb), D3D_OK);
+	D3DVERTEXBUFFER_DESC vbDesc = {};
+	ASSERT_EQ(vb->GetDesc(&vbDesc), D3D_OK);
+	EXPECT_EQ(vbDesc.Size, 1024U);
+
+	BYTE *vbPtr = nullptr;
+	ASSERT_EQ(vb->Lock(0, 128, &vbPtr, D3DLOCK_DISCARD), D3D_OK);
+	ASSERT_NE(vbPtr, nullptr);
+	std::memset(vbPtr, 0x11, 128);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+
+	ASSERT_EQ(vb->Lock(128, 128, &vbPtr, D3DLOCK_NOOVERWRITE), D3D_OK);
+	ASSERT_NE(vbPtr, nullptr);
+	std::memset(vbPtr, 0x22, 128);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+
+	IDirect3DIndexBuffer8 *ib = nullptr;
+	ASSERT_EQ(device->CreateIndexBuffer(512, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib), D3D_OK);
+	D3DINDEXBUFFER_DESC ibDesc = {};
+	ASSERT_EQ(ib->GetDesc(&ibDesc), D3D_OK);
+	EXPECT_EQ(ibDesc.Size, 512U);
+
+	BYTE *ibPtr = nullptr;
+	ASSERT_EQ(ib->Lock(0, 64, &ibPtr, D3DLOCK_DISCARD), D3D_OK);
+	ASSERT_NE(ibPtr, nullptr);
+	std::memset(ibPtr, 0x00, 64);
+	ASSERT_EQ(ib->Unlock(), D3D_OK);
+
+	ib->Release();
+	vb->Release();
+	device->Release();
+	d3d8->Release();
+}
+
+TEST(D3D8FrontendTest, RepeatedR5G6B5TextureUploadsReuseRgbaScratch)
+{
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	IDirect3DTexture8 *tex = nullptr;
+	ASSERT_EQ(device->CreateTexture(8, 8, 1, 0, D3DFMT_R5G6B5, D3DPOOL_MANAGED, &tex), D3D_OK);
+
+	struct TexVertex { float x, y, z, rhw, u, v; };
+	const std::array<TexVertex, 3> tri = { {
+		{ 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+		{ 10.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+		{ 0.0f, 10.0f, 0.0f, 1.0f, 0.0f, 1.0f }
+	} };
+
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1), D3D_OK);
+	ASSERT_EQ(device->SetTexture(0, tex), D3D_OK);
+
+	for (uint16_t fill : { uint16_t(0xf800), uint16_t(0x07e0), uint16_t(0x001f) })
+	{
+		D3DLOCKED_RECT locked = {};
+		ASSERT_EQ(tex->LockRect(0, &locked, nullptr, 0), D3D_OK);
+		for (int y = 0; y < 8; ++y)
+		{
+			auto *row = reinterpret_cast<uint16_t *>(static_cast<uint8_t *>(locked.pBits) + y * locked.Pitch);
+			std::fill(row, row + 8, fill);
+		}
+		ASSERT_EQ(tex->UnlockRect(0), D3D_OK);
+		ASSERT_EQ(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, tri.data(), sizeof(TexVertex)), D3D_OK);
+	}
+	EXPECT_EQ(state->textureUploadCount, 3U);
+
+	tex->Release();
+	device->Release();
+	d3d8->Release();
+}
+
 } // namespace

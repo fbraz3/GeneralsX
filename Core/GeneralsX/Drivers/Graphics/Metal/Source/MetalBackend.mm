@@ -592,6 +592,10 @@ struct MetalBackend::Impl
 	uint32_t lastCombinerVersion = 0u;
 	bool lastCombinerGamma = false;
 	MetalCombinerUniformBlock lastCombinerBlock = {};
+	bool hasLastPsConstantsBlock = false;
+	MetalPsConstantsBlock lastPsConstantsBlock = {};
+	bool hasLastVsCustomBlock = false;
+	MetalVsCustomConstantsBlock lastVsCustomBlock = {};
 	bool hasLastVertexBlock = false;
 	uint64_t lastVertexUniformVersion = 0u;
 	uint32_t lastVertexFvfFlags = 0u;
@@ -662,6 +666,8 @@ struct MetalBackend::Impl
 		hasLastCombinerBlock = false;
 		lastCombinerVersion = 0u;
 		lastCombinerGamma = false;
+		hasLastPsConstantsBlock = false;
+		hasLastVsCustomBlock = false;
 		hasLastVertexBlock = false;
 		lastVertexUniformVersion = 0u;
 	}
@@ -1483,14 +1489,21 @@ struct MetalBackend::Impl
 					psConsts.constants[i][c] = bindings.pixelShaderConstants[i][c];
 				}
 			}
-			FrameRingResources &ring = frameRings[frameIndex];
-			id<MTLBuffer> targetBuf = nil;
-			size_t offset = 0u;
-			if (ensureUniformCapacity(ring, sizeof(MetalPsConstantsBlock), targetBuf, offset))
+			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip PS constant ring upload and bind when unchanged.
+			if (!hasLastPsConstantsBlock ||
+				std::memcmp(&psConsts, &lastPsConstantsBlock, sizeof(psConsts)) != 0)
 			{
-				std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + offset,
-					&psConsts, sizeof(MetalPsConstantsBlock));
-				[currentEncoder setFragmentBuffer:targetBuf offset:offset atIndex:1];
+				FrameRingResources &ring = frameRings[frameIndex];
+				id<MTLBuffer> targetBuf = nil;
+				size_t offset = 0u;
+				if (ensureUniformCapacity(ring, sizeof(MetalPsConstantsBlock), targetBuf, offset))
+				{
+					std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + offset,
+						&psConsts, sizeof(MetalPsConstantsBlock));
+					[currentEncoder setFragmentBuffer:targetBuf offset:offset atIndex:1];
+					lastPsConstantsBlock = psConsts;
+					hasLastPsConstantsBlock = true;
+				}
 			}
 		}
 	}
@@ -3776,15 +3789,22 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		vsCustom.physicalViewport[0] = pixW;
 		vsCustom.physicalViewport[1] = pixH;
 
-		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-		id<MTLBuffer> targetBuf = nil;
-		size_t uboOffset = 0u;
-		if (m_impl->ensureUniformCapacity(ring, sizeof(MetalVsCustomConstantsBlock), targetBuf, uboOffset))
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip custom VS constant ring upload and bind when unchanged.
+		if (!m_impl->hasLastVsCustomBlock ||
+			std::memcmp(&vsCustom, &m_impl->lastVsCustomBlock, sizeof(vsCustom)) != 0)
 		{
-			std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
-				&vsCustom, sizeof(MetalVsCustomConstantsBlock));
-			[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
-			m_impl->hasLastVertexBlock = false;
+			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+			id<MTLBuffer> targetBuf = nil;
+			size_t uboOffset = 0u;
+			if (m_impl->ensureUniformCapacity(ring, sizeof(MetalVsCustomConstantsBlock), targetBuf, uboOffset))
+			{
+				std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
+					&vsCustom, sizeof(MetalVsCustomConstantsBlock));
+				[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
+				m_impl->lastVsCustomBlock = vsCustom;
+				m_impl->hasLastVsCustomBlock = true;
+				m_impl->hasLastVertexBlock = false;
+			}
 		}
 	}
 	else
@@ -3811,6 +3831,7 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 			packMetalVertexUniformBlockInto(*dstBlock, *draw.vertexUniforms, fvfFlags, pixW, pixH);
 			[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
 			m_impl->hasLastVertexBlock = true;
+			m_impl->hasLastVsCustomBlock = false;
 			m_impl->lastVertexUniformVersion = draw.vertexUniforms->version;
 			m_impl->lastVertexFvfFlags = fvfFlags;
 			m_impl->lastVertexPixW = pixW;
