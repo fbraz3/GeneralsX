@@ -96,6 +96,8 @@ static NameKeyType sliderMaxCameraHeightID = NAMEKEY_INVALID;
 static NameKeyType checkAdvancedShadowsID = NAMEKEY_INVALID;
 static NameKeyType checkAdvancedLightingID = NAMEKEY_INVALID;
 static NameKeyType checkEnablePostProcessingID = NAMEKEY_INVALID;
+static NameKeyType checkShowFPSID = NAMEKEY_INVALID;
+static NameKeyType buttonPerformancePresetID = NAMEKEY_INVALID;
 // GeneralsX @feature fbraz3 20/11/2026 macOS Command+Left-Click-Drag map panning toggle
 static NameKeyType checkCommandDragScrollID = NAMEKEY_INVALID;
 // GeneralsX @feature ClaudeCode 22/11/2026 Ultrawide Hor+ camera and centred 16:9 UI options
@@ -114,6 +116,8 @@ static GameWindow *sliderMaxCameraHeight = nullptr;
 static GameWindow *checkAdvancedShadows = nullptr;
 static GameWindow *checkAdvancedLighting = nullptr;
 static GameWindow *checkEnablePostProcessing = nullptr;
+static GameWindow *checkShowFPS = nullptr;
+static GameWindow *buttonPerformancePreset = nullptr;
 static GameWindow *checkCommandDragScroll = nullptr;
 static GameWindow *checkUltrawideHorPlus = nullptr;
 static GameWindow *sliderUltrawideMaxFOV = nullptr;
@@ -453,6 +457,13 @@ static Bool saveOptions()
 		pref->setEnablePostProcessing(val);
 	}
 
+	if (checkShowFPS)
+	{
+		Bool val = GadgetCheckBoxIsChecked(checkShowFPS);
+		TheWritableGlobalData->m_showFPS = val;
+		pref->setShowFPS(val);
+	}
+
 #ifdef __APPLE__
 	if (checkCommandDragScroll)
 	{
@@ -551,6 +562,9 @@ static void setDefaults()
 	if (checkEnablePostProcessing)
 		GadgetCheckBoxSetChecked(checkEnablePostProcessing, TRUE);
 
+	if (checkShowFPS)
+		GadgetCheckBoxSetChecked(checkShowFPS, FALSE);
+
 #ifdef __APPLE__
 	if (checkCommandDragScroll)
 		GadgetCheckBoxSetChecked(checkCommandDragScroll, TRUE);
@@ -574,6 +588,22 @@ static void setDefaults()
 
 	if (comboSimulationRate && comboSimulationRate->winGetEnabled())
 		GadgetComboBoxSetSelectedPos(comboSimulationRate, DefaultSimulationRate == 60 ? 1 : 0);
+}
+
+// GeneralsX @feature Mr. Meeseeks 24/12/2026 Low-end hardware preset disables heavy GPU passes in one click.
+static void applyPerformancePreset()
+{
+	if (checkAdvancedShadows)
+		GadgetCheckBoxSetChecked(checkAdvancedShadows, FALSE);
+
+	if (checkAdvancedLighting)
+		GadgetCheckBoxSetChecked(checkAdvancedLighting, FALSE);
+
+	if (checkEnablePostProcessing)
+		GadgetCheckBoxSetChecked(checkEnablePostProcessing, FALSE);
+
+	if (sliderDrawDistance)
+		GadgetSliderSetPosition(sliderDrawDistance, 100);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -608,6 +638,8 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkAdvancedShadowsID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckAdvancedShadows");
 	checkAdvancedLightingID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckAdvancedLighting");
 	checkEnablePostProcessingID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckEnablePostProcessing");
+	checkShowFPSID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckShowFPS");
+	buttonPerformancePresetID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonPerformancePreset");
 	checkCommandDragScrollID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckCommandDragScroll");
 	checkUltrawideHorPlusID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckUltrawideHorPlus");
 	sliderUltrawideMaxFOVID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderUltrawideMaxFOV");
@@ -624,6 +656,8 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkAdvancedShadows = TheWindowManager->winGetWindowFromId(nullptr, checkAdvancedShadowsID);
 	checkAdvancedLighting = TheWindowManager->winGetWindowFromId(nullptr, checkAdvancedLightingID);
 	checkEnablePostProcessing = TheWindowManager->winGetWindowFromId(nullptr, checkEnablePostProcessingID);
+	checkShowFPS = TheWindowManager->winGetWindowFromId(nullptr, checkShowFPSID);
+	buttonPerformancePreset = TheWindowManager->winGetWindowFromId(nullptr, buttonPerformancePresetID);
 	checkCommandDragScroll = TheWindowManager->winGetWindowFromId(nullptr, checkCommandDragScrollID);
 	checkUltrawideHorPlus = TheWindowManager->winGetWindowFromId(nullptr, checkUltrawideHorPlusID);
 	sliderUltrawideMaxFOV = TheWindowManager->winGetWindowFromId(nullptr, sliderUltrawideMaxFOVID);
@@ -689,6 +723,9 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	if (checkEnablePostProcessing)
 		GadgetCheckBoxSetChecked(checkEnablePostProcessing, TheGlobalData->m_enablePostProcessing);
 
+	if (checkShowFPS)
+		GadgetCheckBoxSetChecked(checkShowFPS, TheGlobalData->m_showFPS);
+
 #ifdef __APPLE__
 	if (checkCommandDragScroll)
 		GadgetCheckBoxSetChecked(checkCommandDragScroll, TheGlobalData->m_useCommandDragScroll);
@@ -752,6 +789,8 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckAdvancedShadows", "GUI:AdvancedShadows");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckAdvancedLighting", "GUI:AdvancedLighting");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckEnablePostProcessing", "GUI:EnablePostProcessing");
+	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckShowFPS", "GUI:ShowFPS");
+	setButtonTextSafe("GeneralsXMenu.wnd:ButtonPerformancePreset", "GUI:PerformancePreset");
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsDriver", "GUI:GraphicsDriverLabel");
 	updateGraphicsDriverActiveLabel();
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsDriverNote", "GUI:GraphicsDriverRestartNote");
@@ -812,6 +851,8 @@ void GeneralsXMenuShutdown(WindowLayout *layout, void *userData)
 	checkAdvancedShadows = nullptr;
 	checkAdvancedLighting = nullptr;
 	checkEnablePostProcessing = nullptr;
+	checkShowFPS = nullptr;
+	buttonPerformancePreset = nullptr;
 	checkCommandDragScroll = nullptr;
 	checkUltrawideHorPlus = nullptr;
 	sliderUltrawideMaxFOV = nullptr;
@@ -848,6 +889,7 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 			tabButtonIDs[TAB_GAMEPLAY] = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonTabGameplay");
 			sliderTabScrollID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderTabScroll");
 			buttonDefaultsID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonDefaults");
+			buttonPerformancePresetID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonPerformancePreset");
 			buttonAcceptID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonAccept");
 			buttonCloseID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonClose");
 			break;
@@ -912,6 +954,11 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 			else if (controlID == buttonDefaultsID)
 			{
 				setDefaults();
+				return MSG_HANDLED;
+			}
+			else if (controlID == buttonPerformancePresetID)
+			{
+				applyPerformancePreset();
 				return MSG_HANDLED;
 			}
 			break;

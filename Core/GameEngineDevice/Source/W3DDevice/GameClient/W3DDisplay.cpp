@@ -435,6 +435,8 @@ W3DDisplay::W3DDisplay()
 	for (i = 0; i < DisplayStringCount; i++)
 		m_displayStrings[i] = nullptr;
 	m_benchmarkDisplayString = nullptr;
+	m_fpsOverlayString = nullptr;
+	m_lastFpsOverlayUpdateMs = 0;
 	m_cinematicDisplayString = nullptr;
 
 	m_batchTexture = nullptr;
@@ -476,6 +478,11 @@ W3DDisplay::~W3DDisplay()
 	// TheSuperHackers @fix Mauller/Tomsons26 28/04/2025 Free benchmark display string
 	if( m_benchmarkDisplayString ) {
 		TheDisplayStringManager->freeDisplayString(m_benchmarkDisplayString);
+	}
+
+	if( m_fpsOverlayString ) {
+		TheDisplayStringManager->freeDisplayString(m_fpsOverlayString);
+		m_fpsOverlayString = nullptr;
 	}
 
 	TheDisplayStringManager->freeDisplayString(m_cinematicDisplayString);
@@ -1828,6 +1835,46 @@ void W3DDisplay::drawFPSStats()
 	}
 }
 
+// GeneralsX @feature Mr. Meeseeks 24/12/2026 Release-accessible compact FPS & performance overlay.
+void W3DDisplay::drawFpsOverlay()
+{
+	if (!m_fpsOverlayString)
+	{
+		GameFont *font = TheFontLibrary->getFont("Arial", 10, TRUE);
+		if (!font)
+		{
+			font = TheFontLibrary->getFont("FixedSys", 8, FALSE);
+		}
+		m_fpsOverlayString = TheDisplayStringManager->newDisplayString();
+		if (!m_fpsOverlayString)
+		{
+			return;
+		}
+		if (font)
+		{
+			m_fpsOverlayString->setFont(font);
+		}
+		m_lastFpsOverlayUpdateMs = 0;
+	}
+
+	const UnsignedInt nowMs = timeGetTime();
+	if (m_lastFpsOverlayUpdateMs == 0 || (nowMs - m_lastFpsOverlayUpdateMs) >= 500U)
+	{
+		m_lastFpsOverlayUpdateMs = nowMs;
+		const Real avgFps = getAverageFPS();
+		const Real low1Fps = getLow1PercentFPS();
+		const Real frameMs = (avgFps > 0.01f) ? (1000.0f / avgFps) : 0.0f;
+		const Int drawCalls = Debug_Statistics::Get_Draw_Calls();
+		UnicodeString text;
+		text.format(L"FPS: %.1f (1%% low: %.1f) | %.1f ms | Draws: %d", avgFps, low1Fps, frameMs, drawCalls);
+		m_fpsOverlayString->setText(text);
+	}
+
+	const Color textColor = GameMakeColor(255, 255, 255, 255);
+	const Color dropColor = GameMakeColor(0, 0, 0, 255);
+	m_fpsOverlayString->draw(8, 8, textColor, dropColor);
+}
+
 
 //=============================================================================
 void StatDebugDisplay( DebugDisplayInterface *, void *, FILE *fp )
@@ -2323,6 +2370,11 @@ AGAIN:
 				{
 					// draw the current debug display
 					drawCurrentDebugDisplay();
+				}
+
+				if (TheGlobalData && TheGlobalData->m_showFPS && m_debugDisplayCallback != StatDebugDisplay)
+				{
+					drawFpsOverlay();
 				}
 
 #if defined(RTS_DEBUG)

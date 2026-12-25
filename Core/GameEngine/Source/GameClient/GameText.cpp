@@ -1552,6 +1552,22 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 			return s_postProc;
 		}
 
+		if ( stricmp(label, "GUI:ShowFPS") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_showFps(L"Show FPS & Performance Overlay");
+			return s_showFps;
+		}
+
+		if ( stricmp(label, "GUI:PerformancePreset") == 0 )
+		{
+			if ( exists )
+				*exists = TRUE;
+			static UnicodeString s_perfPreset(L"Low-End Hardware Preset");
+			return s_perfPreset;
+		}
+
 		// GeneralsX @feature fbraz3 20/11/2026 Label for Command+Left-Click-Drag map panning option
 		if ( stricmp(label, "GUI:CommandDragScroll") == 0 )
 		{

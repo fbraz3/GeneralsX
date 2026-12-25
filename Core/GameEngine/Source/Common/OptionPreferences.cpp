@@ -1255,6 +1255,11 @@ Bool OptionPreferences::getEnablePostProcessing(Bool defaultVal) const
 	return parsePrefBool(find("EnablePostProcessing"), end(), defaultVal);
 }
 
+Bool OptionPreferences::getShowFPS(Bool defaultVal) const
+{
+	return parsePrefBool(find("ShowFPS"), end(), defaultVal);
+}
+
 Bool OptionPreferences::getPostProcessBloom(Bool defaultVal) const
 {
 	return parsePrefBool(find("PostProcessBloom"), end(), defaultVal);
@@ -1334,6 +1339,11 @@ void OptionPreferences::setVehicleHeadlights(Bool val)
 void OptionPreferences::setEnablePostProcessing(Bool val)
 {
 	(*this)["EnablePostProcessing"] = val ? "yes" : "no";
+}
+
+void OptionPreferences::setShowFPS(Bool val)
+{
+	(*this)["ShowFPS"] = val ? "yes" : "no";
 }
 
 void OptionPreferences::setPostProcessBloom(Bool val)
