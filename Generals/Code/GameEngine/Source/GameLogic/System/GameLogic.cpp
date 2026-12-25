@@ -115,13 +115,14 @@
 
 #include "Common/DataChunk.h"
 #include "GameLogic/Scripts.h"
+// GeneralsX @bugfix Mr. Meeseeks 25/12/2026 Include PerfStats.h before GameSpy headers so gsplatformutil.h min/max macros do not break <chrono> on GCC 15
+#include "GeneralsX/Diagnostics/PerfStats.h"
 
 #include "GameNetwork/GameSpy/BuddyThread.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
-#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "Lib/Profile.h"
 
 struct QuitGameException {};
