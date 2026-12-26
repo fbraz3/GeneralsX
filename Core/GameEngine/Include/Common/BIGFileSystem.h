@@ -68,4 +68,6 @@ protected:
 	// Returns TRUE if opened and added.
 	Bool loadOneArchiveFile(const AsciiString& archivePath, Bool overwrite);
 
+private:
+	Bool loadArchiveFile(const AsciiString& filename);
 };

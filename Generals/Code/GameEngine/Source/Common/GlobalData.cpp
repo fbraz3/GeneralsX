@@ -632,6 +632,8 @@ GlobalData::GlobalData()
 	m_vTune = false;
 	m_checkForLeaks = TRUE;
 	m_benchmarkTimer = -1;
+	m_saveAtFrame = 0;
+	m_saveToFile = "commandline.sav";
 	m_allowUnselectableSelection = FALSE;
 	m_disableCameraFade = false;
 	m_disableScriptedInputDisabling = false;
@@ -1263,10 +1265,7 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	ini->initFromINI( TheWritableGlobalData, s_GlobalDataFieldParseTable );
 
 	TheWritableGlobalData->m_userDataDir.clear();
-
-	// GeneralsX @feature Bender 01/04/2026 Cross-platform user data directory handling
-	// Adopts upstream refactoring with extended cross-platform support
-	TheWritableGlobalData->m_userDataDir = BuildUserDataPathFromIni();
+	TheWritableGlobalData->m_userDataDir = BuildUserDataPath(TheWritableGlobalData->m_userDataLeafName.str());
 	CreateDirectory(TheWritableGlobalData->m_userDataDir.str(), nullptr);
 
 	// override INI values with user preferences
@@ -1465,7 +1464,7 @@ UnsignedInt GlobalData::generateExeCRC()
 	return exeCRC.get();
 }
 
-AsciiString GlobalData::BuildUserDataPathFromIni()
+AsciiString GlobalData::BuildUserDataPath(const char* leafName)
 {
 	AsciiString userDataDir;
 
@@ -1512,7 +1511,7 @@ AsciiString GlobalData::BuildUserDataPathFromIni()
 		if (!myDocumentsDirectory.endsWith("\\"))
 			myDocumentsDirectory.concat('\\');
 
-		myDocumentsDirectory.concat(TheWritableGlobalData->m_userDataLeafName.str());
+		myDocumentsDirectory.concat(leafName);
 
 		if (!myDocumentsDirectory.endsWith("\\"))
 			myDocumentsDirectory.concat('\\');

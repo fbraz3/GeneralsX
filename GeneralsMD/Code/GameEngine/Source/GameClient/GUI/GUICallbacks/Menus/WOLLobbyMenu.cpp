@@ -72,6 +72,8 @@
 #include "GameNetwork/GeneralsOnline/NGMP_interfaces.h"
 #include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 
+#include <Utility/algorithm_adapter.h>
+
 void refreshGameList( Bool forceRefresh = FALSE );
 void refreshPlayerList( Bool forceRefresh = FALSE );
 
@@ -531,14 +533,7 @@ static void playerTooltip(GameWindow *window,
 
 	if (col == 0)
 	{
-		if (info->m_preorder)
-		{
-			TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:LobbyOfficersClub") );
-		}
-		else
-		{
-			TheMouse->setCursorTooltip( UnicodeString::TheEmptyString);
-		}
+		TheMouse->setCursorTooltip( UnicodeString::TheEmptyString);
 		return;
 	}
 
@@ -803,6 +798,7 @@ static Int insertPlayerInListbox(const PlayerInfo& info, Color color)
 		if (colW > 0)
 			w = colW;
 	}
+
 	Int h = w;
 
 	const Image *rankImg = LookupSmallRankImage(currentSide, currentRank);
@@ -1303,7 +1299,6 @@ static void fillPlayerInfo(const PeerResponse *resp, PlayerInfo *info)
 	info->m_locale		= resp->locale.c_str();
 	info->m_rankPoints= resp->player.rankPoints;
 	info->m_side			= resp->player.side;
-	info->m_preorder	= resp->player.preorder;
 }
 
 #ifdef PERF_TEST

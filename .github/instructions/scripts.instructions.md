@@ -24,10 +24,11 @@ scripts/
 ### 1. Determine Script Category
 
 - **`build/`** - Build configuration, compilation, deployment, or running the game
-  - `build/linux/` - Linux docker-based build workflow
-  - `build/macos/` - macOS native build workflow
-  - `build/windows/` - Windows modern toolchain (pending)
-  - **Examples**: `docker-build-linux-zh.sh`, `build-macos-zh.sh`, `deploy-*.sh`, `run-*.sh`
+  - `build/linux/` - Linux native/Docker build, AppImage, and Flatpak workflows
+  - `build/macos/` - macOS native build and `.app` bundle workflows
+  - `build/windows/` - Windows x64 PowerShell build and deploy workflows
+  - `build/wasm/` - Emscripten WebAssembly Docker build workflow
+  - **Examples**: `docker-build-linux-zh.sh`, `build-macos-zh.sh`, `build-windows-zh.ps1`, `docker-build-wasm.sh`, `deploy-*.sh`, `run-*.sh`
 
 - **`env/`** - Environment setup and configuration
   - `env/docker/` - Docker image management and setup

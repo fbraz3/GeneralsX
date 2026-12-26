@@ -518,11 +518,12 @@ Bool OverlordContain::isValidContainerFor(const Object* obj, Bool checkCapacity)
 	return getRedirectedContain()->isValidContainerFor( obj, checkCapacity );
 }
 
-// GeneralsX @bugfix UnicodeApocalypse 12/09/2026 Without this, privateExit's isContained() guard blocks all exits.
+//-------------------------------------------------------------------------------------------------
+// TheSuperHackers @info Passengers ride inside the redirected contain (Battle Bunker), so they are contained by it and not by the Overlord.
 Bool OverlordContain::isContained( const Object *obj ) const
 {
 	if( getRedirectedContain() == nullptr )
-		return OpenContain::isContained( obj );
+		return TransportContain::isContained( obj );
 
 	return getRedirectedContain()->isContained( obj );
 }

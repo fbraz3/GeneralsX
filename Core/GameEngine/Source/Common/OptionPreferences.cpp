@@ -45,6 +45,7 @@
 #include "GameLogic/ScriptEngine.h"
 
 #include "GameNetwork/IPEnumeration.h"
+#include <Utility/algorithm_adapter.h>
 
 OptionPreferences::OptionPreferences()
 {
@@ -74,7 +75,7 @@ WW3D::MultiSampleModeEnum OptionPreferences::getAntiAliasing() const
 		return WW3D::MULTISAMPLE_MODE_NONE;
 
 	WW3D::MultiSampleModeEnum level = (WW3D::MultiSampleModeEnum)atoi(it->second.str());
-	level = clamp(WW3D::MULTISAMPLE_MODE_NONE, level, WW3D::MULTISAMPLE_MODE_8X);
+	level = std::clamp(level, WW3D::MULTISAMPLE_MODE_NONE, WW3D::MULTISAMPLE_MODE_8X);
 	level = highestBit(level);
 
 	return level;
@@ -96,7 +97,7 @@ TextureFilterClass::AnisotropicFilterMode OptionPreferences::getTextureAnisotrop
 		return TextureFilterClass::TEXTURE_FILTER_ANISOTROPIC_2X;
 
 	TextureFilterClass::AnisotropicFilterMode level = (TextureFilterClass::AnisotropicFilterMode)atoi(it->second.str());
-	level = clamp(TextureFilterClass::TEXTURE_FILTER_ANISOTROPIC_2X, level, TextureFilterClass::TEXTURE_FILTER_ANISOTROPIC_16X);
+	level = std::clamp(level, TextureFilterClass::TEXTURE_FILTER_ANISOTROPIC_2X, TextureFilterClass::TEXTURE_FILTER_ANISOTROPIC_16X);
 	level = highestBit(level);
 
 	return level;
@@ -178,6 +179,26 @@ void OptionPreferences::setOnlineIPAddress(UnsignedInt IP)
 	AsciiString tmp;
 	tmp.format("%d.%d.%d.%d", PRINTF_IP_AS_4_INTS(IP));
 	(*this)["GameSpyIPAddress"] = tmp;
+}
+
+// GeneralsX @feature sam27697 20/12/2026 List of IPv4 addresses that also receive LAN lobby packets by unicast,
+// for players reached through a tunnel that carries no broadcasts (WireGuard, Tailscale). Issue #432.
+// The GENERALSX_LAN_PEERS environment variable overrides the Options.ini key LANDiscoveryPeers.
+AsciiString OptionPreferences::getLANDiscoveryPeers() const
+{
+	const char *value = getenv("GENERALSX_LAN_PEERS");
+	if (value != nullptr && value[0] != '\0')
+	{
+		return AsciiString(value);
+	}
+
+	OptionPreferences::const_iterator it = find("LANDiscoveryPeers");
+	if (it == end())
+	{
+		return AsciiString::TheEmptyString;
+	}
+
+	return it->second;
 }
 
 Bool OptionPreferences::getArchiveReplaysEnabled() const
@@ -357,7 +378,7 @@ Int OptionPreferences::getJpegQuality() const
 	// TheSuperHackers @info bobtista 14/07/2026 Clamp the quality to 50-95: above 95 the file
 	// size increases significantly with no visible benefit, below 50 the image degrades visibly.
 	const Int quality = atoi(it->second.str());
-	return clamp(50, quality, 95);
+	return std::clamp(quality, 50, 95);
 }
 
 Real OptionPreferences::getScrollFactor()
@@ -1133,7 +1154,7 @@ Real OptionPreferences::getGameWindowTransitionSpeedMultiplier() const
 		return 1.0f;
 
 	Real speed = (Real) atof(it->second.str());
-	return clamp(1.0f, speed, 1000.0f);
+	return std::clamp(speed, 1.0f, 1000.0f);
 }
 
 // GeneralsX @feature felipebraz 17/09/2026 Skirmish simulation tick rate configuration (#281)
@@ -1160,7 +1181,7 @@ Int OptionPreferences::getSkirmishTickRate() const
 		return BaseFps;
 	}
 
-	return clamp(5, rate, 120);
+	return std::clamp(rate, 5, 120);
 }
 
 // GeneralsX @feature Captain97r 12/12/2026 Use the build default until a supported offline simulation rate is selected.

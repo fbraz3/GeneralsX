@@ -28,6 +28,8 @@
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/NetworkInterface.h"
 
+#include <Utility/algorithm_adapter.h>
+
 
 namespace
 {
@@ -103,11 +105,11 @@ void FramePacer::update()
 
 		if (TheGameLogic->hasUpdated())
 		{
-			m_logicFramePhase = min(1.0f, timeScale);
+			m_logicFramePhase = std::min(1.0f, timeScale);
 		}
 		else
 		{
-			m_logicFramePhase = min(1.0f, m_logicFramePhase + timeScale);
+			m_logicFramePhase = std::min(m_logicFramePhase + timeScale, 1.0f);
 		}
 	}
 }
@@ -214,6 +216,15 @@ Bool FramePacer::isGameHalted() const
 	return m_isGameHalted;
 }
 
+Bool FramePacer::isLogicFastForwarding() const
+{
+#if defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
+	return TheGlobalData->m_TiVOFastMode;
+#else
+	return TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
+#endif
+}
+
 void FramePacer::setLogicTimeScaleFps( Int fps )
 {
 	m_logicTimeScaleFPS = fps;
@@ -231,7 +242,7 @@ void FramePacer::configureGameLogicRate(Int fps)
 void FramePacer::configureSkirmishLogicRate(Int gameSpeed)
 {
 	const Int maximumSpeed = (std::numeric_limits<Int>::max)() / logicFramesFromBaseFrames(1);
-	configureOfflineTickRate(gameSpeed > 0 ? logicFramesFromBaseFrames(min(gameSpeed, maximumSpeed)) : LOGICFRAMES_PER_SECOND);
+	configureOfflineTickRate(gameSpeed > 0 ? logicFramesFromBaseFrames(std::min(gameSpeed, maximumSpeed)) : LOGICFRAMES_PER_SECOND);
 }
 
 // GeneralsX @bugfix Captain97r 12/12/2026 A paused game reports zero actual FPS. Without scaling, one tick runs per render.
@@ -256,14 +267,14 @@ void FramePacer::configureOfflineTickRate(Int tickRate)
 void FramePacer::changeOfflineLogicTimeScale(FpsValueChange change)
 {
 	const Int configuredCap = getFramesPerSecondLimit();
-	const UnsignedInt renderCap = configuredCap > 0 ? min<Int>(configuredCap, RenderFpsPreset::UncappedFpsValue) : RenderFpsPreset::UncappedFpsValue;
+	const UnsignedInt renderCap = configuredCap > 0 ? std::min<Int>(configuredCap, RenderFpsPreset::UncappedFpsValue) : RenderFpsPreset::UncappedFpsValue;
 	const Bool useRenderClockAtLimit = renderCap > UnsignedInt(LOGICFRAMES_PER_SECOND) &&
 		(!isLogicTimeScaleEnabled() || UnsignedInt(getLogicTimeScaleFps()) <= renderCap);
 	const UnsignedInt step = LogicTimeScaleFpsPreset::StepFpsValue;
 	const UnsignedInt roundedRenderCap = ((renderCap + step - 1) / step) * step;
 	const UnsignedInt limit = useRenderClockAtLimit ? roundedRenderCap : renderCap * MaxCatchUpFrames;
 	const UnsignedInt current = isLogicTimeScaleEnabled() ? getLogicTimeScaleFps() : roundedRenderCap;
-	const UnsignedInt next = min(limit, LogicTimeScaleFpsPreset::changeFpsValue(min(current, limit), change));
+	const UnsignedInt next = std::min(limit, LogicTimeScaleFpsPreset::changeFpsValue(std::min(current, limit), change));
 
 	// Above normal speed a fast renderer can still run one tick per render at its cap.
 	const Bool enabled = !useRenderClockAtLimit || next < renderCap;
@@ -291,7 +302,7 @@ Int FramePacer::takeOfflineLogicFrames(Bool fastMode)
 	// Discard excess wall time after a long stall so the next render can still service input.
 	if (!(m_updateTime > 0.0f))
 		return 0;
-	m_pendingOfflineFrames += min(double(MaxCatchUpFrames), double(m_updateTime) * m_logicTimeScaleFPS);
+	m_pendingOfflineFrames += std::min(double(MaxCatchUpFrames), double(m_updateTime) * m_logicTimeScaleFPS);
 	const Int due = static_cast<Int>(m_pendingOfflineFrames);
 	m_pendingOfflineFrames -= due;
 	return due;
@@ -356,11 +367,12 @@ Real FramePacer::getActualLogicTimeScaleOverFpsRatio(LogicTimeQueryFlags flags) 
 	{
 		// Network lockstep grants at most one update per render iteration.
 		const Real limit = TheNetwork || !m_enableLogicTimeScale ? 1.0f : Real(MaxCatchUpFrames);
-		return min(limit, Real(getActualLogicTimeScaleFps(flags)) * m_updateTime);
+		return std::min(limit, Real(getActualLogicTimeScaleFps(flags)) * m_updateTime);
 	}
 	else
 	{
-		return min(1.0f, (Real)getActualLogicTimeScaleFps(flags) / getUpdateFps());
+		// Clamps ratio to min 1, because the logic frame rate is currently capped by the render frame rate.
+		return std::min((Real)getActualLogicTimeScaleFps(flags) / getUpdateFps(), 1.0f);
 	}
 }
 

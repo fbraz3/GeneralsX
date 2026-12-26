@@ -2187,7 +2187,7 @@ static Coord3D maverickComputeOffsetToward( const Coord3D &from, const Coord3D &
 	const Real len = WWMath::Sqrtf( dx * dx + dy * dy );
 	if( len <= 1.0f )
 		return from;
-	const Real step = min<Real>( dist, len * 0.8f );
+	const Real step = std::min<Real>( dist, len * 0.8f );
 	Coord3D res;
 	res.x = from.x + WWMath::Div_Safe( dx, len, 0.0f ) * step;
 	res.y = from.y + WWMath::Div_Safe( dy, len, 0.0f ) * step;
@@ -3107,7 +3107,7 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 
 			const Bool earlyRush = !challengeMatch && (now < (UnsignedInt)(300 * LOGICFRAMES_PER_SECOND));
 			const Int minWave = earlyRush ? 3 : 5;
-			const Int reserveCount = earlyRush ? ((numAvail >= 4) ? 1 : 0) : max<Int>( 2, (numAvail * 3) / 10 );
+			const Int reserveCount = earlyRush ? ((numAvail >= 4) ? 1 : 0) : std::max<Int>( 2, (numAvail * 3) / 10 );
 			if( numAvail - reserveCount >= minWave )
 			{
 				for( Int i = 1; i < numAvail; ++i )
@@ -3153,22 +3153,22 @@ void MaverickAIStrategy::doTactics( AIPlayer &aiPlayer )
 				{
 					const Real perpX = -WWMath::Div_Safe( directDy, directDist, 0.0f );
 					const Real perpY = WWMath::Div_Safe( directDx, directDist, 0.0f );
-					const Real lat = min<Real>( 700.0f, directDist * 0.35f );
+					const Real lat = std::min<Real>( 700.0f, directDist * 0.35f );
 					Region3D extent;
 					TheTerrainLogic->getExtent( &extent );
 					const Real minX = extent.lo.x + 120.0f;
-					const Real maxX = max<Real>( minX, extent.hi.x - 120.0f );
+					const Real maxX = std::max<Real>( minX, extent.hi.x - 120.0f );
 					const Real minY = extent.lo.y + 120.0f;
-					const Real maxY = max<Real>( minY, extent.hi.y - 120.0f );
+					const Real maxY = std::max<Real>( minY, extent.hi.y - 120.0f );
 
 					Coord3D leftFlank;
-					leftFlank.x = clamp( minX, mid.x + perpX * lat, maxX );
-					leftFlank.y = clamp( minY, mid.y + perpY * lat, maxY );
+					leftFlank.x = std::clamp( mid.x + perpX * lat, minX, maxX );
+					leftFlank.y = std::clamp( mid.y + perpY * lat, minY, maxY );
 					leftFlank.z = TheTerrainLogic->getGroundHeight( leftFlank.x, leftFlank.y );
 
 					Coord3D rightFlank;
-					rightFlank.x = clamp( minX, mid.x - perpX * lat, maxX );
-					rightFlank.y = clamp( minY, mid.y - perpY * lat, maxY );
+					rightFlank.x = std::clamp( mid.x - perpX * lat, minX, maxX );
+					rightFlank.y = std::clamp( mid.y - perpY * lat, minY, maxY );
 					rightFlank.z = TheTerrainLogic->getGroundHeight( rightFlank.x, rightFlank.y );
 
 					const Real leftThreat = m_influence.enemyAt( leftFlank.x, leftFlank.y );

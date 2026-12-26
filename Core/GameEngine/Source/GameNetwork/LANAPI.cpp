@@ -34,6 +34,7 @@
 #include "GameClient/GameText.h"
 #include "GameClient/MapUtil.h"
 #include "Common/UserPreferences.h"
+#include "Common/OptionPreferences.h"
 #include "GameLogic/GameLogic.h"
 
 #include "GameNetwork/LANInterfaceDevice.h"
@@ -86,6 +87,7 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_directConnectRemoteIP = 0;
 	m_actionTimeout = 5000; // ms
 	m_lastUpdate = 0;
+	m_lastPeerProbeTime = 0;
 	m_transport = new Transport;
 	m_isActive = TRUE;
 }
@@ -117,6 +119,10 @@ void LANAPI::init()
 	m_directConnectRemoteIP = 0;
 
 	m_lastGameopt = "";
+
+	// GeneralsX @feature sam27697 20/12/2026 Pick up the discovery peer list every time the LAN menus are entered,
+	// so an edit of Options.ini applies without restarting the game.
+	loadDiscoveryPeers();
 
 #if TELL_COMPUTER_IDENTITY_IN_LAN_LOBBY
 	char userName[UNLEN + 1];
@@ -274,7 +280,63 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
 				GetMessageTypeString(msg->messageType).str(), PRINTF_IP_AS_4_INTS(m_broadcastAddr), lobbyPort, PRINTF_IP_AS_4_INTS(m_localIP), queued);
 			fflush(stderr); */
 		}
+
+		// GeneralsX @feature sam27697 20/12/2026 Broadcasts do not cross layer 3 tunnels (WireGuard, Tailscale),
+		// so every broadcast lobby packet also goes to the configured discovery peers by unicast (issue #432).
+		sendToDiscoveryPeers(msg, ip);
 	}
+}
+
+// GeneralsX @feature sam27697 20/12/2026 Read the discovery peer list from the user options (issue #432).
+void LANAPI::loadDiscoveryPeers()
+{
+	OptionPreferences optionPrefs;
+	const AsciiString peerList = optionPrefs.getLANDiscoveryPeers();
+	const Int count = m_discoveryPeers.parse(peerList.str());
+	m_lastPeerProbeTime = 0;
+	DEBUG_LOG(("LANAPI::loadDiscoveryPeers - %d discovery peer(s) from '%s'", count, peerList.str()));
+	(void)count;
+}
+
+// GeneralsX @feature sam27697 20/12/2026 Send a lobby packet to each discovery peer by unicast (issue #432).
+// skipIP is a destination that already got this packet directly; our own addresses are never a peer.
+void LANAPI::sendToDiscoveryPeers(LANMessage *msg, UnsignedInt skipIP)
+{
+	if (msg == nullptr)
+	{
+		return;
+	}
+
+	const Int peerCount = m_discoveryPeers.getCount();
+	for (Int i = 0; i < peerCount; ++i)
+	{
+		const UnsignedInt peerIP = m_discoveryPeers.getPeer(i);
+		if (peerIP == skipIP || peerIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(peerIP))
+		{
+			continue;
+		}
+
+		Bool queued = m_transport->queueSend(peerIP, lobbyPort, (unsigned char *)msg, sizeof(LANMessage));
+		DEBUG_LOG(("LANAPI::sendToDiscoveryPeers - type=%s dst=%d.%d.%d.%d:%d queued=%d",
+			GetMessageTypeString(msg->messageType).str(), PRINTF_IP_AS_4_INTS(peerIP), lobbyPort, queued));
+		(void)queued;
+	}
+}
+
+// GeneralsX @feature sam27697 20/12/2026 Ask each discovery peer where it is (issue #432). The peer answers the
+// sender directly, so its lobby presence or hosted game stays listed here even when the peer has no peer list
+// of its own and its periodic announcements only go out as broadcasts.
+void LANAPI::probeDiscoveryPeers()
+{
+	if (m_discoveryPeers.getCount() == 0)
+	{
+		return;
+	}
+
+	LANMessage msg;
+	msg.messageType = LANMessage::MSG_REQUEST_LOCATIONS;
+	fillInLANMessage( &msg );
+	sendToDiscoveryPeers(&msg, 0);
 }
 
 
@@ -571,6 +633,15 @@ void LANAPI::update()
 		}
 	}
 
+	// GeneralsX @feature sam27697 20/12/2026 While in the lobby, keep asking the discovery peers where they are.
+	// This runs on its own timer because handleRequestLocations() restarts m_lastResendTime (issue #432).
+	if (m_inLobby && m_pendingAction == ACT_NONE && m_discoveryPeers.getCount() > 0
+		&& now > s_resendDelta + m_lastPeerProbeTime)
+	{
+		m_lastPeerProbeTime = now;
+		probeDiscoveryPeers();
+	}
+
 	Bool playerListChanged = false;
 	Bool gameListChanged = false;
 
@@ -771,6 +842,14 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 	/* 	fprintf(stderr, "[LAN86] RequestGameJoin local=%d.%d.%d.%d hostIP=%d.%d.%d.%d sendIP=%d.%d.%d.%d prevPending=%d game=%ls direct=%d\n",
 		PRINTF_IP_AS_4_INTS(m_localIP), PRINTF_IP_AS_4_INTS(game->getSlot(0)->getIP()), PRINTF_IP_AS_4_INTS(ip),
 		m_pendingAction, game->getName().str(), game->getIsDirectConnect()); */
+
+	// GeneralsX @feature sam27697 20/12/2026 A join from the lobby list goes straight to the host as well as by
+	// broadcast, so a game that was discovered through a tunnel without broadcast can also be joined (issue #432).
+	// The host already gets a direct and a broadcast copy on Direct Connect joins and answers the first one.
+	if (ip == 0)
+	{
+		ip = game->getSlot(0)->getIP();
+	}
 
 	sendMessage(&msg, ip);
 

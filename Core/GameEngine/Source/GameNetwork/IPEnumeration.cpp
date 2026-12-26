@@ -162,9 +162,30 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 
 	newIP->setIPstring(str);
 	newIP->setIP(ip);
+	newIP->setIsHostRouteTunnel(LANInterfaceDevice::isHostRouteTunnelAddress(ip));
 
 	DEBUG_LOG(("IP: 0x%8.8X (%s)", ip, str.str()));
 	/* 	fprintf(stderr, "[LAN86] addNewIP accepted %s numeric=0x%8.8X\n", str.str(), ip); */
+
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Keep host-route tunnel addresses (e.g. Tailscale) after physical adapters,
+	// and loopback addresses last so automatic fallbacks never pick synthetic 127.x.y.z in multi-instance mode.
+	auto sortsBefore = [](const EnumeratedIP *lhs, const EnumeratedIP *rhs) -> Bool
+	{
+		auto rank = [](const EnumeratedIP *entry) -> Int
+		{
+			// GeneralsX @bugfix fbraz3 22/12/2026 Physical (0) < tunnel (1) < loopback (2).
+			if ((entry->getIP() >> 24) == 127) return 2;
+			if (entry->isHostRouteTunnel()) return 1;
+			return 0;
+		};
+		const Int lhsRank = rank(lhs);
+		const Int rhsRank = rank(rhs);
+		if (lhsRank != rhsRank)
+		{
+			return lhsRank < rhsRank;
+		}
+		return lhs->getIP() < rhs->getIP();
+	};
 
 	// Add the IP to the list in ascending order
 	if (!m_IPlist)
@@ -174,7 +195,7 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 	}
 	else
 	{
-		if (newIP->getIP() < m_IPlist->getIP())
+		if (sortsBefore(newIP, m_IPlist))
 		{
 			newIP->setNext(m_IPlist);
 			m_IPlist = newIP;
@@ -182,7 +203,7 @@ void IPEnumeration::addNewIP( UnsignedByte a, UnsignedByte b, UnsignedByte c, Un
 		else
 		{
 			EnumeratedIP *p = m_IPlist;
-			while (p->getNext() && p->getNext()->getIP() < newIP->getIP())
+			while (p->getNext() && sortsBefore(p->getNext(), newIP))
 			{
 				p = p->getNext();
 			}

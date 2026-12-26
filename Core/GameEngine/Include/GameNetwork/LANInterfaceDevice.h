@@ -54,4 +54,8 @@ public:
 
 	// GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Test if an IPv4 address belongs to a real active local network adapter (excluding loopback).
 	static Bool isRealLocalInterfaceAddress(UnsignedInt ip);
+
+	// GeneralsX @bugfix khiziresmars 20/12/2026 Test if an IPv4 address belongs to a point-to-point /32 tunnel (e.g. Tailscale on macOS),
+	// so address lists can keep physical adapters first. Always FALSE on Windows.
+	static Bool isHostRouteTunnelAddress(UnsignedInt ip);
 };

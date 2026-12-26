@@ -5,13 +5,12 @@ applyTo: 'cmake/**,CMakeLists.txt,CMakePresets.json'
 ## Build Presets
 
 ### Cross-Platform Active Targets
-- **`win64`** — MSVC x64 (`RelWithDebInfo`), SDL3 + MiniAudio + FFmpeg + NGMP + embedded `d3d8to9` (Direct3D 9) — **PRIMARY WINDOWS**
+- **`win64`** — MSVC x64 (`RelWithDebInfo`), SDL3 + MiniAudio + FFmpeg + NGMP + native `D3D11` (primary) & embedded `d3d8to9` (fallback) — **PRIMARY WINDOWS**
 - **`win64-debug`** — MSVC x64 (`Debug`) variant
-- **`linux64-deploy`** — GCC/Clang x86_64, Release — **PRIMARY LINUX**
-- **`linux64-testing`** — Linux debug variant
+- **`linux64-deploy`** — GCC/Clang x86_64, RelWithDebInfo — **PRIMARY LINUX**
 - **`macos-vulkan`** — macOS ARM64, RelWithDebInfo — **PRIMARY MACOS**
-- **`webgpu`** — Emscripten 32-bit WebAssembly + WebGPU (`z_generals` / `GeneralsXZH`, exception to DXVK — uses `WebGPUDevice` + `web/` frontend)
-- **`webgl2`** — Emscripten 32-bit WebAssembly + WebGL2 / OpenGL ES 3.0 (`z_generals` / `GeneralsXZH`, fallback browser backend when WebGPU is unavailable)
+- **`webgpu`** — Emscripten 32-bit WebAssembly + WebGPU (`z_generals` / `GeneralsXZH`, uses `Core/GeneralsX/Drivers/Graphics/WebGPU/` + `web/` frontend)
+- **`webgl2`** — Emscripten 32-bit WebAssembly + WebGL2 / OpenGL ES 3.0 (`z_generals` / `GeneralsXZH`, fallback browser backend via `Core/GeneralsX/Drivers/Graphics/WebGL/`)
 - **`mingw-w64-i686`** — exploratory MinGW-w64 cross-compile for Windows
 
 ### Legacy / Superseded

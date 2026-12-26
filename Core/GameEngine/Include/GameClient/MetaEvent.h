@@ -28,6 +28,7 @@
 #pragma once
 
 #include "Common/SubsystemInterface.h"
+#include "GameClient/KeyDefs.h"
 #include "GameClient/InGameUI.h"
 
 
