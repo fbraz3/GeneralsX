@@ -48,6 +48,7 @@
 #endif
 
 #include "dx8wrapper.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 #include "dx8fvf.h"
 #include "dx8vertexbuffer.h"
@@ -2152,10 +2153,12 @@ void DX8Wrapper::End_Scene(bool flip_frames)
 		HRESULT hr;
 		{
 			WWPROFILE("DX8Device::Present()");
+			GeneralsX::Diagnostics::PerfStats::ScopedTimer perfPresentTimer(GeneralsX::Diagnostics::PerfStats::addPresentUs);
 			hr=_Get_D3D_Device8()->Present(nullptr, nullptr, nullptr, nullptr);
 		}
 
 		DX8_RECORD_DX8_CALLS();
+		GeneralsX::Diagnostics::PerfStats::addDx8DrawCalls(FrameStatistics.draw_calls);
 
 		if (SUCCEEDED(hr)) {
 #ifdef EXTENDED_STATS
@@ -2261,24 +2264,27 @@ void DX8Wrapper::Clear(bool clear_color, bool clear_z_stencil, const Vector3 &co
 								_PresentParameters.AutoDepthStencilFormat == D3DFMT_D24S8 ||
 								_PresentParameters.AutoDepthStencilFormat == D3DFMT_D24X4S4);*/
 	bool has_stencil=false;
-	IDirect3DSurface8* depthbuffer;
-
-	_Get_D3D_Device8()->GetDepthStencilSurface(&depthbuffer);
-	DX8_RECORD_DX8_CALLS();
-
-	if (depthbuffer)
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Only query depth-stencil surface descriptor when clearing depth/stencil.
+	if (clear_z_stencil)
 	{
-		D3DSURFACE_DESC desc;
-		depthbuffer->GetDesc(&desc);
-		has_stencil=
-		(
-			desc.Format==D3DFMT_D15S1 ||
-			desc.Format==D3DFMT_D24S8 ||
-			desc.Format==D3DFMT_D24X4S4
-		);
+		IDirect3DSurface8* depthbuffer = nullptr;
+		_Get_D3D_Device8()->GetDepthStencilSurface(&depthbuffer);
+		DX8_RECORD_DX8_CALLS();
 
-		// release ref
-		depthbuffer->Release();
+		if (depthbuffer)
+		{
+			D3DSURFACE_DESC desc;
+			depthbuffer->GetDesc(&desc);
+			has_stencil=
+			(
+				desc.Format==D3DFMT_D15S1 ||
+				desc.Format==D3DFMT_D24S8 ||
+				desc.Format==D3DFMT_D24X4S4
+			);
+
+			// release ref
+			depthbuffer->Release();
+		}
 	}
 
 	DWORD flags = 0;
@@ -2416,13 +2422,8 @@ void DX8Wrapper::Draw_Sorting_IB_VB(
 		VertexFormatXYZNDUV2* src = static_cast<SortingVertexBufferClass*>(render_state.vertex_buffers[0])->VertexBuffer;
 		VertexFormatXYZNDUV2* dest= lock.Get_Formatted_Vertex_Array();
 		src += render_state.vba_offset + render_state.index_base_offset + min_vertex_index;
-		unsigned  size = dyn_vb_access.FVF_Info().Get_FVF_Size()*vertex_count/sizeof(unsigned);
-		unsigned *dest_u =(unsigned*) dest;
-		unsigned *src_u = (unsigned*) src;
-
-		for (unsigned i=0;i<size;++i) {
-			*dest_u++=*src_u++;
-		}
+		// GeneralsX @performance Mr. Meeseeks 25/12/2026 Replace manual 4-byte copy loop with memcpy.
+		memcpy(dest, src, static_cast<size_t>(dyn_vb_access.FVF_Info().Get_FVF_Size()) * vertex_count);
 	}
 
 	DX8CALL(SetStreamSource(

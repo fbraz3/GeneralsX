@@ -169,6 +169,7 @@
                 "SAGE_USE_NGMP": "ON",
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_BUILD_OPTION_FFMPEG": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON",
                 "RTS_BUILD_OPTION_SAGE_PATCH": "OFF",
                 "RTS_BUILD_CORE_TOOLS": "OFF",
                 "RTS_BUILD_ZEROHOUR_TOOLS": "OFF",
@@ -190,6 +191,16 @@
             "description": "Windows 64-bit native debug build.",
             "cacheVariables": {
                 "RTS_BUILD_OPTION_DEBUG": "ON"
+            }
+        },
+        {
+            "name": "win64-profile",
+            "inherits": "win64",
+            "hidden": false,
+            "displayName": "Windows 64bit Tracy Profile",
+            "description": "Windows 64-bit native build with Tracy profiling enabled.",
+            "cacheVariables": {
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
             }
         },
         {
@@ -246,7 +257,18 @@
                 "SAGE_USE_GLM": "ON",
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_CRASHDUMP_ENABLE": "OFF",
-                "RTS_BUILD_OPTION_FFMPEG": "ON"
+                "RTS_BUILD_OPTION_FFMPEG": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON"
+            }
+        },
+        {
+            "name": "linux64-profile",
+            "displayName": "Linux 64-bit Tracy Profile",
+            "inherits": "linux64-deploy",
+            "hidden": false,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
             }
         },
         {
@@ -291,12 +313,24 @@
                 "SAGE_UPDATE_CHECK": "ON",
                 "RTS_CRASHDUMP_ENABLE": "OFF",
                 "RTS_BUILD_OPTION_FFMPEG": "ON",
-                "RTS_BUILD_OPTION_SAGE_PATCH": "ON"
+                "RTS_BUILD_OPTION_SAGE_PATCH": "ON",
+                "RTS_BUILD_OPTION_LTO": "ON"
             },
             "environment": {
                 "PKG_CONFIG_PATH": "/opt/homebrew/lib/pkgconfig"
             },
             "description": "Phase 5 macOS port: arm64 native (Apple Silicon) with MoltenVK for graphics, SDL3 for windowing, MiniAudio for audio."
+        },
+        {
+            "name": "macos-profile",
+            "displayName": "macOS arm64 Tracy Profile",
+            "inherits": "macos-vulkan",
+            "hidden": false,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "RTS_BUILD_OPTION_PROFILE_TRACY": "ON"
+            },
+            "description": "macOS arm64 native build with Tracy profiling enabled."
         },
         {
             "name": "macos-openal",
@@ -467,6 +501,13 @@
             "configuration": "Debug"
         },
         {
+            "name": "win64-profile",
+            "configurePreset": "win64-profile",
+            "displayName": "Build Windows 64bit Tracy Profile",
+            "description": "Build Windows 64bit Tracy Profile",
+            "configuration": "RelWithDebInfo"
+        },
+        {
             "name": "unix",
             "configurePreset": "unix",
             "displayName": "Build Unix 32bit VCPKG Release",
@@ -496,6 +537,18 @@
             "configurePreset": "linux64-deploy",
             "displayName": "Build Linux 64-bit DXVK/SDL3/MiniAudio Release",
             "description": "Build Linux 64-bit with DXVK graphics, SDL3 windowing, and MiniAudio audio (recommended)"
+        },
+        {
+            "name": "linux64-profile",
+            "configurePreset": "linux64-profile",
+            "displayName": "Build Linux 64-bit Tracy Profile",
+            "description": "Build Linux 64-bit with Tracy profiling enabled"
+        },
+        {
+            "name": "macos-profile",
+            "configurePreset": "macos-profile",
+            "displayName": "Build macOS arm64 Tracy Profile",
+            "description": "Build macOS arm64 with Tracy profiling enabled"
         },
         {
             "name": "linux64-openal",

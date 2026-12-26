@@ -694,14 +694,20 @@ bool OpenGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_gl.GenVertexArrays(1, &m_canonicalVAO);
 	m_gl.GenBuffers(1, &m_canonicalVBO);
 	m_gl.GenBuffers(1, &m_canonicalIBO);
+	m_gl.GenVertexArrays(1, &m_ffpVAO);
+	m_gl.GenVertexArrays(1, &m_customVsVAO);
+	m_gl.GenBuffers(1, &m_vertexUBO);
+	m_gl.GenBuffers(1, &m_combinerUBO);
+	m_gl.GenBuffers(1, &m_vsCustomUBO);
+	m_gl.GenBuffers(1, &m_psConstUBO);
+
+	m_uboAlignment = static_cast<size_t>((std::max)(16, m_caps.uniformBufferOffsetAlignment));
 	m_canonicalVBOSize = kInitialCanonicalVerts * sizeof(RHI::GfxCanonicalVertex);
 	m_canonicalIBOSize = kInitialCanonicalIndices * sizeof(uint32_t);
-	m_canonicalVertexCursor = 0u;
-	m_canonicalIndexCursor = 0u;
+	allocateStreamingRings();
 
 	m_gl.BindVertexArray(m_canonicalVAO);
 	m_gl.BindBuffer(kGL_ARRAY_BUFFER, m_canonicalVBO);
-	m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalVBOSize), nullptr, kGL_STREAM_DRAW);
 	const GLsizei canonicalStride = static_cast<GLsizei>(sizeof(RHI::GfxCanonicalVertex));
 	m_gl.EnableVertexAttribArray(0);
 	m_gl.VertexAttribPointer(0, 4, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, position)));
@@ -718,33 +724,7 @@ bool OpenGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_gl.EnableVertexAttribArray(6);
 	m_gl.VertexAttribPointer(6, 1, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, fog)));
 	m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, m_canonicalIBO);
-	m_gl.BufferData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalIBOSize), nullptr, kGL_STREAM_DRAW);
-
-	m_gl.GenVertexArrays(1, &m_ffpVAO);
-	m_gl.GenVertexArrays(1, &m_customVsVAO);
 	m_gl.BindVertexArray(0);
-
-	m_uboAlignment = static_cast<size_t>((std::max)(16, m_caps.uniformBufferOffsetAlignment));
-	m_vertexUboOffset = 0u;
-	m_combinerUboOffset = 0u;
-	m_vsCustomUboOffset = 0u;
-	m_psConstUboOffset = 0u;
-
-	m_gl.GenBuffers(1, &m_vertexUBO);
-	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_vertexUBO);
-	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kVertexUboRingBytes), nullptr, kGL_STREAM_DRAW);
-
-	m_gl.GenBuffers(1, &m_combinerUBO);
-	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_combinerUBO);
-	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kCombinerUboRingBytes), nullptr, kGL_STREAM_DRAW);
-
-	m_gl.GenBuffers(1, &m_vsCustomUBO);
-	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_vsCustomUBO);
-	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kVsCustomUboRingBytes), nullptr, kGL_STREAM_DRAW);
-
-	m_gl.GenBuffers(1, &m_psConstUBO);
-	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_psConstUBO);
-	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kPsConstUboRingBytes), nullptr, kGL_STREAM_DRAW);
 	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, 0);
 
 	m_gl.GenTextures(1, &m_whiteTexture);
@@ -777,6 +757,7 @@ bool OpenGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 
 	m_gl.GenFramebuffers(1, &m_offscreenFBO);
 	m_gl.GenFramebuffers(1, &m_readbackFBO);
+	m_defaultSampler = getOrCreateSampler(RHI::GfxSamplerState{});
 
 	m_activeOffscreen = false;
 	m_passInitialized = false;
@@ -791,11 +772,12 @@ bool OpenGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_currentViewport = { 0u, 0u, m_targetWidth, m_targetHeight, 0.0f, 1.0f };
 	m_deviceReady = true;
 
-	fprintf(stderr, "INFO: OpenGL 3.3 Core backend initialized (Renderer: %s, Version: %s, S3TC: %s, MSAA4x: %s)\n",
+	fprintf(stderr, "INFO: OpenGL 3.3 Core backend initialized (Renderer: %s, Version: %s, S3TC: %s, MSAA4x: %s, PersistentRings: %s)\n",
 		m_caps.renderer.c_str(),
 		m_caps.version.c_str(),
 		m_caps.hasS3TC ? "yes" : "no",
-		(m_caps.maxSamples >= 4) ? "yes" : "no");
+		(m_caps.maxSamples >= 4) ? "yes" : "no",
+		m_usePersistentRings ? "yes" : "no");
 	return true;
 #else
 	setLastError("OpenGLBackend requires SAGE_USE_SDL3=ON");
@@ -816,19 +798,25 @@ void OpenGLBackend::destroyDevice()
 	if (m_gl.BindVertexArray) m_gl.BindVertexArray(0);
 	if (m_gl.UseProgram) m_gl.UseProgram(0);
 
-	for (const auto &[handle, tex] : m_textures)
+	for (GLTextureSlot &slot : m_textureSlots)
 	{
-		(void)handle;
-		if (tex.id && m_gl.DeleteTextures) m_gl.DeleteTextures(1, &tex.id);
+		if (slot.alive && slot.res.id && m_gl.DeleteTextures)
+		{
+			m_gl.DeleteTextures(1, &slot.res.id);
+		}
 	}
-	m_textures.clear();
+	m_textureSlots.clear();
+	m_freeTextureHandles.clear();
 
-	for (const auto &[handle, buf] : m_buffers)
+	for (GLBufferSlot &slot : m_bufferSlots)
 	{
-		(void)handle;
-		if (buf.id && m_gl.DeleteBuffers) m_gl.DeleteBuffers(1, &buf.id);
+		if (slot.alive && slot.res.id && m_gl.DeleteBuffers)
+		{
+			m_gl.DeleteBuffers(1, &slot.res.id);
+		}
 	}
-	m_buffers.clear();
+	m_bufferSlots.clear();
+	m_freeBufferHandles.clear();
 
 	for (const auto &[handle, ps] : m_pixelShaders)
 	{
@@ -844,10 +832,10 @@ void OpenGLBackend::destroyDevice()
 	}
 	m_vertexShaders.clear();
 
-	for (const auto &[key, prog] : m_customPrograms)
+	for (const auto &[key, entry] : m_customPrograms)
 	{
 		(void)key;
-		if (prog && m_gl.DeleteProgram) m_gl.DeleteProgram(prog);
+		if (entry.program && m_gl.DeleteProgram) m_gl.DeleteProgram(entry.program);
 	}
 	m_customPrograms.clear();
 
@@ -857,6 +845,7 @@ void OpenGLBackend::destroyDevice()
 		if (samp && m_gl.DeleteSamplers) m_gl.DeleteSamplers(1, &samp);
 	}
 	m_samplers.clear();
+	m_defaultSampler = 0u;
 
 	for (const auto &[key, rbo] : m_offscreenDepthRBOs)
 	{
@@ -864,6 +853,9 @@ void OpenGLBackend::destroyDevice()
 		if (rbo && m_gl.DeleteRenderbuffers) m_gl.DeleteRenderbuffers(1, &rbo);
 	}
 	m_offscreenDepthRBOs.clear();
+	m_validatedOffscreenFboKeys.clear();
+
+	releasePersistentRingMappings();
 
 	if (m_msaaColorRBO && m_gl.DeleteRenderbuffers)
 	{
@@ -950,6 +942,7 @@ void OpenGLBackend::destroyDevice()
 	m_viewportValid = false;
 	m_cachedFbWidth = 0;
 	m_cachedFbHeight = 0;
+	m_fbSizeRefreshedThisFrame = false;
 	resetStateCache();
 
 	if (m_canonicalVAO && m_gl.DeleteVertexArrays)
@@ -1052,12 +1045,12 @@ void OpenGLBackend::destroyPixelShader(RHI::PixelShaderHandle handle)
 		const RHI::PixelShaderHandle progPs = static_cast<RHI::PixelShaderHandle>(progIt->first & 0xFFFFFFFFull);
 		if (progPs == handle)
 		{
-			if (m_boundProgram == progIt->second)
+			if (m_boundProgram == progIt->second.program)
 			{
 				m_boundProgram = 0u;
 				m_gl.UseProgram(0);
 			}
-			m_gl.DeleteProgram(progIt->second);
+			m_gl.DeleteProgram(progIt->second.program);
 			progIt = m_customPrograms.erase(progIt);
 		}
 		else
@@ -1118,12 +1111,12 @@ void OpenGLBackend::destroyVertexShader(RHI::VertexShaderHandle handle)
 		const RHI::VertexShaderHandle progVs = static_cast<RHI::VertexShaderHandle>(progIt->first >> 32);
 		if (progVs == handle)
 		{
-			if (m_boundProgram == progIt->second)
+			if (m_boundProgram == progIt->second.program)
 			{
 				m_boundProgram = 0u;
 				m_gl.UseProgram(0);
 			}
-			m_gl.DeleteProgram(progIt->second);
+			m_gl.DeleteProgram(progIt->second.program);
 			progIt = m_customPrograms.erase(progIt);
 		}
 		else
@@ -1154,7 +1147,7 @@ GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::
 	const auto existing = m_customPrograms.find(key);
 	if (existing != m_customPrograms.end())
 	{
-		return existing->second;
+		return existing->second.program;
 	}
 
 	GLuint vertShader = m_shaders.ffpVert;
@@ -1189,7 +1182,8 @@ GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::
 		fprintf(stderr, "WARNING: OpenGLBackend::getOrCreateProgram link failed: %s\n", err.c_str());
 		return m_shaders.ffpProgram;
 	}
-	m_customPrograms.emplace(key, program);
+	const GLint flipYLoc = m_gl.GetUniformLocation(program, "u_flipY");
+	m_customPrograms.emplace(key, GLCustomProgramEntry{ program, flipYLoc, 0.0f });
 	return program;
 }
 
@@ -1255,19 +1249,17 @@ RHI::TextureHandle OpenGLBackend::createTexture(const RHI::GfxTextureDesc &desc)
 		}
 	}
 
-	const RHI::TextureHandle handle = m_nextTextureHandle++;
 	GLTextureResource resource;
 	resource.id = texId;
 	resource.desc = desc;
 	resource.desc.mipLevels = mipLevels;
-	m_textures.emplace(handle, resource);
-	return handle;
+	return allocTextureSlot(resource);
 }
 
 void OpenGLBackend::destroyTexture(RHI::TextureHandle handle)
 {
-	const auto it = m_textures.find(handle);
-	if (it == m_textures.end())
+	GLTextureResource *tex = findTexture(handle);
+	if (!tex)
 	{
 		return;
 	}
@@ -1281,16 +1273,19 @@ void OpenGLBackend::destroyTexture(RHI::TextureHandle handle)
 	}
 	for (GLuint &boundTex : m_boundTextures)
 	{
-		if (boundTex == it->second.id)
+		if (boundTex == tex->id)
 		{
 			boundTex = 0u;
 		}
 	}
-	if (it->second.id && m_gl.DeleteTextures)
+	m_validatedOffscreenFboKeys.clear();
+	if (tex->id && m_gl.DeleteTextures)
 	{
-		m_gl.DeleteTextures(1, &it->second.id);
+		m_gl.DeleteTextures(1, &tex->id);
 	}
-	m_textures.erase(it);
+	m_textureSlots[handle].res = {};
+	m_textureSlots[handle].alive = false;
+	m_freeTextureHandles.push_back(handle);
 }
 
 bool OpenGLBackend::uploadTextureMip(
@@ -1302,12 +1297,12 @@ bool OpenGLBackend::uploadTextureMip(
 	uint32_t rowPitch,
 	uint32_t rowCount)
 {
-	const auto it = m_textures.find(handle);
-	if (it == m_textures.end() || !it->second.id || !data || !width || !height || !rowCount)
+	GLTextureResource *tex = findTexture(handle);
+	if (!tex || !tex->id || !data || !width || !height || !rowCount)
 	{
 		return false;
 	}
-	if (mipLevel >= it->second.desc.mipLevels)
+	if (mipLevel >= tex->desc.mipLevels)
 	{
 		return false;
 	}
@@ -1318,11 +1313,11 @@ bool OpenGLBackend::uploadTextureMip(
 		m_gl.ActiveTexture(kGL_TEXTURE0);
 		m_activeTexUnit = 0u;
 	}
-	m_gl.BindTexture(kGL_TEXTURE_2D, it->second.id);
-	m_boundTextures[0] = it->second.id;
+	m_gl.BindTexture(kGL_TEXTURE_2D, tex->id);
+	m_boundTextures[0] = tex->id;
 	m_gl.PixelStorei(kGL_UNPACK_ALIGNMENT, 1);
 
-	const RHI::GfxPixelFormat format = it->second.desc.format;
+	const RHI::GfxPixelFormat format = tex->desc.format;
 	if (isCompressedGfxFormat(format))
 	{
 		const GLenum glFmt = toGLCompressedFormat(format);
@@ -1380,6 +1375,271 @@ bool OpenGLBackend::uploadTextureMip(
 	return true;
 }
 
+OpenGLBackend::GLTextureResource *OpenGLBackend::findTexture(RHI::TextureHandle handle)
+{
+	if (handle > 0u && handle < m_textureSlots.size() && m_textureSlots[handle].alive)
+	{
+		return &m_textureSlots[handle].res;
+	}
+	return nullptr;
+}
+
+const OpenGLBackend::GLTextureResource *OpenGLBackend::findTexture(RHI::TextureHandle handle) const
+{
+	if (handle > 0u && handle < m_textureSlots.size() && m_textureSlots[handle].alive)
+	{
+		return &m_textureSlots[handle].res;
+	}
+	return nullptr;
+}
+
+RHI::TextureHandle OpenGLBackend::allocTextureSlot(const GLTextureResource &res)
+{
+	if (m_textureSlots.empty())
+	{
+		m_textureSlots.emplace_back(); // slot 0 reserved for kInvalidTexture
+	}
+	RHI::TextureHandle handle = RHI::kInvalidTexture;
+	if (!m_freeTextureHandles.empty())
+	{
+		handle = m_freeTextureHandles.back();
+		m_freeTextureHandles.pop_back();
+		m_textureSlots[handle].alive = true;
+		m_textureSlots[handle].res = res;
+	}
+	else
+	{
+		handle = static_cast<RHI::TextureHandle>(m_textureSlots.size());
+		m_textureSlots.push_back(GLTextureSlot{ true, res });
+	}
+	return handle;
+}
+
+OpenGLBackend::GLBufferResource *OpenGLBackend::findBuffer(RHI::BufferHandle handle)
+{
+	if (handle > 0u && handle < m_bufferSlots.size() && m_bufferSlots[handle].alive)
+	{
+		return &m_bufferSlots[handle].res;
+	}
+	return nullptr;
+}
+
+RHI::BufferHandle OpenGLBackend::allocBufferSlot(const GLBufferResource &res)
+{
+	if (m_bufferSlots.empty())
+	{
+		m_bufferSlots.emplace_back(); // slot 0 reserved for kInvalidBuffer
+	}
+	RHI::BufferHandle handle = RHI::kInvalidBuffer;
+	if (!m_freeBufferHandles.empty())
+	{
+		handle = m_freeBufferHandles.back();
+		m_freeBufferHandles.pop_back();
+		m_bufferSlots[handle].alive = true;
+		m_bufferSlots[handle].res = res;
+	}
+	else
+	{
+		handle = static_cast<RHI::BufferHandle>(m_bufferSlots.size());
+		m_bufferSlots.push_back(GLBufferSlot{ true, res });
+	}
+	return handle;
+}
+
+void OpenGLBackend::waitForSync(GLsync sync)
+{
+	if (!sync || !m_gl.ClientWaitSync)
+	{
+		return;
+	}
+	for (;;)
+	{
+		const GLenum r = m_gl.ClientWaitSync(sync, kGL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+		if (r == kGL_ALREADY_SIGNALED || r == kGL_CONDITION_SATISFIED || r == kGL_WAIT_FAILED)
+		{
+			break;
+		}
+	}
+}
+
+void OpenGLBackend::releasePersistentRingMappings()
+{
+	for (GLsync &s : m_ringFences)
+	{
+		if (s && m_gl.DeleteSync)
+		{
+			m_gl.DeleteSync(s);
+		}
+		s = nullptr;
+	}
+	if (m_gl.BindBuffer && m_gl.UnmapBuffer)
+	{
+		auto unmapIfMapped = [&](GLenum target, GLuint buf, uint8_t *&ptr) {
+			if (ptr && buf)
+			{
+				m_gl.BindBuffer(target, buf);
+				m_gl.UnmapBuffer(target);
+			}
+			ptr = nullptr;
+		};
+		unmapIfMapped(kGL_UNIFORM_BUFFER, m_vertexUBO, m_vertexUboMapped);
+		unmapIfMapped(kGL_UNIFORM_BUFFER, m_combinerUBO, m_combinerUboMapped);
+		unmapIfMapped(kGL_UNIFORM_BUFFER, m_vsCustomUBO, m_vsCustomUboMapped);
+		unmapIfMapped(kGL_UNIFORM_BUFFER, m_psConstUBO, m_psConstUboMapped);
+		unmapIfMapped(kGL_ARRAY_BUFFER, m_canonicalVBO, m_canonicalVboMapped);
+		unmapIfMapped(kGL_ELEMENT_ARRAY_BUFFER, m_canonicalIBO, m_canonicalIboMapped);
+		m_gl.BindBuffer(kGL_UNIFORM_BUFFER, 0);
+		m_gl.BindBuffer(kGL_ARRAY_BUFFER, 0);
+		m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, 0);
+	}
+	else
+	{
+		m_vertexUboMapped = nullptr;
+		m_combinerUboMapped = nullptr;
+		m_vsCustomUboMapped = nullptr;
+		m_psConstUboMapped = nullptr;
+		m_canonicalVboMapped = nullptr;
+		m_canonicalIboMapped = nullptr;
+	}
+	m_usePersistentRings = false;
+	m_ringFrameIndex = 0u;
+}
+
+void OpenGLBackend::allocateStreamingRings()
+{
+	// GeneralsX @performance Mr. Meeseeks 25/12/2026 Triple-buffered persistent coherent mapped rings (GL_ARB_buffer_storage / GL 4.4+) with clean GL 3.3 fallback
+	releasePersistentRingMappings();
+	m_vertexUboOffset = 0u;
+	m_combinerUboOffset = 0u;
+	m_vsCustomUboOffset = 0u;
+	m_psConstUboOffset = 0u;
+	m_canonicalVertexCursor = 0u;
+	m_canonicalIndexCursor = 0u;
+
+	if (m_caps.hasBufferStorage)
+	{
+		constexpr GLbitfield kPersistFlags = kGL_MAP_WRITE_BIT | kGL_MAP_PERSISTENT_BIT | kGL_MAP_COHERENT_BIT;
+		auto allocPersistent = [&](GLenum target, GLuint buf, size_t sliceSize, uint8_t *&outPtr) -> bool {
+			const GLsizeiptr totalSize = static_cast<GLsizeiptr>(sliceSize * kPersistentRingFrames);
+			m_gl.BindBuffer(target, buf);
+			m_gl.BufferStorage(target, totalSize, nullptr, kPersistFlags);
+			void *mapped = m_gl.MapBufferRange(target, 0, totalSize, kPersistFlags);
+			if (!mapped)
+			{
+				return false;
+			}
+			outPtr = static_cast<uint8_t *>(mapped);
+			return true;
+		};
+
+		const bool ok =
+			allocPersistent(kGL_UNIFORM_BUFFER, m_vertexUBO, kVertexUboRingBytes, m_vertexUboMapped) &&
+			allocPersistent(kGL_UNIFORM_BUFFER, m_combinerUBO, kCombinerUboRingBytes, m_combinerUboMapped) &&
+			allocPersistent(kGL_UNIFORM_BUFFER, m_vsCustomUBO, kVsCustomUboRingBytes, m_vsCustomUboMapped) &&
+			allocPersistent(kGL_UNIFORM_BUFFER, m_psConstUBO, kPsConstUboRingBytes, m_psConstUboMapped) &&
+			allocPersistent(kGL_ARRAY_BUFFER, m_canonicalVBO, m_canonicalVBOSize, m_canonicalVboMapped) &&
+			allocPersistent(kGL_ELEMENT_ARRAY_BUFFER, m_canonicalIBO, m_canonicalIBOSize, m_canonicalIboMapped);
+
+		if (ok)
+		{
+			m_usePersistentRings = true;
+			m_ringFrameIndex = 0u;
+			m_gl.BindBuffer(kGL_UNIFORM_BUFFER, 0);
+			m_gl.BindBuffer(kGL_ARRAY_BUFFER, 0);
+			m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, 0);
+			return;
+		}
+		releasePersistentRingMappings();
+		// Recreate immutable buffer names before falling back to mutable glBufferData
+		m_gl.DeleteBuffers(1, &m_vertexUBO);
+		m_gl.DeleteBuffers(1, &m_combinerUBO);
+		m_gl.DeleteBuffers(1, &m_vsCustomUBO);
+		m_gl.DeleteBuffers(1, &m_psConstUBO);
+		m_gl.DeleteBuffers(1, &m_canonicalVBO);
+		m_gl.DeleteBuffers(1, &m_canonicalIBO);
+		m_gl.GenBuffers(1, &m_vertexUBO);
+		m_gl.GenBuffers(1, &m_combinerUBO);
+		m_gl.GenBuffers(1, &m_vsCustomUBO);
+		m_gl.GenBuffers(1, &m_psConstUBO);
+		m_gl.GenBuffers(1, &m_canonicalVBO);
+		m_gl.GenBuffers(1, &m_canonicalIBO);
+	}
+
+	m_gl.BindBuffer(kGL_ARRAY_BUFFER, m_canonicalVBO);
+	m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalVBOSize), nullptr, kGL_STREAM_DRAW);
+	m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, m_canonicalIBO);
+	m_gl.BufferData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalIBOSize), nullptr, kGL_STREAM_DRAW);
+	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_vertexUBO);
+	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kVertexUboRingBytes), nullptr, kGL_STREAM_DRAW);
+	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_combinerUBO);
+	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kCombinerUboRingBytes), nullptr, kGL_STREAM_DRAW);
+	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_vsCustomUBO);
+	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kVsCustomUboRingBytes), nullptr, kGL_STREAM_DRAW);
+	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_psConstUBO);
+	m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kPsConstUboRingBytes), nullptr, kGL_STREAM_DRAW);
+	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, 0);
+	m_gl.BindBuffer(kGL_ARRAY_BUFFER, 0);
+	m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void OpenGLBackend::growPersistentCanonicalBuffer(bool isIndex, size_t neededBytes)
+{
+	for (GLsync &s : m_ringFences)
+	{
+		if (s)
+		{
+			waitForSync(s);
+			m_gl.DeleteSync(s);
+			s = nullptr;
+		}
+	}
+	const size_t elemSize = isIndex ? sizeof(uint32_t) : sizeof(RHI::GfxCanonicalVertex);
+	const size_t roundedNeeded = ((neededBytes + elemSize - 1u) / elemSize) * elemSize;
+	GLenum target = isIndex ? kGL_ELEMENT_ARRAY_BUFFER : kGL_ARRAY_BUFFER;
+	GLuint &buf = isIndex ? m_canonicalIBO : m_canonicalVBO;
+	uint8_t *&mapped = isIndex ? m_canonicalIboMapped : m_canonicalVboMapped;
+	size_t &sliceSize = isIndex ? m_canonicalIBOSize : m_canonicalVBOSize;
+	size_t &cursor = isIndex ? m_canonicalIndexCursor : m_canonicalVertexCursor;
+
+	const size_t newSliceSize = (std::max)(sliceSize * 2u, roundedNeeded);
+	constexpr GLbitfield kPersistFlags = kGL_MAP_WRITE_BIT | kGL_MAP_PERSISTENT_BIT | kGL_MAP_COHERENT_BIT;
+	if (mapped)
+	{
+		m_gl.BindBuffer(target, buf);
+		m_gl.UnmapBuffer(target);
+		mapped = nullptr;
+	}
+	m_gl.DeleteBuffers(1, &buf);
+	m_gl.GenBuffers(1, &buf);
+	m_gl.BindBuffer(target, buf);
+	m_gl.BufferStorage(target, static_cast<GLsizeiptr>(newSliceSize * kPersistentRingFrames), nullptr, kPersistFlags);
+	void *ptr = m_gl.MapBufferRange(target, 0, static_cast<GLsizeiptr>(newSliceSize * kPersistentRingFrames), kPersistFlags);
+	mapped = static_cast<uint8_t *>(ptr);
+	sliceSize = newSliceSize;
+	cursor = 0u;
+	if (m_canonicalVAO)
+	{
+		m_gl.BindVertexArray(m_canonicalVAO);
+		if (isIndex)
+		{
+			m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, buf);
+		}
+		else
+		{
+			const GLsizei canonicalStride = static_cast<GLsizei>(sizeof(RHI::GfxCanonicalVertex));
+			m_gl.BindBuffer(kGL_ARRAY_BUFFER, buf);
+			m_gl.VertexAttribPointer(0, 4, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, position)));
+			m_gl.VertexAttribPointer(1, 4, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, color)));
+			m_gl.VertexAttribPointer(2, 2, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, uv)));
+			m_gl.VertexAttribPointer(3, 2, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 2));
+			m_gl.VertexAttribPointer(4, 2, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 4));
+			m_gl.VertexAttribPointer(5, 2, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 6));
+			m_gl.VertexAttribPointer(6, 1, kGL_FLOAT, kGL_FALSE, canonicalStride, reinterpret_cast<const void *>(offsetof(RHI::GfxCanonicalVertex, fog)));
+		}
+		m_boundVAO = m_canonicalVAO;
+	}
+}
+
 bool OpenGLBackend::copyTexture(
 	RHI::TextureHandle src,
 	uint32_t srcMip,
@@ -1393,8 +1653,8 @@ bool OpenGLBackend::copyTexture(
 	{
 		return false;
 	}
-	const auto dstIt = m_textures.find(dst);
-	if (dstIt == m_textures.end() || !dstIt->second.id || dstMip >= dstIt->second.desc.mipLevels)
+	GLTextureResource *dstTex = findTexture(dst);
+	if (!dstTex || !dstTex->id || dstMip >= dstTex->desc.mipLevels)
 	{
 		return false;
 	}
@@ -1416,18 +1676,18 @@ bool OpenGLBackend::copyTexture(
 	}
 	else
 	{
-		const auto srcIt = m_textures.find(src);
-		if (srcIt == m_textures.end() || !srcIt->second.id || srcMip >= srcIt->second.desc.mipLevels)
+		GLTextureResource *srcTex = findTexture(src);
+		if (!srcTex || !srcTex->id || srcMip >= srcTex->desc.mipLevels)
 		{
 			return false;
 		}
-		srcId = srcIt->second.id;
-		srcW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
-		srcH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
+		srcId = srcTex->id;
+		srcW = (std::max)(1u, srcTex->desc.width >> srcMip);
+		srcH = (std::max)(1u, srcTex->desc.height >> srcMip);
 	}
 
-	const uint32_t dstW = (std::max)(1u, dstIt->second.desc.width >> dstMip);
-	const uint32_t dstH = (std::max)(1u, dstIt->second.desc.height >> dstMip);
+	const uint32_t dstW = (std::max)(1u, dstTex->desc.width >> dstMip);
+	const uint32_t dstH = (std::max)(1u, dstTex->desc.height >> dstMip);
 
 	const uint32_t left = srcRect ? (std::min)(srcRect->left, srcW) : 0u;
 	const uint32_t top = srcRect ? (std::min)(srcRect->top, srcH) : 0u;
@@ -1475,7 +1735,7 @@ bool OpenGLBackend::copyTexture(
 	}
 
 	m_gl.BindFramebuffer(kGL_DRAW_FRAMEBUFFER, m_offscreenFBO);
-	m_gl.FramebufferTexture2D(kGL_DRAW_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, kGL_TEXTURE_2D, dstIt->second.id, static_cast<GLint>(dstMip));
+	m_gl.FramebufferTexture2D(kGL_DRAW_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, kGL_TEXTURE_2D, dstTex->id, static_cast<GLint>(dstMip));
 	m_gl.FramebufferRenderbuffer(kGL_DRAW_FRAMEBUFFER, kGL_DEPTH_STENCIL_ATTACHMENT, kGL_RENDERBUFFER, 0);
 	m_gl.DrawBuffer(kGL_COLOR_ATTACHMENT0);
 
@@ -1521,15 +1781,15 @@ bool OpenGLBackend::readbackTexture(
 	}
 	else
 	{
-		const auto srcIt = m_textures.find(src);
-		if (srcIt == m_textures.end() || !srcIt->second.id || srcMip >= srcIt->second.desc.mipLevels)
+		GLTextureResource *srcTex = findTexture(src);
+		if (!srcTex || !srcTex->id || srcMip >= srcTex->desc.mipLevels)
 		{
 			return false;
 		}
-		texW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
-		texH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
+		texW = (std::max)(1u, srcTex->desc.width >> srcMip);
+		texH = (std::max)(1u, srcTex->desc.height >> srcMip);
 		m_gl.BindFramebuffer(kGL_READ_FRAMEBUFFER, m_readbackFBO);
-		m_gl.FramebufferTexture2D(kGL_READ_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, kGL_TEXTURE_2D, srcIt->second.id, static_cast<GLint>(srcMip));
+		m_gl.FramebufferTexture2D(kGL_READ_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, kGL_TEXTURE_2D, srcTex->id, static_cast<GLint>(srcMip));
 		m_gl.ReadBuffer(kGL_COLOR_ATTACHMENT0);
 	}
 
@@ -1641,48 +1901,48 @@ RHI::BufferHandle OpenGLBackend::createBuffer(const RHI::GfxBufferDesc &desc)
 	m_gl.BufferData(target, static_cast<GLsizeiptr>(desc.sizeBytes), nullptr, usage);
 	m_gl.BindBuffer(target, 0);
 
-	const RHI::BufferHandle handle = m_nextBufferHandle++;
-	m_buffers.emplace(handle, GLBufferResource{ bufId, target, usage, false, desc });
-	return handle;
+	return allocBufferSlot(GLBufferResource{ bufId, target, usage, false, desc });
 }
 
 void OpenGLBackend::destroyBuffer(RHI::BufferHandle handle)
 {
-	const auto it = m_buffers.find(handle);
-	if (it == m_buffers.end())
+	GLBufferResource *buf = findBuffer(handle);
+	if (!buf)
 	{
 		return;
 	}
 	ensureCurrentContext();
-	if (it->second.mapped)
+	if (buf->mapped)
 	{
-		m_gl.BindBuffer(it->second.target, it->second.id);
-		m_gl.UnmapBuffer(it->second.target);
-		m_gl.BindBuffer(it->second.target, 0);
+		m_gl.BindBuffer(buf->target, buf->id);
+		m_gl.UnmapBuffer(buf->target);
+		m_gl.BindBuffer(buf->target, 0);
 	}
-	if (it->second.id == m_boundFfpVB)
+	if (buf->id == m_boundFfpVB)
 	{
 		m_boundFfpVB = 0u;
 		m_ffpAttribsValid = false;
 	}
-	if (it->second.id == m_boundFfpIB)
+	if (buf->id == m_boundFfpIB)
 	{
 		m_boundFfpIB = 0u;
 	}
-	if (it->second.id == m_boundCustomVB)
+	if (buf->id == m_boundCustomVB)
 	{
 		m_boundCustomVB = 0u;
 		m_customVsAttribsValid = false;
 	}
-	if (it->second.id == m_boundCustomIB)
+	if (buf->id == m_boundCustomIB)
 	{
 		m_boundCustomIB = 0u;
 	}
-	if (it->second.id && m_gl.DeleteBuffers)
+	if (buf->id && m_gl.DeleteBuffers)
 	{
-		m_gl.DeleteBuffers(1, &it->second.id);
+		m_gl.DeleteBuffers(1, &buf->id);
 	}
-	m_buffers.erase(it);
+	m_bufferSlots[handle].res = {};
+	m_bufferSlots[handle].alive = false;
+	m_freeBufferHandles.push_back(handle);
 }
 
 bool OpenGLBackend::updateBuffer(
@@ -1692,18 +1952,18 @@ bool OpenGLBackend::updateBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	const auto it = m_buffers.find(handle);
-	if (it == m_buffers.end() || !it->second.id || !data || !sizeBytes)
+	GLBufferResource *resPtr = findBuffer(handle);
+	if (!resPtr || !resPtr->id || !data || !sizeBytes)
 	{
 		return false;
 	}
-	if (static_cast<size_t>(offsetBytes) + sizeBytes > it->second.desc.sizeBytes)
+	if (static_cast<size_t>(offsetBytes) + sizeBytes > resPtr->desc.sizeBytes)
 	{
 		return false;
 	}
 	ensureCurrentContext();
 
-	const GLBufferResource &res = it->second;
+	const GLBufferResource &res = *resPtr;
 	if (res.target == kGL_ELEMENT_ARRAY_BUFFER && m_boundVAO != 0u)
 	{
 		m_gl.BindVertexArray(0);
@@ -1763,18 +2023,18 @@ void *OpenGLBackend::mapBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	const auto it = m_buffers.find(handle);
-	if (it == m_buffers.end() || !it->second.id || !sizeBytes || it->second.mapped)
+	GLBufferResource *resPtr = findBuffer(handle);
+	if (!resPtr || !resPtr->id || !sizeBytes || resPtr->mapped)
 	{
 		return nullptr;
 	}
-	if (static_cast<size_t>(offsetBytes) + sizeBytes > it->second.desc.sizeBytes)
+	if (static_cast<size_t>(offsetBytes) + sizeBytes > resPtr->desc.sizeBytes)
 	{
 		return nullptr;
 	}
 	ensureCurrentContext();
 
-	GLBufferResource &res = it->second;
+	GLBufferResource &res = *resPtr;
 	if (res.target == kGL_ELEMENT_ARRAY_BUFFER && m_boundVAO != 0u)
 	{
 		m_gl.BindVertexArray(0);
@@ -1808,21 +2068,21 @@ void *OpenGLBackend::mapBuffer(
 
 void OpenGLBackend::unmapBuffer(RHI::BufferHandle handle)
 {
-	const auto it = m_buffers.find(handle);
-	if (it == m_buffers.end() || !it->second.id || !it->second.mapped)
+	GLBufferResource *resPtr = findBuffer(handle);
+	if (!resPtr || !resPtr->id || !resPtr->mapped)
 	{
 		return;
 	}
 	ensureCurrentContext();
-	if (it->second.target == kGL_ELEMENT_ARRAY_BUFFER && m_boundVAO != 0u)
+	if (resPtr->target == kGL_ELEMENT_ARRAY_BUFFER && m_boundVAO != 0u)
 	{
 		m_gl.BindVertexArray(0);
 		m_boundVAO = 0u;
 	}
-	m_gl.BindBuffer(it->second.target, it->second.id);
-	m_gl.UnmapBuffer(it->second.target);
-	m_gl.BindBuffer(it->second.target, 0);
-	it->second.mapped = false;
+	m_gl.BindBuffer(resPtr->target, resPtr->id);
+	m_gl.UnmapBuffer(resPtr->target);
+	m_gl.BindBuffer(resPtr->target, 0);
+	resPtr->mapped = false;
 }
 
 GLuint OpenGLBackend::ensureOffscreenDepthRBO(uint32_t width, uint32_t height)
@@ -1958,6 +2218,10 @@ void OpenGLBackend::resetStateCache()
 	m_boundCustomStride = 0u;
 	m_lastCanonicalFlipY = 0.0f;
 	m_hasLastCombinerBlock = false;
+	m_lastCombinerVersion = 0u;
+	m_lastCombinerGamma = false;
+	m_hasLastPsConstBlock = false;
+	m_hasLastVsCustomBlock = false;
 	m_hasLastVertexBlock = false;
 	m_lastVertexUniformVersion = 0u;
 }
@@ -2005,9 +2269,10 @@ bool OpenGLBackend::beginPass(
 		return false;
 	}
 	ensureCurrentContext();
-	if (target.colorTexture == RHI::kInvalidTexture)
+	if (target.colorTexture == RHI::kInvalidTexture && !m_fbSizeRefreshedThisFrame)
 	{
 		refreshFramebufferPixelSize();
+		m_fbSizeRefreshedThisFrame = true;
 	}
 
 	const bool useMsaa = (target.colorTexture == RHI::kInvalidTexture &&
@@ -2026,28 +2291,31 @@ bool OpenGLBackend::beginPass(
 	{
 		if (target.colorTexture != RHI::kInvalidTexture)
 		{
-			const auto colorIt = m_textures.find(target.colorTexture);
-			if (colorIt == m_textures.end() || !colorIt->second.id)
+			GLTextureResource *colorTex = findTexture(target.colorTexture);
+			if (!colorTex || !colorTex->id)
 			{
 				return false;
 			}
 			m_activeOffscreen = true;
-			m_targetWidth = (std::max)(1u, colorIt->second.desc.width >> target.colorMipLevel);
-			m_targetHeight = (std::max)(1u, colorIt->second.desc.height >> target.colorMipLevel);
+			m_targetWidth = (std::max)(1u, colorTex->desc.width >> target.colorMipLevel);
+			m_targetHeight = (std::max)(1u, colorTex->desc.height >> target.colorMipLevel);
 
 			m_gl.BindFramebuffer(kGL_FRAMEBUFFER, m_offscreenFBO);
 			m_gl.FramebufferTexture2D(kGL_FRAMEBUFFER, kGL_COLOR_ATTACHMENT0, kGL_TEXTURE_2D,
-				colorIt->second.id, static_cast<GLint>(target.colorMipLevel));
+				colorTex->id, static_cast<GLint>(target.colorMipLevel));
 
 			bool attachedDepth = false;
+			uint32_t depthAttId = 0u;
+			bool depthIsRbo = false;
 			if (target.depthTexture != RHI::kInvalidTexture)
 			{
-				const auto depthIt = m_textures.find(target.depthTexture);
-				if (depthIt != m_textures.end() && depthIt->second.id)
+				GLTextureResource *depthTex = findTexture(target.depthTexture);
+				if (depthTex && depthTex->id)
 				{
 					m_gl.FramebufferTexture2D(kGL_FRAMEBUFFER, kGL_DEPTH_STENCIL_ATTACHMENT, kGL_TEXTURE_2D,
-						depthIt->second.id, static_cast<GLint>(target.depthMipLevel));
+						depthTex->id, static_cast<GLint>(target.depthMipLevel));
 					attachedDepth = true;
+					depthAttId = depthTex->id;
 				}
 			}
 			else if (target.useDefaultDepth)
@@ -2057,6 +2325,8 @@ bool OpenGLBackend::beginPass(
 				{
 					m_gl.FramebufferRenderbuffer(kGL_FRAMEBUFFER, kGL_DEPTH_STENCIL_ATTACHMENT, kGL_RENDERBUFFER, rbo);
 					attachedDepth = true;
+					depthAttId = rbo;
+					depthIsRbo = true;
 				}
 			}
 			if (!attachedDepth)
@@ -2064,15 +2334,25 @@ bool OpenGLBackend::beginPass(
 				m_gl.FramebufferRenderbuffer(kGL_FRAMEBUFFER, kGL_DEPTH_STENCIL_ATTACHMENT, kGL_RENDERBUFFER, 0);
 			}
 
-			if (m_gl.CheckFramebufferStatus(kGL_FRAMEBUFFER) != kGL_FRAMEBUFFER_COMPLETE)
+			// GeneralsX @performance Mr. Meeseeks 25/12/2026 Validate each offscreen FBO attachment combination once instead of on every target switch
+			uint64_t fboKey = static_cast<uint64_t>(colorTex->id);
+			fboKey ^= static_cast<uint64_t>(target.colorMipLevel & 0xffu) << 32;
+			fboKey ^= static_cast<uint64_t>(depthAttId) * 0x9e3779b97f4a7c15ull;
+			fboKey ^= static_cast<uint64_t>(target.depthMipLevel & 0xffu) << 40;
+			if (depthIsRbo) fboKey ^= (1ull << 63);
+			if (m_validatedOffscreenFboKeys.find(fboKey) == m_validatedOffscreenFboKeys.end())
 			{
-				m_gl.BindFramebuffer(kGL_FRAMEBUFFER, 0);
-				m_activeOffscreen = false;
-				m_passInitialized = false;
-				m_boundColorTarget = RHI::kInvalidTexture;
-				m_boundDepthTarget = RHI::kInvalidTexture;
-				m_viewportValid = false;
-				return false;
+				if (m_gl.CheckFramebufferStatus(kGL_FRAMEBUFFER) != kGL_FRAMEBUFFER_COMPLETE)
+				{
+					m_gl.BindFramebuffer(kGL_FRAMEBUFFER, 0);
+					m_activeOffscreen = false;
+					m_passInitialized = false;
+					m_boundColorTarget = RHI::kInvalidTexture;
+					m_boundDepthTarget = RHI::kInvalidTexture;
+					m_viewportValid = false;
+					return false;
+				}
+				m_validatedOffscreenFboKeys.insert(fboKey);
 			}
 		}
 		else
@@ -2284,6 +2564,7 @@ GLuint OpenGLBackend::getOrCreateSampler(const RHI::GfxSamplerState &state)
 
 void OpenGLBackend::uploadRingUbo(
 	GLuint ubo,
+	uint8_t *mappedBase,
 	uint32_t bindingIndex,
 	size_t ringSize,
 	size_t &offset,
@@ -2292,6 +2573,30 @@ void OpenGLBackend::uploadRingUbo(
 {
 	const size_t align = m_uboAlignment ? m_uboAlignment : 256u;
 	const size_t stride = ((size + align - 1u) / align) * align;
+
+	if (m_usePersistentRings && mappedBase)
+	{
+		if (offset + stride > ringSize)
+		{
+			if (m_gl.FenceSync && m_gl.DeleteSync)
+			{
+				GLsync sync = m_gl.FenceSync(kGL_SYNC_GPU_COMMANDS_COMPLETE, 0u);
+				waitForSync(sync);
+				m_gl.DeleteSync(sync);
+			}
+			offset = 0u;
+		}
+		const size_t baseOffset = static_cast<size_t>(m_ringFrameIndex) * ringSize + offset;
+		std::memcpy(mappedBase + baseOffset, data, size);
+		m_gl.BindBufferRange(
+			kGL_UNIFORM_BUFFER,
+			bindingIndex,
+			ubo,
+			static_cast<GLintptr>(baseOffset),
+			static_cast<GLsizeiptr>(size));
+		offset += stride;
+		return;
+	}
 
 	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, ubo);
 	if (offset + stride > ringSize)
@@ -2482,12 +2787,14 @@ void OpenGLBackend::applyPipelineAndBindings(
 	for (uint32_t stage = 0u; stage < 4u; ++stage)
 	{
 		GLuint texId = m_whiteTexture;
+		GLuint samplerId = m_defaultSampler;
 		if (bindings.textures[stage] != RHI::kInvalidTexture)
 		{
-			const auto it = m_textures.find(bindings.textures[stage]);
-			if (it != m_textures.end() && it->second.id)
+			GLTextureResource *tex = findTexture(bindings.textures[stage]);
+			if (tex && tex->id)
 			{
-				texId = it->second.id;
+				texId = tex->id;
+				samplerId = getOrCreateSampler(bindings.samplers[stage]);
 			}
 		}
 		if (m_boundTextures[stage] != texId)
@@ -2500,7 +2807,6 @@ void OpenGLBackend::applyPipelineAndBindings(
 			m_gl.BindTexture(kGL_TEXTURE_2D, texId);
 			m_boundTextures[stage] = texId;
 		}
-		const GLuint samplerId = getOrCreateSampler(bindings.samplers[stage]);
 		if (m_boundSamplers[stage] != samplerId)
 		{
 			m_gl.BindSampler(stage, samplerId);
@@ -2521,38 +2827,49 @@ void OpenGLBackend::applyPipelineAndBindings(
 		m_boundTextures[4] = gammaTex;
 	}
 
-	const GLCombinerUniformBlock combinerBlock = packGLCombinerUniformBlock(bindings, useGamma);
-	if (!m_hasLastCombinerBlock ||
-		std::memcmp(&combinerBlock, &m_lastCombinerBlock, sizeof(combinerBlock)) != 0)
+	const bool combinerVersionHit = (m_hasLastCombinerBlock &&
+		bindings.combinerVersion != 0u &&
+		bindings.combinerVersion == m_lastCombinerVersion &&
+		useGamma == m_lastCombinerGamma);
+	if (!combinerVersionHit)
 	{
-		uploadRingUbo(
-			m_combinerUBO,
-			1u,
-			kCombinerUboRingBytes,
-			m_combinerUboOffset,
-			&combinerBlock,
-			sizeof(combinerBlock));
-		m_lastCombinerBlock = combinerBlock;
-		m_hasLastCombinerBlock = true;
+		const GLCombinerUniformBlock combinerBlock = packGLCombinerUniformBlock(bindings, useGamma);
+		if (!m_hasLastCombinerBlock ||
+			std::memcmp(&combinerBlock, &m_lastCombinerBlock, sizeof(combinerBlock)) != 0)
+		{
+			uploadRingUbo(
+				m_combinerUBO,
+				m_combinerUboMapped,
+				1u,
+				kCombinerUboRingBytes,
+				m_combinerUboOffset,
+				&combinerBlock,
+				sizeof(combinerBlock));
+			m_lastCombinerBlock = combinerBlock;
+			m_hasLastCombinerBlock = true;
+		}
+		m_lastCombinerVersion = bindings.combinerVersion;
+		m_lastCombinerGamma = useGamma;
 	}
 
 	if (bindings.pixelShader != RHI::kInvalidPixelShader)
 	{
 		GLPsConstantsBlock psBlock;
-		for (size_t i = 0u; i < 8u; ++i)
+		std::memcpy(psBlock.constants, bindings.pixelShaderConstants.data(), sizeof(psBlock.constants));
+		if (!m_hasLastPsConstBlock ||
+			std::memcmp(&psBlock, &m_lastPsConstBlock, sizeof(psBlock)) != 0)
 		{
-			for (size_t c = 0u; c < 4u; ++c)
-			{
-				psBlock.constants[i][c] = bindings.pixelShaderConstants[i][c];
-			}
+			uploadRingUbo(
+				m_psConstUBO,
+				m_psConstUboMapped,
+				3u,
+				kPsConstUboRingBytes,
+				m_psConstUboOffset,
+				&psBlock,
+				sizeof(psBlock));
+			m_lastPsConstBlock = psBlock;
+			m_hasLastPsConstBlock = true;
 		}
-		uploadRingUbo(
-			m_psConstUBO,
-			3u,
-			kPsConstUboRingBytes,
-			m_psConstUboOffset,
-			&psBlock,
-			sizeof(psBlock));
 	}
 }
 
@@ -2573,6 +2890,7 @@ bool OpenGLBackend::drawVertices(
 	applyPipelineAndBindings(pipeline, bindings);
 
 	GLuint prog = m_shaders.canonicalProgram;
+	GLCustomProgramEntry *customProgEntry = nullptr;
 	if (bindings.pixelShader != RHI::kInvalidPixelShader)
 	{
 		const auto psIt = m_pixelShaders.find(bindings.pixelShader);
@@ -2582,7 +2900,8 @@ bool OpenGLBackend::drawVertices(
 			const auto cached = m_customPrograms.find(key);
 			if (cached != m_customPrograms.end())
 			{
-				prog = cached->second;
+				customProgEntry = &cached->second;
+				prog = cached->second.program;
 			}
 			else
 			{
@@ -2590,7 +2909,9 @@ bool OpenGLBackend::drawVertices(
 				GLuint linked = linkGLProgramPair(m_gl, m_shaders.canonicalVert, psIt->second.fragShader, "CanonicalCustomPS", err);
 				if (linked)
 				{
-					m_customPrograms.emplace(key, linked);
+					const GLint flipYLoc = m_gl.GetUniformLocation(linked, "u_flipY");
+					auto ins = m_customPrograms.emplace(key, GLCustomProgramEntry{ linked, flipYLoc, 0.0f });
+					customProgEntry = &ins.first->second;
 					prog = linked;
 				}
 			}
@@ -2608,13 +2929,10 @@ bool OpenGLBackend::drawVertices(
 		m_gl.Uniform1f(m_shaders.canonicalFlipYLoc, wantedFlipY);
 		m_lastCanonicalFlipY = wantedFlipY;
 	}
-	else if (prog != m_shaders.canonicalProgram)
+	else if (customProgEntry && customProgEntry->flipYLoc >= 0 && customProgEntry->lastFlipY != wantedFlipY)
 	{
-		const GLint loc = m_gl.GetUniformLocation(prog, "u_flipY");
-		if (loc >= 0)
-		{
-			m_gl.Uniform1f(loc, wantedFlipY);
-		}
+		m_gl.Uniform1f(customProgEntry->flipYLoc, wantedFlipY);
+		customProgEntry->lastFlipY = wantedFlipY;
 	}
 
 	if (m_boundVAO != m_canonicalVAO)
@@ -2624,76 +2942,130 @@ bool OpenGLBackend::drawVertices(
 	}
 
 	const size_t vertexBytes = static_cast<size_t>(vertexCount) * sizeof(RHI::GfxCanonicalVertex);
-	m_gl.BindBuffer(kGL_ARRAY_BUFFER, m_canonicalVBO);
 	size_t firstVertex = 0u;
-	if (vertexBytes > m_canonicalVBOSize)
+	if (m_usePersistentRings && m_canonicalVboMapped)
 	{
-		m_canonicalVBOSize = vertexBytes;
-		m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalVBOSize), vertices, kGL_STREAM_DRAW);
-		m_canonicalVertexCursor = vertexBytes;
-		firstVertex = 0u;
+		if (vertexBytes > m_canonicalVBOSize)
+		{
+			growPersistentCanonicalBuffer(false, vertexBytes);
+		}
+		else if (m_canonicalVertexCursor + vertexBytes > m_canonicalVBOSize)
+		{
+			if (m_gl.FenceSync && m_gl.DeleteSync)
+			{
+				GLsync sync = m_gl.FenceSync(kGL_SYNC_GPU_COMMANDS_COMPLETE, 0u);
+				waitForSync(sync);
+				m_gl.DeleteSync(sync);
+			}
+			m_canonicalVertexCursor = 0u;
+		}
+		if (m_canonicalVboMapped)
+		{
+			const size_t slotByteOffset = static_cast<size_t>(m_ringFrameIndex) * m_canonicalVBOSize + m_canonicalVertexCursor;
+			std::memcpy(m_canonicalVboMapped + slotByteOffset, vertices, vertexBytes);
+			firstVertex = slotByteOffset / sizeof(RHI::GfxCanonicalVertex);
+			m_canonicalVertexCursor += vertexBytes;
+		}
 	}
 	else
 	{
-		if (m_canonicalVertexCursor + vertexBytes > m_canonicalVBOSize)
+		m_gl.BindBuffer(kGL_ARRAY_BUFFER, m_canonicalVBO);
+		if (vertexBytes > m_canonicalVBOSize)
 		{
-			m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalVBOSize), nullptr, kGL_STREAM_DRAW);
-			m_canonicalVertexCursor = 0u;
-		}
-		firstVertex = m_canonicalVertexCursor / sizeof(RHI::GfxCanonicalVertex);
-		void *mapped = m_gl.MapBufferRange(
-			kGL_ARRAY_BUFFER,
-			static_cast<GLintptr>(m_canonicalVertexCursor),
-			static_cast<GLsizeiptr>(vertexBytes),
-			kGL_MAP_WRITE_BIT | kGL_MAP_UNSYNCHRONIZED_BIT);
-		if (mapped)
-		{
-			std::memcpy(mapped, vertices, vertexBytes);
-			m_gl.UnmapBuffer(kGL_ARRAY_BUFFER);
+			m_canonicalVBOSize = vertexBytes;
+			m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalVBOSize), vertices, kGL_STREAM_DRAW);
+			m_canonicalVertexCursor = vertexBytes;
+			firstVertex = 0u;
 		}
 		else
 		{
-			m_gl.BufferSubData(kGL_ARRAY_BUFFER, static_cast<GLintptr>(m_canonicalVertexCursor), static_cast<GLsizeiptr>(vertexBytes), vertices);
+			if (m_canonicalVertexCursor + vertexBytes > m_canonicalVBOSize)
+			{
+				m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalVBOSize), nullptr, kGL_STREAM_DRAW);
+				m_canonicalVertexCursor = 0u;
+			}
+			firstVertex = m_canonicalVertexCursor / sizeof(RHI::GfxCanonicalVertex);
+			void *mapped = m_gl.MapBufferRange(
+				kGL_ARRAY_BUFFER,
+				static_cast<GLintptr>(m_canonicalVertexCursor),
+				static_cast<GLsizeiptr>(vertexBytes),
+				kGL_MAP_WRITE_BIT | kGL_MAP_UNSYNCHRONIZED_BIT);
+			if (mapped)
+			{
+				std::memcpy(mapped, vertices, vertexBytes);
+				m_gl.UnmapBuffer(kGL_ARRAY_BUFFER);
+			}
+			else
+			{
+				m_gl.BufferSubData(kGL_ARRAY_BUFFER, static_cast<GLintptr>(m_canonicalVertexCursor), static_cast<GLsizeiptr>(vertexBytes), vertices);
+			}
+			m_canonicalVertexCursor += vertexBytes;
 		}
-		m_canonicalVertexCursor += vertexBytes;
 	}
 
 	const GLenum mode = toGLPrimitiveTopology(pipeline.topology);
 	if (indices && indexCount)
 	{
 		const size_t indexBytes = static_cast<size_t>(indexCount) * sizeof(uint32_t);
-		m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, m_canonicalIBO);
 		size_t firstIndex = 0u;
-		if (indexBytes > m_canonicalIBOSize)
+		if (m_usePersistentRings && m_canonicalIboMapped)
 		{
-			m_canonicalIBOSize = indexBytes;
-			m_gl.BufferData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalIBOSize), indices, kGL_STREAM_DRAW);
-			m_canonicalIndexCursor = indexBytes;
-			firstIndex = 0u;
+			if (indexBytes > m_canonicalIBOSize)
+			{
+				growPersistentCanonicalBuffer(true, indexBytes);
+			}
+			else if (m_canonicalIndexCursor + indexBytes > m_canonicalIBOSize)
+			{
+				if (m_gl.FenceSync && m_gl.DeleteSync)
+				{
+					GLsync sync = m_gl.FenceSync(kGL_SYNC_GPU_COMMANDS_COMPLETE, 0u);
+					waitForSync(sync);
+					m_gl.DeleteSync(sync);
+				}
+				m_canonicalIndexCursor = 0u;
+			}
+			if (m_canonicalIboMapped)
+			{
+				const size_t slotByteOffset = static_cast<size_t>(m_ringFrameIndex) * m_canonicalIBOSize + m_canonicalIndexCursor;
+				std::memcpy(m_canonicalIboMapped + slotByteOffset, indices, indexBytes);
+				firstIndex = slotByteOffset / sizeof(uint32_t);
+				m_canonicalIndexCursor += indexBytes;
+			}
 		}
 		else
 		{
-			if (m_canonicalIndexCursor + indexBytes > m_canonicalIBOSize)
+			m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, m_canonicalIBO);
+			if (indexBytes > m_canonicalIBOSize)
 			{
-				m_gl.BufferData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalIBOSize), nullptr, kGL_STREAM_DRAW);
-				m_canonicalIndexCursor = 0u;
-			}
-			firstIndex = m_canonicalIndexCursor / sizeof(uint32_t);
-			void *mapped = m_gl.MapBufferRange(
-				kGL_ELEMENT_ARRAY_BUFFER,
-				static_cast<GLintptr>(m_canonicalIndexCursor),
-				static_cast<GLsizeiptr>(indexBytes),
-				kGL_MAP_WRITE_BIT | kGL_MAP_UNSYNCHRONIZED_BIT);
-			if (mapped)
-			{
-				std::memcpy(mapped, indices, indexBytes);
-				m_gl.UnmapBuffer(kGL_ELEMENT_ARRAY_BUFFER);
+				m_canonicalIBOSize = indexBytes;
+				m_gl.BufferData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalIBOSize), indices, kGL_STREAM_DRAW);
+				m_canonicalIndexCursor = indexBytes;
+				firstIndex = 0u;
 			}
 			else
 			{
-				m_gl.BufferSubData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLintptr>(m_canonicalIndexCursor), static_cast<GLsizeiptr>(indexBytes), indices);
+				if (m_canonicalIndexCursor + indexBytes > m_canonicalIBOSize)
+				{
+					m_gl.BufferData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalIBOSize), nullptr, kGL_STREAM_DRAW);
+					m_canonicalIndexCursor = 0u;
+				}
+				firstIndex = m_canonicalIndexCursor / sizeof(uint32_t);
+				void *mapped = m_gl.MapBufferRange(
+					kGL_ELEMENT_ARRAY_BUFFER,
+					static_cast<GLintptr>(m_canonicalIndexCursor),
+					static_cast<GLsizeiptr>(indexBytes),
+					kGL_MAP_WRITE_BIT | kGL_MAP_UNSYNCHRONIZED_BIT);
+				if (mapped)
+				{
+					std::memcpy(mapped, indices, indexBytes);
+					m_gl.UnmapBuffer(kGL_ELEMENT_ARRAY_BUFFER);
+				}
+				else
+				{
+					m_gl.BufferSubData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLintptr>(m_canonicalIndexCursor), static_cast<GLsizeiptr>(indexBytes), indices);
+				}
+				m_canonicalIndexCursor += indexBytes;
 			}
-			m_canonicalIndexCursor += indexBytes;
 		}
 		const uintptr_t idxOffset = firstIndex * sizeof(uint32_t);
 		m_gl.DrawElementsBaseVertex(
@@ -2717,23 +3089,27 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		return false;
 	}
-	const auto vbIt = m_buffers.find(draw.vertexBuffer);
-	if (vbIt == m_buffers.end() || !vbIt->second.id)
+	GLBufferResource *vbRes = findBuffer(draw.vertexBuffer);
+	if (!vbRes || !vbRes->id)
 	{
 		return false;
 	}
 	ensureCurrentContext();
 
+	if (!draw.vertexUniforms)
+	{
+		return false;
+	}
 	const bool indexed = (draw.indexBuffer != RHI::kInvalidBuffer && draw.indexCount > 0u);
 	GLuint ibId = 0;
 	if (indexed)
 	{
-		const auto ibIt = m_buffers.find(draw.indexBuffer);
-		if (ibIt == m_buffers.end() || !ibIt->second.id)
+		GLBufferResource *ibRes = findBuffer(draw.indexBuffer);
+		if (!ibRes || !ibRes->id)
 		{
 			return false;
 		}
-		ibId = ibIt->second.id;
+		ibId = ibRes->id;
 	}
 
 	applyPipelineAndBindings(draw.pipeline, draw.bindings);
@@ -2753,44 +3129,46 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		GLVsCustomConstantsBlock vsCustom;
 		if (draw.vertexShaderConstants)
 		{
-			for (size_t i = 0u; i < 96u; ++i)
-			{
-				for (size_t c = 0u; c < 4u; ++c)
-				{
-					vsCustom.constants[i][c] = (*draw.vertexShaderConstants)[i][c];
-				}
-			}
+			std::memcpy(vsCustom.constants, draw.vertexShaderConstants->data(), sizeof(vsCustom.constants));
 		}
-		std::memcpy(vsCustom.viewport, draw.vertexUniforms.viewport, sizeof(vsCustom.viewport));
-		vsCustom.flags[0] = draw.vertexUniforms.fogEnable;
+		std::memcpy(vsCustom.viewport, draw.vertexUniforms->viewport, sizeof(vsCustom.viewport));
+		vsCustom.flags[0] = draw.vertexUniforms->fogEnable;
 		vsCustom.extraParams[0] = m_activeOffscreen ? -1.0f : 1.0f;
 		vsCustom.extraParams[1] = fbW;
 		vsCustom.extraParams[2] = fbH;
-		uploadRingUbo(
-			m_vsCustomUBO,
-			2u,
-			kVsCustomUboRingBytes,
-			m_vsCustomUboOffset,
-			&vsCustom,
-			sizeof(vsCustom));
+		if (!m_hasLastVsCustomBlock ||
+			std::memcmp(&vsCustom, &m_lastVsCustomBlock, sizeof(vsCustom)) != 0)
+		{
+			uploadRingUbo(
+				m_vsCustomUBO,
+				m_vsCustomUboMapped,
+				2u,
+				kVsCustomUboRingBytes,
+				m_vsCustomUboOffset,
+				&vsCustom,
+				sizeof(vsCustom));
+			m_lastVsCustomBlock = vsCustom;
+			m_hasLastVsCustomBlock = true;
+		}
 	}
 	else
 	{
 		const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
 		const bool versionSkip = (m_hasLastVertexBlock &&
-			draw.vertexUniforms.version != 0u &&
-			draw.vertexUniforms.version == m_lastVertexUniformVersion &&
+			draw.vertexUniforms->version != 0u &&
+			draw.vertexUniforms->version == m_lastVertexUniformVersion &&
 			fvfFlags == m_lastVertexFvfFlags &&
 			m_activeOffscreen == m_lastVertexFlipY &&
 			fbW == m_lastVertexFbW &&
 			fbH == m_lastVertexFbH);
 		if (!versionSkip)
 		{
-			const GLVertexUniformBlock vsBlock = packVertexUniformBlock(draw.vertexUniforms, fvfFlags, m_activeOffscreen, fbW, fbH);
+			const GLVertexUniformBlock vsBlock = packVertexUniformBlock(*draw.vertexUniforms, fvfFlags, m_activeOffscreen, fbW, fbH);
 			if (!m_hasLastVertexBlock || std::memcmp(&vsBlock, &m_lastVertexBlock, sizeof(vsBlock)) != 0)
 			{
 				uploadRingUbo(
 					m_vertexUBO,
+					m_vertexUboMapped,
 					0u,
 					kVertexUboRingBytes,
 					m_vertexUboOffset,
@@ -2799,7 +3177,7 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				m_lastVertexBlock = vsBlock;
 				m_hasLastVertexBlock = true;
 			}
-			m_lastVertexUniformVersion = draw.vertexUniforms.version;
+			m_lastVertexUniformVersion = draw.vertexUniforms->version;
 			m_lastVertexFvfFlags = fvfFlags;
 			m_lastVertexFlipY = m_activeOffscreen;
 			m_lastVertexFbW = fbW;
@@ -2816,7 +3194,7 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		m_boundProgram = targetProgram;
 	}
 
-	const GLuint vbId = vbIt->second.id;
+	const GLuint vbId = vbRes->id;
 	if (usingCustomVs)
 	{
 		if (m_boundVAO != m_customVsVAO)
@@ -3004,50 +3382,36 @@ bool OpenGLBackend::present()
 		m_boundVAO = 0u;
 	}
 
-	// Only orphan rings that were actually written this frame to avoid pointless multi-MB allocations.
-	if (m_vertexUboOffset > 0u)
+	if (m_usePersistentRings)
 	{
-		m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_vertexUBO);
-		m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kVertexUboRingBytes), nullptr, kGL_STREAM_DRAW);
+		// GeneralsX @performance Mr. Meeseeks 25/12/2026 Fence current ring slice and advance to next pre-mapped slice without orphaning
+		if (m_ringFences[m_ringFrameIndex])
+		{
+			m_gl.DeleteSync(m_ringFences[m_ringFrameIndex]);
+			m_ringFences[m_ringFrameIndex] = nullptr;
+		}
+		m_ringFences[m_ringFrameIndex] = m_gl.FenceSync(kGL_SYNC_GPU_COMMANDS_COMPLETE, 0u);
+		m_ringFrameIndex = (m_ringFrameIndex + 1u) % kPersistentRingFrames;
+		if (m_ringFences[m_ringFrameIndex])
+		{
+			waitForSync(m_ringFences[m_ringFrameIndex]);
+			m_gl.DeleteSync(m_ringFences[m_ringFrameIndex]);
+			m_ringFences[m_ringFrameIndex] = nullptr;
+		}
 		m_vertexUboOffset = 0u;
-	}
-	if (m_combinerUboOffset > 0u)
-	{
-		m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_combinerUBO);
-		m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kCombinerUboRingBytes), nullptr, kGL_STREAM_DRAW);
 		m_combinerUboOffset = 0u;
-	}
-	if (m_vsCustomUboOffset > 0u)
-	{
-		m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_vsCustomUBO);
-		m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kVsCustomUboRingBytes), nullptr, kGL_STREAM_DRAW);
 		m_vsCustomUboOffset = 0u;
-	}
-	if (m_psConstUboOffset > 0u)
-	{
-		m_gl.BindBuffer(kGL_UNIFORM_BUFFER, m_psConstUBO);
-		m_gl.BufferData(kGL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kPsConstUboRingBytes), nullptr, kGL_STREAM_DRAW);
 		m_psConstUboOffset = 0u;
-	}
-	m_gl.BindBuffer(kGL_UNIFORM_BUFFER, 0);
-	m_hasLastVertexBlock = false;
-	m_hasLastCombinerBlock = false;
-	m_lastVertexUniformVersion = 0u;
-
-	if (m_canonicalVertexCursor > 0u)
-	{
-		m_gl.BindBuffer(kGL_ARRAY_BUFFER, m_canonicalVBO);
-		m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalVBOSize), nullptr, kGL_STREAM_DRAW);
-		m_gl.BindBuffer(kGL_ARRAY_BUFFER, 0);
 		m_canonicalVertexCursor = 0u;
-	}
-	if (m_canonicalIndexCursor > 0u)
-	{
-		m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, m_canonicalIBO);
-		m_gl.BufferData(kGL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_canonicalIBOSize), nullptr, kGL_STREAM_DRAW);
-		m_gl.BindBuffer(kGL_ELEMENT_ARRAY_BUFFER, 0);
 		m_canonicalIndexCursor = 0u;
 	}
+	m_hasLastVertexBlock = false;
+	m_hasLastCombinerBlock = false;
+	m_lastCombinerVersion = 0u;
+	m_hasLastPsConstBlock = false;
+	m_hasLastVsCustomBlock = false;
+	m_lastVertexUniformVersion = 0u;
+	m_fbSizeRefreshedThisFrame = false;
 
 	return swapped;
 #else

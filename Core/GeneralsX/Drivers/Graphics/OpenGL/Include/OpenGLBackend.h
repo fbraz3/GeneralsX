@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct SDL_Window;
@@ -215,6 +216,35 @@ private:
 		}
 	};
 
+	struct GLTextureSlot
+	{
+		bool alive = false;
+		GLTextureResource res;
+	};
+
+	struct GLBufferSlot
+	{
+		bool alive = false;
+		GLBufferResource res;
+	};
+
+	struct GLCustomProgramEntry
+	{
+		GLuint program = 0u;
+		GLint flipYLoc = -1;
+		float lastFlipY = 0.0f;
+	};
+
+	GLTextureResource *findTexture(RHI::TextureHandle handle);
+	const GLTextureResource *findTexture(RHI::TextureHandle handle) const;
+	RHI::TextureHandle allocTextureSlot(const GLTextureResource &res);
+	GLBufferResource *findBuffer(RHI::BufferHandle handle);
+	RHI::BufferHandle allocBufferSlot(const GLBufferResource &res);
+	void waitForSync(GLsync sync);
+	void allocateStreamingRings();
+	void releasePersistentRingMappings();
+	void growPersistentCanonicalBuffer(bool isIndex, size_t neededBytes);
+
 	void setLastError(const std::string &err);
 	void refreshFramebufferPixelSize();
 	void resetStateCache();
@@ -225,7 +255,7 @@ private:
 	void applyViewport(const RHI::GfxViewport &viewport);
 	void applyScissorRect(int x, int y, int width, int height);
 	void applyPipelineAndBindings(const RHI::GfxPipelineState &pipeline, const RHI::GfxDrawBindings &bindings, bool forceGammaDisable = false);
-	void uploadRingUbo(GLuint ubo, uint32_t bindingIndex, size_t ringSize, size_t &offset, const void *data, size_t size);
+	void uploadRingUbo(GLuint ubo, uint8_t *mappedBase, uint32_t bindingIndex, size_t ringSize, size_t &offset, const void *data, size_t size);
 	GLuint getOrCreateSampler(const RHI::GfxSamplerState &state);
 	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle);
 
@@ -239,9 +269,16 @@ private:
 	RHI::GfxAdapterInfo m_cachedAdapterInfo;
 	std::string m_lastError;
 
+	static constexpr uint32_t kPersistentRingFrames = 3u;
+	bool m_usePersistentRings = false;
+	uint32_t m_ringFrameIndex = 0u;
+	std::array<GLsync, kPersistentRingFrames> m_ringFences = {};
+
 	GLuint m_canonicalVAO       = 0;
 	GLuint m_canonicalVBO       = 0;
 	GLuint m_canonicalIBO       = 0;
+	uint8_t *m_canonicalVboMapped = nullptr;
+	uint8_t *m_canonicalIboMapped = nullptr;
 	size_t m_canonicalVBOSize   = 0;
 	size_t m_canonicalIBOSize   = 0;
 	size_t m_canonicalVertexCursor = 0;
@@ -253,6 +290,10 @@ private:
 	GLuint m_combinerUBO       = 0;
 	GLuint m_vsCustomUBO       = 0;
 	GLuint m_psConstUBO        = 0;
+	uint8_t *m_vertexUboMapped   = nullptr;
+	uint8_t *m_combinerUboMapped = nullptr;
+	uint8_t *m_vsCustomUboMapped = nullptr;
+	uint8_t *m_psConstUboMapped  = nullptr;
 	size_t m_uboAlignment      = 256u;
 	size_t m_vertexUboOffset   = 0u;
 	size_t m_combinerUboOffset = 0u;
@@ -260,11 +301,13 @@ private:
 	size_t m_psConstUboOffset  = 0u;
 	GLuint m_whiteTexture      = 0;
 	GLuint m_gammaTexture      = 0;
+	GLuint m_defaultSampler    = 0;
 	bool m_gammaEnabled        = false;
 
 	GLuint m_offscreenFBO    = 0;
 	GLuint m_readbackFBO     = 0;
 	std::unordered_map<uint64_t, GLuint> m_offscreenDepthRBOs;
+	std::unordered_set<uint64_t> m_validatedOffscreenFboKeys;
 
 	GLuint m_msaaFBO           = 0;
 	GLuint m_msaaColorRBO      = 0;
@@ -284,6 +327,7 @@ private:
 	bool m_viewportValid     = false;
 	int m_cachedFbWidth      = 0;
 	int m_cachedFbHeight     = 0;
+	bool m_fbSizeRefreshedThisFrame = false;
 	uint32_t m_targetWidth   = 1024u;
 	uint32_t m_targetHeight  = 768u;
 	RHI::GfxViewport m_currentViewport;
@@ -312,7 +356,13 @@ private:
 
 	float m_lastCanonicalFlipY         = 0.0f;
 	bool m_hasLastCombinerBlock        = false;
+	uint32_t m_lastCombinerVersion     = 0u;
+	bool m_lastCombinerGamma           = false;
 	GLCombinerUniformBlock m_lastCombinerBlock = {};
+	bool m_hasLastPsConstBlock         = false;
+	GLPsConstantsBlock m_lastPsConstBlock = {};
+	bool m_hasLastVsCustomBlock        = false;
+	GLVsCustomConstantsBlock m_lastVsCustomBlock = {};
 	bool m_hasLastVertexBlock          = false;
 	uint64_t m_lastVertexUniformVersion = 0u;
 	uint32_t m_lastVertexFvfFlags      = 0u;
@@ -321,14 +371,14 @@ private:
 	float m_lastVertexFbH              = 0.0f;
 	GLVertexUniformBlock m_lastVertexBlock = {};
 
-	std::unordered_map<RHI::TextureHandle, GLTextureResource> m_textures;
-	std::unordered_map<RHI::BufferHandle, GLBufferResource> m_buffers;
+	std::vector<GLTextureSlot> m_textureSlots;
+	std::vector<RHI::TextureHandle> m_freeTextureHandles;
+	std::vector<GLBufferSlot> m_bufferSlots;
+	std::vector<RHI::BufferHandle> m_freeBufferHandles;
 	std::unordered_map<RHI::PixelShaderHandle, GLCustomPixelShader> m_pixelShaders;
 	std::unordered_map<RHI::VertexShaderHandle, GLCustomVertexShader> m_vertexShaders;
-	std::unordered_map<uint64_t, GLuint> m_customPrograms;
+	std::unordered_map<uint64_t, GLCustomProgramEntry> m_customPrograms;
 	std::unordered_map<GLSamplerKey, GLuint, GLSamplerKeyHash> m_samplers;
-	RHI::TextureHandle m_nextTextureHandle = 1;
-	RHI::BufferHandle m_nextBufferHandle   = 1;
 	RHI::PixelShaderHandle m_nextPixelShaderHandle = 1;
 	RHI::VertexShaderHandle m_nextVertexShaderHandle = 1;
 	bool m_deviceReady                     = false;

@@ -126,4 +126,5 @@ protected:
 	//
 	Bool m_reconstructViewBox;										///< true when we need to reconstruct the box
 	ICoord2D m_viewBox[ 4 ];											///< radar cell points for the 4 corners of view box
+	UnsignedInt m_lastOverlayRefreshFrame;							///< last game frame when m_overlayTexture was updated
 };

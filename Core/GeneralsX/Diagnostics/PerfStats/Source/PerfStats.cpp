@@ -1,0 +1,488 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2026 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+////////////////////////////////////////////////////////////////////////////////
+//
+//  PerfStats.cpp
+//  Lightweight runtime performance telemetry & CSV logger.
+//  GeneralsX @feature Mr. Meeseeks 24/12/2026 Add low-overhead perf stats for bottleneck analysis
+//
+////////////////////////////////////////////////////////////////////////////////
+
+#include "GeneralsX/Diagnostics/PerfStats.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace GeneralsX
+{
+namespace Diagnostics
+{
+namespace PerfStats
+{
+
+namespace detail
+{
+std::atomic<bool> g_enabled{ false };
+std::atomic<bool> g_envInitialized{ false };
+} // namespace detail
+
+namespace
+{
+
+struct Counters
+{
+	std::atomic<uint64_t> logicUs{ 0u };
+	std::atomic<uint64_t> clientUs{ 0u };
+	std::atomic<uint64_t> renderUs{ 0u };
+	std::atomic<uint64_t> audioUs{ 0u };
+	std::atomic<uint64_t> presentUs{ 0u };
+	std::atomic<uint64_t> deepCrcUs{ 0u };
+	std::atomic<uint64_t> drawCalls{ 0u };
+	std::atomic<uint64_t> dx8DrawCalls{ 0u };
+	std::atomic<uint64_t> upDrawCalls{ 0u };
+	std::atomic<uint64_t> vertexUniformRebuilds{ 0u };
+	std::atomic<uint64_t> setRenderStateCalls{ 0u };
+	std::atomic<uint64_t> setRenderStateSkipped{ 0u };
+	std::atomic<uint64_t> textureUploads{ 0u };
+	std::atomic<uint64_t> bufferUploads{ 0u };
+	std::atomic<uint64_t> passBreaks{ 0u };
+	std::atomic<uint64_t> audioDecodes{ 0u };
+	std::atomic<uint64_t> audioCacheHits{ 0u };
+	std::atomic<uint64_t> deepCrcCalls{ 0u };
+
+	void reset() noexcept
+	{
+		logicUs.store(0u, std::memory_order_relaxed);
+		clientUs.store(0u, std::memory_order_relaxed);
+		renderUs.store(0u, std::memory_order_relaxed);
+		audioUs.store(0u, std::memory_order_relaxed);
+		presentUs.store(0u, std::memory_order_relaxed);
+		deepCrcUs.store(0u, std::memory_order_relaxed);
+		drawCalls.store(0u, std::memory_order_relaxed);
+		dx8DrawCalls.store(0u, std::memory_order_relaxed);
+		upDrawCalls.store(0u, std::memory_order_relaxed);
+		vertexUniformRebuilds.store(0u, std::memory_order_relaxed);
+		setRenderStateCalls.store(0u, std::memory_order_relaxed);
+		setRenderStateSkipped.store(0u, std::memory_order_relaxed);
+		textureUploads.store(0u, std::memory_order_relaxed);
+		bufferUploads.store(0u, std::memory_order_relaxed);
+		passBreaks.store(0u, std::memory_order_relaxed);
+		audioDecodes.store(0u, std::memory_order_relaxed);
+		audioCacheHits.store(0u, std::memory_order_relaxed);
+		deepCrcCalls.store(0u, std::memory_order_relaxed);
+	}
+};
+
+struct State
+{
+	std::mutex mutex;
+	Counters counters;
+	std::vector<uint64_t> frameSamplesUs;
+	std::chrono::steady_clock::time_point windowStart = std::chrono::steady_clock::now();
+	std::chrono::steady_clock::time_point sessionStart = std::chrono::steady_clock::now();
+	FILE *csvFile = nullptr;
+	bool csvHeaderWritten = false;
+	std::string csvPath;
+	uint64_t windowIndex = 0u;
+
+	~State()
+	{
+		if (csvFile)
+		{
+			std::fflush(csvFile);
+			std::fclose(csvFile);
+			csvFile = nullptr;
+		}
+	}
+};
+
+State &state()
+{
+	static State instance;
+	return instance;
+}
+
+bool equalsIgnoreCase(const char *a, const char *b)
+{
+	if (!a || !b)
+	{
+		return false;
+	}
+	while (*a && *b)
+	{
+		if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b)))
+		{
+			return false;
+		}
+		++a;
+		++b;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+bool looksLikePath(const char *val)
+{
+	if (!val || !*val)
+	{
+		return false;
+	}
+	return std::strchr(val, '/') != nullptr ||
+		std::strchr(val, '\\') != nullptr ||
+		std::strstr(val, ".csv") != nullptr;
+}
+
+void openCsvLocked(State &s, const char *path)
+{
+	if (s.csvFile)
+	{
+		std::fflush(s.csvFile);
+		std::fclose(s.csvFile);
+		s.csvFile = nullptr;
+		s.csvHeaderWritten = false;
+	}
+	s.csvPath = (path && *path) ? path : "";
+	if (!s.csvPath.empty())
+	{
+		s.csvFile = std::fopen(s.csvPath.c_str(), "w");
+		if (!s.csvFile)
+		{
+			std::fprintf(stderr, "[PerfStats] Failed to open CSV file: %s\n", s.csvPath.c_str());
+			std::fflush(stderr);
+			s.csvPath.clear();
+		}
+	}
+}
+
+Snapshot buildSnapshotLocked(State &s, bool resetCounters, double elapsedSec)
+{
+	Snapshot snap;
+	snap.frames = static_cast<uint64_t>(s.frameSamplesUs.size());
+	if (resetCounters)
+	{
+		snap.logicUs = s.counters.logicUs.exchange(0u, std::memory_order_relaxed);
+		snap.clientUs = s.counters.clientUs.exchange(0u, std::memory_order_relaxed);
+		snap.renderUs = s.counters.renderUs.exchange(0u, std::memory_order_relaxed);
+		snap.audioUs = s.counters.audioUs.exchange(0u, std::memory_order_relaxed);
+		snap.presentUs = s.counters.presentUs.exchange(0u, std::memory_order_relaxed);
+		snap.deepCrcUs = s.counters.deepCrcUs.exchange(0u, std::memory_order_relaxed);
+		snap.drawCalls = s.counters.drawCalls.exchange(0u, std::memory_order_relaxed);
+		snap.dx8DrawCalls = s.counters.dx8DrawCalls.exchange(0u, std::memory_order_relaxed);
+		snap.upDrawCalls = s.counters.upDrawCalls.exchange(0u, std::memory_order_relaxed);
+		snap.vertexUniformRebuilds = s.counters.vertexUniformRebuilds.exchange(0u, std::memory_order_relaxed);
+		snap.setRenderStateCalls = s.counters.setRenderStateCalls.exchange(0u, std::memory_order_relaxed);
+		snap.setRenderStateSkipped = s.counters.setRenderStateSkipped.exchange(0u, std::memory_order_relaxed);
+		snap.textureUploads = s.counters.textureUploads.exchange(0u, std::memory_order_relaxed);
+		snap.bufferUploads = s.counters.bufferUploads.exchange(0u, std::memory_order_relaxed);
+		snap.passBreaks = s.counters.passBreaks.exchange(0u, std::memory_order_relaxed);
+		snap.audioDecodes = s.counters.audioDecodes.exchange(0u, std::memory_order_relaxed);
+		snap.audioCacheHits = s.counters.audioCacheHits.exchange(0u, std::memory_order_relaxed);
+		snap.deepCrcCalls = s.counters.deepCrcCalls.exchange(0u, std::memory_order_relaxed);
+	}
+	else
+	{
+		snap.logicUs = s.counters.logicUs.load(std::memory_order_relaxed);
+		snap.clientUs = s.counters.clientUs.load(std::memory_order_relaxed);
+		snap.renderUs = s.counters.renderUs.load(std::memory_order_relaxed);
+		snap.audioUs = s.counters.audioUs.load(std::memory_order_relaxed);
+		snap.presentUs = s.counters.presentUs.load(std::memory_order_relaxed);
+		snap.deepCrcUs = s.counters.deepCrcUs.load(std::memory_order_relaxed);
+		snap.drawCalls = s.counters.drawCalls.load(std::memory_order_relaxed);
+		snap.dx8DrawCalls = s.counters.dx8DrawCalls.load(std::memory_order_relaxed);
+		snap.upDrawCalls = s.counters.upDrawCalls.load(std::memory_order_relaxed);
+		snap.vertexUniformRebuilds = s.counters.vertexUniformRebuilds.load(std::memory_order_relaxed);
+		snap.setRenderStateCalls = s.counters.setRenderStateCalls.load(std::memory_order_relaxed);
+		snap.setRenderStateSkipped = s.counters.setRenderStateSkipped.load(std::memory_order_relaxed);
+		snap.textureUploads = s.counters.textureUploads.load(std::memory_order_relaxed);
+		snap.bufferUploads = s.counters.bufferUploads.load(std::memory_order_relaxed);
+		snap.passBreaks = s.counters.passBreaks.load(std::memory_order_relaxed);
+		snap.audioDecodes = s.counters.audioDecodes.load(std::memory_order_relaxed);
+		snap.audioCacheHits = s.counters.audioCacheHits.load(std::memory_order_relaxed);
+		snap.deepCrcCalls = s.counters.deepCrcCalls.load(std::memory_order_relaxed);
+	}
+
+	if (!s.frameSamplesUs.empty())
+	{
+		std::vector<uint64_t> sorted = s.frameSamplesUs;
+		std::sort(sorted.begin(), sorted.end());
+		uint64_t sum = 0u;
+		for (uint64_t v : sorted)
+		{
+			sum += v;
+		}
+		snap.avgFrameMs = (static_cast<double>(sum) / static_cast<double>(sorted.size())) / 1000.0;
+		const size_t p95Idx = (std::min)(sorted.size() - 1u, static_cast<size_t>((sorted.size() * 95u) / 100u));
+		snap.p95FrameMs = static_cast<double>(sorted[p95Idx]) / 1000.0;
+		snap.maxFrameMs = static_cast<double>(sorted.back()) / 1000.0;
+		const double effectiveSec = (elapsedSec > 1.0e-6) ? elapsedSec : (static_cast<double>(sum) / 1.0e6);
+		snap.fps = (effectiveSec > 1.0e-6) ? (static_cast<double>(sorted.size()) / effectiveSec) : 0.0;
+	}
+
+	return snap;
+}
+
+void flushLocked(State &s, std::chrono::steady_clock::time_point now)
+{
+	if (s.frameSamplesUs.empty())
+	{
+		s.windowStart = now;
+		return;
+	}
+
+	const double elapsedSec = std::chrono::duration<double>(now - s.windowStart).count();
+	const double sessionSec = std::chrono::duration<double>(now - s.sessionStart).count();
+	const Snapshot snap = buildSnapshotLocked(s, true, elapsedSec);
+	const double invFrames = snap.frames > 0u ? (1.0 / static_cast<double>(snap.frames)) : 0.0;
+	const double logicMs = (static_cast<double>(snap.logicUs) / 1000.0) * invFrames;
+	const double clientMs = (static_cast<double>(snap.clientUs) / 1000.0) * invFrames;
+	const double renderMs = (static_cast<double>(snap.renderUs) / 1000.0) * invFrames;
+	const double audioMs = (static_cast<double>(snap.audioUs) / 1000.0) * invFrames;
+	const double presentMs = (static_cast<double>(snap.presentUs) / 1000.0) * invFrames;
+	const double deepCrcMs = (static_cast<double>(snap.deepCrcUs) / 1000.0) * invFrames;
+	const double drawsPerFrame = static_cast<double>(snap.drawCalls > 0u ? snap.drawCalls : snap.dx8DrawCalls) * invFrames;
+	const double upPerFrame = static_cast<double>(snap.upDrawCalls) * invFrames;
+	const double vuRebuildsPerFrame = static_cast<double>(snap.vertexUniformRebuilds) * invFrames;
+	const double rsCallsPerFrame = static_cast<double>(snap.setRenderStateCalls) * invFrames;
+	const double rsSkipPct = snap.setRenderStateCalls > 0u
+		? (100.0 * static_cast<double>(snap.setRenderStateSkipped) / static_cast<double>(snap.setRenderStateCalls))
+		: 0.0;
+
+	std::fprintf(
+		stderr,
+		"[PerfStats] t=%.1fs fps=%.1f frame=%.2f/%.2f/%.2fms (avg/p95/max) "
+		"logic=%.2f client=%.2f render=%.2f audio=%.2f present=%.2f crc=%.2fms | "
+		"draws=%.1f up=%.1f vuRebuild=%.1f rs=%.1f(skip %.0f%%) texUp=%llu bufUp=%llu passBrk=%llu "
+		"audDec=%llu audHit=%llu crcCalls=%llu\n",
+		sessionSec,
+		snap.fps,
+		snap.avgFrameMs,
+		snap.p95FrameMs,
+		snap.maxFrameMs,
+		logicMs,
+		clientMs,
+		renderMs,
+		audioMs,
+		presentMs,
+		deepCrcMs,
+		drawsPerFrame,
+		upPerFrame,
+		vuRebuildsPerFrame,
+		rsCallsPerFrame,
+		rsSkipPct,
+		static_cast<unsigned long long>(snap.textureUploads),
+		static_cast<unsigned long long>(snap.bufferUploads),
+		static_cast<unsigned long long>(snap.passBreaks),
+		static_cast<unsigned long long>(snap.audioDecodes),
+		static_cast<unsigned long long>(snap.audioCacheHits),
+		static_cast<unsigned long long>(snap.deepCrcCalls));
+	std::fflush(stderr);
+
+	if (s.csvFile)
+	{
+		if (!s.csvHeaderWritten)
+		{
+			std::fprintf(
+				s.csvFile,
+				"window,time_s,frames,fps,avg_ms,p95_ms,max_ms,"
+				"logic_ms,client_ms,render_ms,audio_ms,present_ms,crc_ms,"
+				"draws_total,dx8_draws_total,up_draws_total,vu_rebuilds_total,rs_calls_total,rs_skipped_total,"
+				"tex_uploads,buf_uploads,pass_breaks,audio_decodes,audio_cache_hits,crc_calls\n");
+			s.csvHeaderWritten = true;
+		}
+		std::fprintf(
+			s.csvFile,
+			"%llu,%.3f,%llu,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
+			"%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+			static_cast<unsigned long long>(s.windowIndex++),
+			sessionSec,
+			static_cast<unsigned long long>(snap.frames),
+			snap.fps,
+			snap.avgFrameMs,
+			snap.p95FrameMs,
+			snap.maxFrameMs,
+			logicMs,
+			clientMs,
+			renderMs,
+			audioMs,
+			presentMs,
+			deepCrcMs,
+			static_cast<unsigned long long>(snap.drawCalls),
+			static_cast<unsigned long long>(snap.dx8DrawCalls),
+			static_cast<unsigned long long>(snap.upDrawCalls),
+			static_cast<unsigned long long>(snap.vertexUniformRebuilds),
+			static_cast<unsigned long long>(snap.setRenderStateCalls),
+			static_cast<unsigned long long>(snap.setRenderStateSkipped),
+			static_cast<unsigned long long>(snap.textureUploads),
+			static_cast<unsigned long long>(snap.bufferUploads),
+			static_cast<unsigned long long>(snap.passBreaks),
+			static_cast<unsigned long long>(snap.audioDecodes),
+			static_cast<unsigned long long>(snap.audioCacheHits),
+			static_cast<unsigned long long>(snap.deepCrcCalls));
+		std::fflush(s.csvFile);
+	}
+
+	s.frameSamplesUs.clear();
+	s.windowStart = now;
+}
+
+} // namespace
+
+void initializeFromEnv()
+{
+	bool expected = false;
+	if (!detail::g_envInitialized.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+	{
+		return;
+	}
+
+	const char *envStats = std::getenv("GENERALSX_PERF_STATS");
+	const char *envCsv = std::getenv("GENERALSX_PERF_CSV");
+	const bool statsFlagOn = envStats && *envStats &&
+		!equalsIgnoreCase(envStats, "0") &&
+		!equalsIgnoreCase(envStats, "false") &&
+		!equalsIgnoreCase(envStats, "off");
+	const bool csvEnvSet = envCsv && *envCsv;
+
+	if (statsFlagOn || csvEnvSet)
+	{
+		const char *csvPath = csvEnvSet ? envCsv : (looksLikePath(envStats) ? envStats : nullptr);
+		enable(csvPath);
+	}
+}
+
+void enable(const char *csvPath)
+{
+	detail::g_envInitialized.store(true, std::memory_order_release);
+	State &s = state();
+	std::lock_guard<std::mutex> lock(s.mutex);
+	if (csvPath && *csvPath)
+	{
+		openCsvLocked(s, csvPath);
+	}
+	const auto now = std::chrono::steady_clock::now();
+	s.windowStart = now;
+	if (!detail::g_enabled.load(std::memory_order_relaxed))
+	{
+		s.sessionStart = now;
+	}
+	detail::g_enabled.store(true, std::memory_order_release);
+}
+
+void disable()
+{
+	detail::g_envInitialized.store(true, std::memory_order_release);
+	detail::g_enabled.store(false, std::memory_order_release);
+}
+
+void shutdown()
+{
+	detail::g_enabled.store(false, std::memory_order_release);
+	State &s = state();
+	std::lock_guard<std::mutex> lock(s.mutex);
+	if (!s.frameSamplesUs.empty())
+	{
+		flushLocked(s, std::chrono::steady_clock::now());
+	}
+	if (s.csvFile)
+	{
+		std::fflush(s.csvFile);
+		std::fclose(s.csvFile);
+		s.csvFile = nullptr;
+		s.csvHeaderWritten = false;
+	}
+}
+
+void resetForTesting()
+{
+	detail::g_envInitialized.store(true, std::memory_order_release);
+	State &s = state();
+	std::lock_guard<std::mutex> lock(s.mutex);
+	s.counters.reset();
+	s.frameSamplesUs.clear();
+	const auto now = std::chrono::steady_clock::now();
+	s.windowStart = now;
+	s.sessionStart = now;
+	s.windowIndex = 0u;
+	if (s.csvFile)
+	{
+		std::fflush(s.csvFile);
+		std::fclose(s.csvFile);
+		s.csvFile = nullptr;
+		s.csvHeaderWritten = false;
+	}
+	s.csvPath.clear();
+}
+
+void flushNow()
+{
+	State &s = state();
+	std::lock_guard<std::mutex> lock(s.mutex);
+	flushLocked(s, std::chrono::steady_clock::now());
+}
+
+void addLogicUs(uint64_t us) { if (isEnabled()) state().counters.logicUs.fetch_add(us, std::memory_order_relaxed); }
+void addClientUs(uint64_t us) { if (isEnabled()) state().counters.clientUs.fetch_add(us, std::memory_order_relaxed); }
+void addRenderUs(uint64_t us) { if (isEnabled()) state().counters.renderUs.fetch_add(us, std::memory_order_relaxed); }
+void addAudioUs(uint64_t us) { if (isEnabled()) state().counters.audioUs.fetch_add(us, std::memory_order_relaxed); }
+void addPresentUs(uint64_t us) { if (isEnabled()) state().counters.presentUs.fetch_add(us, std::memory_order_relaxed); }
+void addDeepCrcUs(uint64_t us) { if (isEnabled()) state().counters.deepCrcUs.fetch_add(us, std::memory_order_relaxed); }
+
+void incDrawCall() { if (isEnabled()) state().counters.drawCalls.fetch_add(1u, std::memory_order_relaxed); }
+void addDx8DrawCalls(uint64_t count) { if (isEnabled() && count > 0u) state().counters.dx8DrawCalls.fetch_add(count, std::memory_order_relaxed); }
+void incUpDrawCall() { if (isEnabled()) state().counters.upDrawCalls.fetch_add(1u, std::memory_order_relaxed); }
+void incVertexUniformRebuild() { if (isEnabled()) state().counters.vertexUniformRebuilds.fetch_add(1u, std::memory_order_relaxed); }
+void incSetRenderStateCall() { if (isEnabled()) state().counters.setRenderStateCalls.fetch_add(1u, std::memory_order_relaxed); }
+void incSetRenderStateSkipped() { if (isEnabled()) state().counters.setRenderStateSkipped.fetch_add(1u, std::memory_order_relaxed); }
+void incTextureUpload() { if (isEnabled()) state().counters.textureUploads.fetch_add(1u, std::memory_order_relaxed); }
+void incBufferUpload() { if (isEnabled()) state().counters.bufferUploads.fetch_add(1u, std::memory_order_relaxed); }
+void incPassBreak() { if (isEnabled()) state().counters.passBreaks.fetch_add(1u, std::memory_order_relaxed); }
+void incAudioDecode() { if (isEnabled()) state().counters.audioDecodes.fetch_add(1u, std::memory_order_relaxed); }
+void incAudioCacheHit() { if (isEnabled()) state().counters.audioCacheHits.fetch_add(1u, std::memory_order_relaxed); }
+void incDeepCrcCall() { if (isEnabled()) state().counters.deepCrcCalls.fetch_add(1u, std::memory_order_relaxed); }
+
+void endFrame(uint64_t frameDurationUs)
+{
+	if (!isEnabled())
+	{
+		return;
+	}
+	State &s = state();
+	std::lock_guard<std::mutex> lock(s.mutex);
+	s.frameSamplesUs.push_back(frameDurationUs);
+	const auto now = std::chrono::steady_clock::now();
+	if (now - s.windowStart >= std::chrono::seconds(1))
+	{
+		flushLocked(s, now);
+	}
+}
+
+Snapshot getCurrentWindowSnapshot()
+{
+	State &s = state();
+	std::lock_guard<std::mutex> lock(s.mutex);
+	const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.windowStart).count();
+	return buildSnapshotLocked(s, false, elapsedSec);
+}
+
+} // namespace PerfStats
+} // namespace Diagnostics
+} // namespace GeneralsX

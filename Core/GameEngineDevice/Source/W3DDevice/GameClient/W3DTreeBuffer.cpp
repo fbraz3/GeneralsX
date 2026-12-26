@@ -57,6 +57,9 @@ enum
 
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
 
+#include <cmath>
+#include <cstring>
+#include <utility>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
 #include <WW3D2/hlod.h>
@@ -66,6 +69,7 @@ enum
 #include "Common/FileSystem.h"
 #include "Common/file.h"
 #include "Common/PerfTimer.h"
+#include "Lib/Profile.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "GameLogic/ScriptEngine.h"
@@ -1383,6 +1387,7 @@ void W3DTreeBuffer::releaseModelShadows()
 		}
 	}
 	m_numModelShadows = 0;
+	m_modelShadowCache.clear();
 	for (Int j = 0; j < m_numShadowTextures; j++) {
 		REF_PTR_RELEASE(m_shadowTextures[j]);
 	}
@@ -1566,8 +1571,8 @@ void W3DTreeBuffer::addTree(DrawableID id, Coord3D location, Real scale, Real an
 	}
 
 	Real randomScale = GameClientRandomValueReal( 1.0f - randomScaleAmount, 1.0f+ randomScaleAmount );
-	m_trees[m_numTrees].sin = WWMath::Sinf_Legacy(angle);
-	m_trees[m_numTrees].cos = WWMath::Cosf_Legacy(angle);
+	m_trees[m_numTrees].sin = std::sinf(angle);
+	m_trees[m_numTrees].cos = std::cosf(angle);
 	if (randomScaleAmount>0.0f) {
 		// Randomizes the scale and orientation of trees.
 		m_trees[m_numTrees].scale = scale*randomScale;
@@ -1612,8 +1617,8 @@ Bool W3DTreeBuffer::updateTreePosition(DrawableID id, Coord3D location, Real ang
 	for (i=0; i<m_numTrees; i++) {
 		if (m_trees[i].drawableID == id) {
 			m_trees[i].location = Vector3(location.x, location.y, location.z);
-			m_trees[i].sin = WWMath::Sinf_Legacy(angle);
-			m_trees[i].cos = WWMath::Cosf_Legacy(angle);
+			m_trees[i].sin = std::sinf(angle);
+			m_trees[i].cos = std::cosf(angle);
 			// Translate the bounding sphere of the model.
 			m_trees[i].bounds = m_treeTypes[m_trees[i].treeType].m_bounds;
 			m_trees[i].bounds.Center *= m_trees[i].scale;
@@ -2390,6 +2395,13 @@ Bool W3DTreeBuffer::addModelShadow(DrawableID id, RenderObjClass *robj)
 
 	ms.baseZ = 0.0f;
 	ms.visible = false;
+	if (m_modelShadowCache.size() <= static_cast<size_t>(m_numModelShadows)) {
+		m_modelShadowCache.resize(static_cast<size_t>(m_numModelShadows) + 1);
+	}
+	for (Int k = 0; k < 4; ++k) {
+		m_modelShadowCache[m_numModelShadows].mesh[k].valid = false;
+		m_modelShadowCache[m_numModelShadows].mesh[k].verts.clear();
+	}
 	m_numModelShadows++;
 	return true;
 }
@@ -2413,6 +2425,16 @@ void W3DTreeBuffer::removeModelShadow(DrawableID id)
 		m_numModelShadows--;
 		if (i != m_numModelShadows) {
 			m_modelShadows[i] = m_modelShadows[m_numModelShadows];
+			if (static_cast<size_t>(m_numModelShadows) < m_modelShadowCache.size() &&
+				static_cast<size_t>(i) < m_modelShadowCache.size()) {
+				m_modelShadowCache[i] = std::move(m_modelShadowCache[m_numModelShadows]);
+			}
+		}
+		if (static_cast<size_t>(m_numModelShadows) < m_modelShadowCache.size()) {
+			for (k = 0; k < 4; ++k) {
+				m_modelShadowCache[m_numModelShadows].mesh[k].valid = false;
+				m_modelShadowCache[m_numModelShadows].mesh[k].verts.clear();
+			}
 		}
 		m_modelShadows[m_numModelShadows].numMesh = 0;
 		m_modelShadows[m_numModelShadows].drawableID = INVALID_DRAWABLE_ID;
@@ -2427,6 +2449,7 @@ void W3DTreeBuffer::removeModelShadow(DrawableID id)
 //=============================================================================
 void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real stretchY)
 {
+	PROFILER_SECTION_NAME("W3DTreeBuffer::drawModelShadows");
 	if (m_numModelShadows == 0 || m_numShadowTextures == 0) {
 		return;
 	}
@@ -2531,31 +2554,54 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 
 					Int v;
 					Int startVertex = curVertex;
-					for (v=0; v<meshVerts; v++) {
-						Vector3 world;
-						Matrix3D::Transform_Vector(xform, pVert[v], &world);
-						Real height = world.Z - baseZ;
-						if (height < 0.0f) {
-							height = 0.0f;
-						}
-						Real landX = world.X + height*stretchX;
-						Real landY = world.Y + height*stretchY;
-						Real groundZ = TheTerrainRenderObject != nullptr
-														? TheTerrainRenderObject->getHeightMapHeight(landX, landY, nullptr)
-														: baseZ;
-						vb[curVertex].x = landX;
-						vb[curVertex].y = landY;
-						vb[curVertex].z = groundZ + TREE_SHADOW_LIFT;
-						vb[curVertex].nx = 0.0f;
-						vb[curVertex].ny = 0.0f;
-						vb[curVertex].nz = 1.0f;
-						vb[curVertex].diffuse = shadowDiffuse;
-						vb[curVertex].u1 = uvs[v].U;
-						vb[curVertex].v1 = uvs[v].V;
-						vb[curVertex].u2 = 0.0f;
-						vb[curVertex].v2 = 0.0f;
-						curVertex++;
+					// GeneralsX @performance Mr. Meeseeks 24/12/2026 Reuse cached terrain-projected shadow vertices when transform, baseZ, sun stretch, and terrain object are unchanged.
+					if (m_modelShadowCache.size() <= static_cast<size_t>(i)) {
+						m_modelShadowCache.resize(static_cast<size_t>(i) + 1);
 					}
+					ModelShadowMeshCache &cache = m_modelShadowCache[i].mesh[k];
+					const Bool cacheHit = cache.valid &&
+						cache.verts.size() == static_cast<size_t>(meshVerts) &&
+						cache.terrainObj == TheTerrainRenderObject &&
+						cache.baseZ == baseZ &&
+						cache.stretchX == stretchX &&
+						cache.stretchY == stretchY &&
+						std::memcmp(&cache.xform, &xform, sizeof(Matrix3D)) == 0;
+					if (!cacheHit) {
+						cache.verts.resize(static_cast<size_t>(meshVerts));
+						for (v=0; v<meshVerts; v++) {
+							Vector3 world;
+							Matrix3D::Transform_Vector(xform, pVert[v], &world);
+							Real height = world.Z - baseZ;
+							if (height < 0.0f) {
+								height = 0.0f;
+							}
+							Real landX = world.X + height*stretchX;
+							Real landY = world.Y + height*stretchY;
+							Real groundZ = TheTerrainRenderObject != nullptr
+															? TheTerrainRenderObject->getHeightMapHeight(landX, landY, nullptr)
+															: baseZ;
+							VertexFormatXYZNDUV2 &dst = cache.verts[v];
+							dst.x = landX;
+							dst.y = landY;
+							dst.z = groundZ + TREE_SHADOW_LIFT;
+							dst.nx = 0.0f;
+							dst.ny = 0.0f;
+							dst.nz = 1.0f;
+							dst.diffuse = shadowDiffuse;
+							dst.u1 = uvs[v].U;
+							dst.v1 = uvs[v].V;
+							dst.u2 = 0.0f;
+							dst.v2 = 0.0f;
+						}
+						cache.xform = xform;
+						cache.baseZ = baseZ;
+						cache.stretchX = stretchX;
+						cache.stretchY = stretchY;
+						cache.terrainObj = TheTerrainRenderObject;
+						cache.valid = true;
+					}
+					std::memcpy(&vb[curVertex], cache.verts.data(), static_cast<size_t>(meshVerts) * sizeof(VertexFormatXYZNDUV2));
+					curVertex += meshVerts;
 					for (v=0; v<meshPolys; v++) {
 						ib[curIndex++] = startVertex + pPoly[v].I;
 						ib[curIndex++] = startVertex + pPoly[v].J;

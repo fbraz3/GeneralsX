@@ -83,16 +83,53 @@ void safeRelease(T *&ptr)
 	}
 }
 
-template <typename MapT>
-void trimStateCache(MapT &cache)
+// GeneralsX @performance Antigravity 25/12/2026 Safe incremental LRU eviction preserving currently bound D3D11 state objects
+template <typename StateT>
+struct CachedD3D11State
 {
-	if (cache.size() >= kMaxStateCacheEntries)
+	StateT *object = nullptr;
+	uint64_t lastUsedTick = 0u;
+};
+
+template <typename MapT, typename ProtectFn>
+void evictOldestHalfStateCache(MapT &cache, ProtectFn &&isProtected)
+{
+	if (cache.size() < kMaxStateCacheEntries)
 	{
-		for (auto &kv : cache)
+		return;
+	}
+
+	std::vector<uint64_t> ticks;
+	ticks.reserve(cache.size());
+	for (const auto &kv : cache)
+	{
+		if (!isProtected(kv.first, kv.second.object))
 		{
-			safeRelease(kv.second);
+			ticks.push_back(kv.second.lastUsedTick);
 		}
-		cache.clear();
+	}
+	if (ticks.empty())
+	{
+		return;
+	}
+
+	const size_t evictCount = (std::max<size_t>)(1u, ticks.size() / 2u);
+	std::nth_element(ticks.begin(), ticks.begin() + static_cast<ptrdiff_t>(evictCount - 1u), ticks.end());
+	const uint64_t cutoffTick = ticks[evictCount - 1u];
+
+	size_t evicted = 0u;
+	for (auto it = cache.begin(); it != cache.end() && evicted < evictCount; )
+	{
+		if (!isProtected(it->first, it->second.object) && it->second.lastUsedTick <= cutoffTick)
+		{
+			safeRelease(it->second.object);
+			it = cache.erase(it);
+			++evicted;
+		}
+		else
+		{
+			++it;
+		}
 	}
 }
 
@@ -546,6 +583,7 @@ struct D3D11TextureResource
 	RHI::GfxTextureDesc desc = {};
 	DXGI_FORMAT dxgiFormat = DXGI_FORMAT_UNKNOWN;
 	bool isDepth = false;
+	bool alive = false;
 	ID3D11Texture2D *texture = nullptr;
 	ID3D11ShaderResourceView *srv = nullptr;
 	ID3D11DepthStencilView *dsv = nullptr;
@@ -557,7 +595,9 @@ struct D3D11BufferResource
 	RHI::GfxBufferDesc desc = {};
 	ID3D11Buffer *buffer = nullptr;
 	std::vector<uint8_t> shadow;
+	bool shadowValid = false;
 	bool mapped = false;
+	bool alive = false;
 };
 
 struct D3D11CustomVertexShader
@@ -629,6 +669,7 @@ struct D3D11Backend::Impl
 
 	ID3D11Texture2D *fallbackTexture = nullptr;
 	ID3D11ShaderResourceView *fallbackSRV = nullptr;
+	ID3D11SamplerState *defaultSampler = nullptr;
 
 	ID3D11Buffer *canonicalVB = nullptr;
 	uint32_t canonicalVBCapacity = 0u;
@@ -638,18 +679,20 @@ struct D3D11Backend::Impl
 	uint32_t canonicalIBCapacity = 0u;
 	uint32_t canonicalIBOffset = 0u;
 
-	std::unordered_map<uint32_t, ID3D11BlendState *> blendCache;
-	std::unordered_map<uint64_t, ID3D11DepthStencilState *> depthStencilCache;
-	std::unordered_map<uint64_t, ID3D11RasterizerState *> rasterizerCache;
-	std::unordered_map<uint64_t, ID3D11SamplerState *> samplerCache;
-	std::unordered_map<uint32_t, ID3D11InputLayout *> ffpInputLayoutCache;
+	// GeneralsX @performance Antigravity 25/12/2026 LRU state caches and O(1) flat vector handle tables
+	uint64_t stateCacheTick = 0u;
+	std::unordered_map<uint32_t, CachedD3D11State<ID3D11BlendState>> blendCache;
+	std::unordered_map<uint64_t, CachedD3D11State<ID3D11DepthStencilState>> depthStencilCache;
+	std::unordered_map<uint64_t, CachedD3D11State<ID3D11RasterizerState>> rasterizerCache;
+	std::unordered_map<uint64_t, CachedD3D11State<ID3D11SamplerState>> samplerCache;
+	std::unordered_map<uint32_t, CachedD3D11State<ID3D11InputLayout>> ffpInputLayoutCache;
 
-	std::unordered_map<RHI::TextureHandle, D3D11TextureResource> textures;
-	std::unordered_map<RHI::BufferHandle, D3D11BufferResource> buffers;
+	std::vector<D3D11TextureResource> textureSlots;
+	std::vector<RHI::TextureHandle> freeTextureSlots;
+	std::vector<D3D11BufferResource> bufferSlots;
+	std::vector<RHI::BufferHandle> freeBufferSlots;
 	std::unordered_map<RHI::PixelShaderHandle, ID3D11PixelShader *> customPixelShaders;
 	std::unordered_map<RHI::VertexShaderHandle, D3D11CustomVertexShader> customVertexShaders;
-	RHI::TextureHandle nextTextureHandle = 1u;
-	RHI::BufferHandle nextBufferHandle = 1u;
 	RHI::PixelShaderHandle nextPixelShaderHandle = 1u;
 	RHI::VertexShaderHandle nextVertexShaderHandle = 1u;
 
@@ -669,8 +712,12 @@ struct D3D11Backend::Impl
 	uint32_t lastVertexUniformVersion = 0u;
 	uint32_t lastVertexUniformFvfFlags = UINT32_MAX;
 	bool hasLastVsBlock = false;
+	D3D11VsCustomConstantsBlock lastVsCustomBlock = {};
+	bool hasLastVsCustomBlock = false;
 	D3D11CombinerUniformBlock lastPsBlock = {};
 	bool hasLastPsBlock = false;
+	uint32_t lastCombinerVersion = 0u;
+	bool lastCombinerGamma = false;
 	std::array<std::array<float, 4>, 8> lastPsConsts = {};
 	bool hasLastPsConsts = false;
 	uint32_t boundBlendKey = UINT32_MAX;
@@ -681,10 +728,113 @@ struct D3D11Backend::Impl
 	ID3D11VertexShader *boundVS = nullptr;
 	ID3D11PixelShader *boundPS = nullptr;
 	D3D11_PRIMITIVE_TOPOLOGY boundTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+	ID3D11Buffer *boundVb0 = nullptr;
+	UINT boundVb0Stride = 0u;
+	UINT boundVb0Offset = 0u;
+	bool boundDummyVb1 = false;
+	ID3D11Buffer *boundIb = nullptr;
+	DXGI_FORMAT boundIbFormat = DXGI_FORMAT_UNKNOWN;
+	UINT boundIbOffset = 0u;
 	std::array<ID3D11ShaderResourceView *, 4> boundSRVs = {};
 	std::array<ID3D11SamplerState *, 4> boundSamplers = {};
 
 	std::string lastError;
+
+	D3D11TextureResource *findTexture(RHI::TextureHandle handle)
+	{
+		if (handle == RHI::kInvalidTexture || handle >= textureSlots.size())
+		{
+			return nullptr;
+		}
+		D3D11TextureResource &slot = textureSlots[handle];
+		return slot.alive ? &slot : nullptr;
+	}
+
+	RHI::TextureHandle allocateTextureSlot(D3D11TextureResource &&res)
+	{
+		res.alive = true;
+		if (!freeTextureSlots.empty())
+		{
+			const RHI::TextureHandle handle = freeTextureSlots.back();
+			freeTextureSlots.pop_back();
+			textureSlots[handle] = std::move(res);
+			return handle;
+		}
+		if (textureSlots.empty())
+		{
+			textureSlots.emplace_back(); // slot 0 reserved for kInvalidTexture
+		}
+		const RHI::TextureHandle handle = static_cast<RHI::TextureHandle>(textureSlots.size());
+		textureSlots.emplace_back(std::move(res));
+		return handle;
+	}
+
+	D3D11BufferResource *findBuffer(RHI::BufferHandle handle)
+	{
+		if (handle == RHI::kInvalidBuffer || handle >= bufferSlots.size())
+		{
+			return nullptr;
+		}
+		D3D11BufferResource &slot = bufferSlots[handle];
+		return slot.alive ? &slot : nullptr;
+	}
+
+	RHI::BufferHandle allocateBufferSlot(D3D11BufferResource &&res)
+	{
+		res.alive = true;
+		if (!freeBufferSlots.empty())
+		{
+			const RHI::BufferHandle handle = freeBufferSlots.back();
+			freeBufferSlots.pop_back();
+			bufferSlots[handle] = std::move(res);
+			return handle;
+		}
+		if (bufferSlots.empty())
+		{
+			bufferSlots.emplace_back(); // slot 0 reserved for kInvalidBuffer
+		}
+		const RHI::BufferHandle handle = static_cast<RHI::BufferHandle>(bufferSlots.size());
+		bufferSlots.emplace_back(std::move(res));
+		return handle;
+	}
+
+	// GeneralsX @performance Antigravity 25/12/2026 Cache IA vertex/index buffer bindings
+	void bindVertexBuffer0(ID3D11Buffer *vb, UINT stride, UINT offset, bool needDummyVb1)
+	{
+		const bool vb0Changed = (boundVb0 != vb || boundVb0Stride != stride || boundVb0Offset != offset);
+		const bool vb1Changed = (needDummyVb1 && !boundDummyVb1);
+		if (!vb0Changed && !vb1Changed)
+		{
+			return;
+		}
+		if (vb1Changed)
+		{
+			ID3D11Buffer *vbs[2] = { vb, dummyAttrVB };
+			const UINT strides[2] = { stride, 16u };
+			const UINT offsets[2] = { offset, 0u };
+			context->IASetVertexBuffers(0u, 2u, vbs, strides, offsets);
+			boundDummyVb1 = true;
+		}
+		else
+		{
+			context->IASetVertexBuffers(0u, 1u, &vb, &stride, &offset);
+		}
+		boundVb0 = vb;
+		boundVb0Stride = stride;
+		boundVb0Offset = offset;
+	}
+
+	void bindIndexBuffer(ID3D11Buffer *ib, DXGI_FORMAT fmt, UINT offset)
+	{
+		if (boundIb == ib && boundIbFormat == fmt && boundIbOffset == offset)
+		{
+			return;
+		}
+		context->IASetIndexBuffer(ib, fmt, offset);
+		boundIb = ib;
+		boundIbFormat = fmt;
+		boundIbOffset = offset;
+	}
 
 	void setError(const std::string &err)
 	{
@@ -773,7 +923,10 @@ struct D3D11Backend::Impl
 		lastVertexUniformVersion = 0u;
 		lastVertexUniformFvfFlags = UINT32_MAX;
 		hasLastVsBlock = false;
+		hasLastVsCustomBlock = false;
 		hasLastPsBlock = false;
+		lastCombinerVersion = 0u;
+		lastCombinerGamma = false;
 		hasLastPsConsts = false;
 		boundBlendKey = UINT32_MAX;
 		boundDepthStencilKey = UINT64_MAX;
@@ -783,13 +936,40 @@ struct D3D11Backend::Impl
 		boundVS = nullptr;
 		boundPS = nullptr;
 		boundTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+		boundVb0 = nullptr;
+		boundVb0Stride = 0u;
+		boundVb0Offset = 0u;
+		boundDummyVb1 = false;
+		boundIb = nullptr;
+		boundIbFormat = DXGI_FORMAT_UNKNOWN;
+		boundIbOffset = 0u;
 		boundSRVs.fill(nullptr);
 		boundSamplers.fill(nullptr);
 		hasActiveViewport = false;
-		if (context && gammaLutSRV && gammaSampler)
+		if (context)
 		{
-			context->PSSetShaderResources(4u, 1u, &gammaLutSRV);
-			context->PSSetSamplers(4u, 1u, &gammaSampler);
+			// GeneralsX @performance Antigravity 25/12/2026 Bind immutable cbuffer pointers once per device init/reset
+			if (vsCB)
+			{
+				context->VSSetConstantBuffers(0u, 1u, &vsCB);
+			}
+			if (vsCustomConstCB)
+			{
+				context->VSSetConstantBuffers(2u, 1u, &vsCustomConstCB);
+			}
+			if (psCB)
+			{
+				context->PSSetConstantBuffers(0u, 1u, &psCB);
+			}
+			if (psConstCB)
+			{
+				context->PSSetConstantBuffers(1u, 1u, &psConstCB);
+			}
+			if (gammaLutSRV && gammaSampler)
+			{
+				context->PSSetShaderResources(4u, 1u, &gammaLutSRV);
+				context->PSSetSamplers(4u, 1u, &gammaSampler);
+			}
 		}
 	}
 
@@ -973,6 +1153,11 @@ struct D3D11Backend::Impl
 			setError("Failed to create gamma sampler");
 			return false;
 		}
+		if (FAILED(device->CreateSamplerState(&gammaSampDesc, &defaultSampler)))
+		{
+			setError("Failed to create default sampler");
+			return false;
+		}
 
 		return true;
 	}
@@ -1133,6 +1318,22 @@ struct D3D11Backend::Impl
 	{
 		if (!buf || requiredBytes > capacity)
 		{
+			if (buf)
+			{
+				// Prevent pointer-reuse aliasing in cached IA bindings when reallocating dynamic ring buffers.
+				if (boundVb0 == buf)
+				{
+					boundVb0 = nullptr;
+					boundVb0Stride = 0u;
+					boundVb0Offset = 0u;
+				}
+				if (boundIb == buf)
+				{
+					boundIb = nullptr;
+					boundIbFormat = DXGI_FORMAT_UNKNOWN;
+					boundIbOffset = 0u;
+				}
+			}
 			safeRelease(buf);
 			capacity = (std::max)(requiredBytes, capacity ? capacity * 2u : 256u * 1024u);
 			offset = 0u;
@@ -1203,12 +1404,14 @@ struct D3D11Backend::Impl
 		const auto it = blendCache.find(key);
 		if (it != blendCache.end())
 		{
-			return it->second;
+			it->second.lastUsedTick = ++stateCacheTick;
+			return it->second.object;
 		}
 		if (blendCache.size() >= kMaxStateCacheEntries)
 		{
-			trimStateCache(blendCache);
-			boundBlendKey = UINT32_MAX;
+			evictOldestHalfStateCache(blendCache, [this](uint32_t k, ID3D11BlendState *) {
+				return k == boundBlendKey;
+			});
 		}
 		D3D11_BLEND_DESC desc = {};
 		desc.RenderTarget[0].BlendEnable = pipeline.alphaBlendEnable ? TRUE : FALSE;
@@ -1231,7 +1434,7 @@ struct D3D11Backend::Impl
 		{
 			return nullptr;
 		}
-		blendCache.emplace(key, state);
+		blendCache.emplace(key, CachedD3D11State<ID3D11BlendState>{ state, ++stateCacheTick });
 		return state;
 	}
 
@@ -1240,12 +1443,14 @@ struct D3D11Backend::Impl
 		const auto it = depthStencilCache.find(key);
 		if (it != depthStencilCache.end())
 		{
-			return it->second;
+			it->second.lastUsedTick = ++stateCacheTick;
+			return it->second.object;
 		}
 		if (depthStencilCache.size() >= kMaxStateCacheEntries)
 		{
-			trimStateCache(depthStencilCache);
-			boundDepthStencilKey = UINT64_MAX;
+			evictOldestHalfStateCache(depthStencilCache, [this](uint64_t k, ID3D11DepthStencilState *) {
+				return k == boundDepthStencilKey;
+			});
 		}
 		D3D11_DEPTH_STENCIL_DESC desc = {};
 		desc.DepthEnable = pipeline.depthTestEnable ? TRUE : FALSE;
@@ -1268,7 +1473,7 @@ struct D3D11Backend::Impl
 		{
 			return nullptr;
 		}
-		depthStencilCache.emplace(key, state);
+		depthStencilCache.emplace(key, CachedD3D11State<ID3D11DepthStencilState>{ state, ++stateCacheTick });
 		return state;
 	}
 
@@ -1277,12 +1482,14 @@ struct D3D11Backend::Impl
 		const auto it = rasterizerCache.find(key);
 		if (it != rasterizerCache.end())
 		{
-			return it->second;
+			it->second.lastUsedTick = ++stateCacheTick;
+			return it->second.object;
 		}
 		if (rasterizerCache.size() >= kMaxStateCacheEntries)
 		{
-			trimStateCache(rasterizerCache);
-			boundRasterizerKey = UINT64_MAX;
+			evictOldestHalfStateCache(rasterizerCache, [this](uint64_t k, ID3D11RasterizerState *) {
+				return k == boundRasterizerKey;
+			});
 		}
 		D3D11_RASTERIZER_DESC desc = {};
 		desc.FillMode = (pipeline.fillMode == RHI::GfxFillMode::Wireframe) ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
@@ -1301,7 +1508,7 @@ struct D3D11Backend::Impl
 		{
 			return nullptr;
 		}
-		rasterizerCache.emplace(key, state);
+		rasterizerCache.emplace(key, CachedD3D11State<ID3D11RasterizerState>{ state, ++stateCacheTick });
 		return state;
 	}
 
@@ -1311,12 +1518,21 @@ struct D3D11Backend::Impl
 		const auto it = samplerCache.find(key);
 		if (it != samplerCache.end())
 		{
-			return it->second;
+			it->second.lastUsedTick = ++stateCacheTick;
+			return it->second.object;
 		}
 		if (samplerCache.size() >= kMaxStateCacheEntries)
 		{
-			trimStateCache(samplerCache);
-			boundSamplers.fill(nullptr);
+			evictOldestHalfStateCache(samplerCache, [this](uint64_t, ID3D11SamplerState *obj) {
+				for (ID3D11SamplerState *bound : boundSamplers)
+				{
+					if (bound == obj)
+					{
+						return true;
+					}
+				}
+				return false;
+			});
 		}
 		D3D11_SAMPLER_DESC desc = {};
 		desc.Filter = toD3D11Filter(state);
@@ -1338,7 +1554,7 @@ struct D3D11Backend::Impl
 		{
 			return nullptr;
 		}
-		samplerCache.emplace(key, sampler);
+		samplerCache.emplace(key, CachedD3D11State<ID3D11SamplerState>{ sampler, ++stateCacheTick });
 		return sampler;
 	}
 
@@ -1347,12 +1563,14 @@ struct D3D11Backend::Impl
 		const auto it = ffpInputLayoutCache.find(layout.fvfKey);
 		if (it != ffpInputLayoutCache.end())
 		{
-			return it->second;
+			it->second.lastUsedTick = ++stateCacheTick;
+			return it->second.object;
 		}
 		if (ffpInputLayoutCache.size() >= kMaxStateCacheEntries)
 		{
-			trimStateCache(ffpInputLayoutCache);
-			boundInputLayout = nullptr;
+			evictOldestHalfStateCache(ffpInputLayoutCache, [this](uint32_t, ID3D11InputLayout *obj) {
+				return obj == boundInputLayout;
+			});
 		}
 
 		struct SemanticSlotInfo
@@ -1418,7 +1636,7 @@ struct D3D11Backend::Impl
 		{
 			return nullptr;
 		}
-		ffpInputLayoutCache.emplace(layout.fvfKey, il);
+		ffpInputLayoutCache.emplace(layout.fvfKey, CachedD3D11State<ID3D11InputLayout>{ il, ++stateCacheTick });
 		return il;
 	}
 
@@ -1535,28 +1753,42 @@ struct D3D11Backend::Impl
 				fvfFlags == lastVertexUniformFvfFlags;
 			if (!versionMatches)
 			{
-				const D3D11VertexUniformBlock vsBlock = packD3D11VertexUniformBlock(*vertexUniforms, fvfFlags);
-				if (!uploadConstantBuffer(vsCB, vsBlock))
+				D3D11_MAPPED_SUBRESOURCE mapped = {};
+				if (FAILED(context->Map(vsCB, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)) || !mapped.pData)
 				{
 					return false;
 				}
-				context->VSSetConstantBuffers(0u, 1u, &vsCB);
+				packD3D11VertexUniformBlockInto(
+					*static_cast<D3D11VertexUniformBlock *>(mapped.pData),
+					*vertexUniforms,
+					fvfFlags);
+				context->Unmap(vsCB, 0u);
 				lastVertexUniformVersion = vertexUniforms->version;
 				lastVertexUniformFvfFlags = fvfFlags;
 				hasLastVsBlock = true;
 			}
 		}
 
-		const D3D11CombinerUniformBlock psBlock = packD3D11CombinerUniformBlock(bindings, gammaEnable);
-		if (!hasLastPsBlock || std::memcmp(&psBlock, &lastPsBlock, sizeof(psBlock)) != 0)
+		// Always fall through to memcmp when combinerVersion == 0u (synthetic/internal draws).
+		const bool combinerVersionMatches =
+			hasLastPsBlock &&
+			bindings.combinerVersion != 0u &&
+			bindings.combinerVersion == lastCombinerVersion &&
+			gammaEnable == lastCombinerGamma;
+		if (!combinerVersionMatches)
 		{
-			if (!uploadConstantBuffer(psCB, psBlock))
+			const D3D11CombinerUniformBlock psBlock = packD3D11CombinerUniformBlock(bindings, gammaEnable);
+			if (!hasLastPsBlock || std::memcmp(&psBlock, &lastPsBlock, sizeof(psBlock)) != 0)
 			{
-				return false;
+				if (!uploadConstantBuffer(psCB, psBlock))
+				{
+					return false;
+				}
+				lastPsBlock = psBlock;
+				hasLastPsBlock = true;
 			}
-			context->PSSetConstantBuffers(0u, 1u, &psCB);
-			lastPsBlock = psBlock;
-			hasLastPsBlock = true;
+			lastCombinerVersion = bindings.combinerVersion;
+			lastCombinerGamma = gammaEnable;
 		}
 
 		if (usingCustomPS)
@@ -1569,7 +1801,6 @@ struct D3D11Backend::Impl
 				{
 					return false;
 				}
-				context->PSSetConstantBuffers(1u, 1u, &psConstCB);
 				lastPsConsts = bindings.pixelShaderConstants;
 				hasLastPsConsts = true;
 			}
@@ -1580,20 +1811,22 @@ struct D3D11Backend::Impl
 		for (size_t s = 0u; s < 4u; ++s)
 		{
 			ID3D11ShaderResourceView *srv = fallbackSRV;
+			ID3D11SamplerState *sampler = defaultSampler;
 			if (bindings.textures[s] != RHI::kInvalidTexture)
 			{
-				const auto texIt = textures.find(bindings.textures[s]);
-				if (texIt != textures.end() && texIt->second.srv)
+				const D3D11TextureResource *texRes = findTexture(bindings.textures[s]);
+				if (texRes && texRes->srv)
 				{
-					srv = texIt->second.srv;
+					srv = texRes->srv;
+					sampler = getOrCreateSamplerState(bindings.samplers[s]);
+					if (!sampler)
+					{
+						return false;
+					}
 				}
 			}
 			srvs[s] = srv;
-			samplers[s] = getOrCreateSamplerState(bindings.samplers[s]);
-			if (!samplers[s])
-			{
-				return false;
-			}
+			samplers[s] = sampler;
 		}
 
 		if (srvs != boundSRVs)
@@ -1631,45 +1864,62 @@ struct D3D11Backend::Impl
 		}
 		customVertexShaders.clear();
 
-		for (auto &kv : textures)
+		for (D3D11TextureResource &res : textureSlots)
 		{
-			for (ID3D11RenderTargetView *rtv : kv.second.mipRtvs)
+			if (!res.alive)
+			{
+				continue;
+			}
+			for (ID3D11RenderTargetView *rtv : res.mipRtvs)
 			{
 				safeRelease(rtv);
 			}
-			safeRelease(kv.second.dsv);
-			safeRelease(kv.second.srv);
-			safeRelease(kv.second.texture);
+			res.mipRtvs.clear();
+			safeRelease(res.dsv);
+			safeRelease(res.srv);
+			safeRelease(res.texture);
+			res.alive = false;
 		}
-		textures.clear();
+		textureSlots.clear();
+		freeTextureSlots.clear();
 
-		for (auto &kv : buffers)
+		for (D3D11BufferResource &res : bufferSlots)
 		{
-			if (kv.second.mapped && kv.second.buffer && context)
+			if (!res.alive)
 			{
-				context->Unmap(kv.second.buffer, 0u);
-				kv.second.mapped = false;
+				continue;
 			}
-			safeRelease(kv.second.buffer);
+			if (res.mapped && res.buffer && context)
+			{
+				context->Unmap(res.buffer, 0u);
+				res.mapped = false;
+			}
+			safeRelease(res.buffer);
+			res.shadow.clear();
+			res.shadowValid = false;
+			res.alive = false;
 		}
-		buffers.clear();
+		bufferSlots.clear();
+		freeBufferSlots.clear();
 
-		for (auto &kv : blendCache)          { safeRelease(kv.second); }
-		for (auto &kv : depthStencilCache)   { safeRelease(kv.second); }
-		for (auto &kv : rasterizerCache)     { safeRelease(kv.second); }
-		for (auto &kv : samplerCache)        { safeRelease(kv.second); }
-		for (auto &kv : ffpInputLayoutCache) { safeRelease(kv.second); }
+		for (auto &kv : blendCache)          { safeRelease(kv.second.object); }
+		for (auto &kv : depthStencilCache)   { safeRelease(kv.second.object); }
+		for (auto &kv : rasterizerCache)     { safeRelease(kv.second.object); }
+		for (auto &kv : samplerCache)        { safeRelease(kv.second.object); }
+		for (auto &kv : ffpInputLayoutCache) { safeRelease(kv.second.object); }
 		blendCache.clear();
 		depthStencilCache.clear();
 		rasterizerCache.clear();
 		samplerCache.clear();
 		ffpInputLayoutCache.clear();
+		stateCacheTick = 0u;
 
 		safeRelease(stagingReadTex);
 		stagingReadW = 0u;
 		stagingReadH = 0u;
 		stagingReadFmt = DXGI_FORMAT_UNKNOWN;
 
+		safeRelease(defaultSampler);
 		safeRelease(gammaSampler);
 		safeRelease(gammaLutSRV);
 		safeRelease(gammaLutTex);
@@ -1878,6 +2128,26 @@ bool D3D11Backend::initializeAdapter()
 	IDXGIFactory6 *factory6 = nullptr;
 	if (SUCCEEDED(m_impl->factory->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void **>(&factory6))) && factory6)
 	{
+		// GeneralsX @bugfix Antigravity 25/12/2026 Disambiguate 2 GB discrete GPUs from APUs via DXGI 1.6 HIGH_PERFORMANCE vs MINIMUM_POWER LUID
+		LUID minPowerLuid = {};
+		bool hasMinPowerLuid = false;
+		IDXGIAdapter1 *minPowerAdapter = nullptr;
+		if (SUCCEEDED(factory6->EnumAdapterByGpuPreference(
+				0u,
+				DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+				__uuidof(IDXGIAdapter1),
+				reinterpret_cast<void **>(&minPowerAdapter))) && minPowerAdapter)
+		{
+			DXGI_ADAPTER_DESC1 minDesc = {};
+			if (SUCCEEDED(minPowerAdapter->GetDesc1(&minDesc)) &&
+				(minDesc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) == 0u)
+			{
+				minPowerLuid = minDesc.AdapterLuid;
+				hasMinPowerLuid = true;
+			}
+			minPowerAdapter->Release();
+		}
+
 		IDXGIAdapter1 *enumAdapter = nullptr;
 		for (UINT idx = 0u;
 			factory6->EnumAdapterByGpuPreference(
@@ -1890,8 +2160,15 @@ bool D3D11Backend::initializeAdapter()
 			DXGI_ADAPTER_DESC1 desc = {};
 			if (SUCCEEDED(enumAdapter->GetDesc1(&desc)))
 			{
+				const bool isHardware = (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) == 0u;
 				GpuCandidate candidate;
 				candidate.kind = classifyDxgiAdapter(desc);
+				if (idx == 0u && isHardware && hasMinPowerLuid &&
+					(desc.AdapterLuid.LowPart != minPowerLuid.LowPart ||
+					 desc.AdapterLuid.HighPart != minPowerLuid.HighPart))
+				{
+					candidate.kind = GpuDeviceKind::Discrete;
+				}
 				candidate.dedicatedVideoMemory = desc.DedicatedVideoMemory;
 				candidate.name = wideToUtf8(desc.Description);
 				adapters.push_back(enumAdapter);
@@ -2516,15 +2793,13 @@ RHI::TextureHandle D3D11Backend::createTexture(const RHI::GfxTextureDesc &desc)
 		}
 	}
 
-	const RHI::TextureHandle handle = m_impl->nextTextureHandle++;
-	m_impl->textures.emplace(handle, std::move(res));
-	return handle;
+	return m_impl->allocateTextureSlot(std::move(res));
 }
 
 void D3D11Backend::destroyTexture(RHI::TextureHandle handle)
 {
-	const auto it = m_impl->textures.find(handle);
-	if (it == m_impl->textures.end())
+	D3D11TextureResource *res = m_impl->findTexture(handle);
+	if (!res)
 	{
 		return;
 	}
@@ -2533,11 +2808,11 @@ void D3D11Backend::destroyTexture(RHI::TextureHandle handle)
 	{
 		endPass();
 	}
-	if (it->second.srv && m_impl->context)
+	if (res->srv && m_impl->context)
 	{
 		for (size_t s = 0u; s < m_impl->boundSRVs.size(); ++s)
 		{
-			if (m_impl->boundSRVs[s] == it->second.srv)
+			if (m_impl->boundSRVs[s] == res->srv)
 			{
 				m_impl->boundSRVs[s] = nullptr;
 				ID3D11ShaderResourceView *nullSrv = nullptr;
@@ -2545,14 +2820,16 @@ void D3D11Backend::destroyTexture(RHI::TextureHandle handle)
 			}
 		}
 	}
-	for (ID3D11RenderTargetView *rtv : it->second.mipRtvs)
+	for (ID3D11RenderTargetView *rtv : res->mipRtvs)
 	{
 		safeRelease(rtv);
 	}
-	safeRelease(it->second.dsv);
-	safeRelease(it->second.srv);
-	safeRelease(it->second.texture);
-	m_impl->textures.erase(it);
+	res->mipRtvs.clear();
+	safeRelease(res->dsv);
+	safeRelease(res->srv);
+	safeRelease(res->texture);
+	res->alive = false;
+	m_impl->freeTextureSlots.push_back(handle);
 }
 
 bool D3D11Backend::uploadTextureMip(
@@ -2564,18 +2841,17 @@ bool D3D11Backend::uploadTextureMip(
 	uint32_t rowPitch,
 	uint32_t rowCount)
 {
-	const auto it = m_impl->textures.find(handle);
-	if (it == m_impl->textures.end() || !it->second.texture || !data || !width || !height || !rowCount)
+	D3D11TextureResource *res = m_impl->findTexture(handle);
+	if (!res || !res->texture || !data || !width || !height || !rowCount)
 	{
 		return false;
 	}
-	D3D11TextureResource &res = it->second;
-	if (mipLevel >= res.desc.mipLevels || res.isDepth)
+	if (mipLevel >= res->desc.mipLevels || res->isDepth)
 	{
 		return false;
 	}
-	(void)isCompressedFormat(res.desc.format);
-	m_impl->context->UpdateSubresource(res.texture, mipLevel, nullptr, data, rowPitch, 0u);
+	(void)isCompressedFormat(res->desc.format);
+	m_impl->context->UpdateSubresource(res->texture, mipLevel, nullptr, data, rowPitch, 0u);
 	return true;
 }
 
@@ -2607,15 +2883,15 @@ bool D3D11Backend::copyTexture(
 	}
 	else
 	{
-		const auto srcIt = m_impl->textures.find(src);
-		if (srcIt == m_impl->textures.end() || !srcIt->second.texture)
+		const D3D11TextureResource *srcRes = m_impl->findTexture(src);
+		if (!srcRes || !srcRes->texture)
 		{
 			return false;
 		}
-		srcTex = srcIt->second.texture;
-		srcW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
-		srcH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
-		srcFmt = srcIt->second.dxgiFormat;
+		srcTex = srcRes->texture;
+		srcW = (std::max)(1u, srcRes->desc.width >> srcMip);
+		srcH = (std::max)(1u, srcRes->desc.height >> srcMip);
+		srcFmt = srcRes->dxgiFormat;
 	}
 
 	ID3D11Texture2D *dstTex = nullptr;
@@ -2629,13 +2905,13 @@ bool D3D11Backend::copyTexture(
 	}
 	else
 	{
-		const auto dstIt = m_impl->textures.find(dst);
-		if (dstIt == m_impl->textures.end() || !dstIt->second.texture)
+		const D3D11TextureResource *dstRes = m_impl->findTexture(dst);
+		if (!dstRes || !dstRes->texture)
 		{
 			return false;
 		}
-		dstTex = dstIt->second.texture;
-		dstFmt = dstIt->second.dxgiFormat;
+		dstTex = dstRes->texture;
+		dstFmt = dstRes->dxgiFormat;
 	}
 
 	if (!srcTex || !dstTex || srcTex == dstTex || srcFmt != dstFmt)
@@ -2687,15 +2963,15 @@ bool D3D11Backend::readbackTexture(
 	}
 	else
 	{
-		const auto srcIt = m_impl->textures.find(src);
-		if (srcIt == m_impl->textures.end() || !srcIt->second.texture)
+		const D3D11TextureResource *srcRes = m_impl->findTexture(src);
+		if (!srcRes || !srcRes->texture)
 		{
 			return false;
 		}
-		srcTex = srcIt->second.texture;
-		texW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
-		texH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
-		fmt = srcIt->second.dxgiFormat;
+		srcTex = srcRes->texture;
+		texW = (std::max)(1u, srcRes->desc.width >> srcMip);
+		texH = (std::max)(1u, srcRes->desc.height >> srcMip);
+		fmt = srcRes->dxgiFormat;
 	}
 	if (!srcTex)
 	{
@@ -2815,25 +3091,41 @@ RHI::BufferHandle D3D11Backend::createBuffer(const RHI::GfxBufferDesc &desc)
 	res.desc = desc;
 	res.buffer = buf;
 
-	const RHI::BufferHandle handle = m_impl->nextBufferHandle++;
-	m_impl->buffers.emplace(handle, std::move(res));
-	return handle;
+	return m_impl->allocateBufferSlot(std::move(res));
 }
 
 void D3D11Backend::destroyBuffer(RHI::BufferHandle handle)
 {
-	const auto it = m_impl->buffers.find(handle);
-	if (it == m_impl->buffers.end())
+	D3D11BufferResource *res = m_impl->findBuffer(handle);
+	if (!res)
 	{
 		return;
 	}
-	if (it->second.mapped && it->second.buffer && m_impl->context)
+	if (res->buffer)
 	{
-		m_impl->context->Unmap(it->second.buffer, 0u);
-		it->second.mapped = false;
+		if (m_impl->boundVb0 == res->buffer)
+		{
+			m_impl->boundVb0 = nullptr;
+			m_impl->boundVb0Stride = 0u;
+			m_impl->boundVb0Offset = 0u;
+		}
+		if (m_impl->boundIb == res->buffer)
+		{
+			m_impl->boundIb = nullptr;
+			m_impl->boundIbFormat = DXGI_FORMAT_UNKNOWN;
+			m_impl->boundIbOffset = 0u;
+		}
+		if (res->mapped && m_impl->context)
+		{
+			m_impl->context->Unmap(res->buffer, 0u);
+			res->mapped = false;
+		}
 	}
-	safeRelease(it->second.buffer);
-	m_impl->buffers.erase(it);
+	safeRelease(res->buffer);
+	res->shadow.clear();
+	res->shadowValid = false;
+	res->alive = false;
+	m_impl->freeBufferSlots.push_back(handle);
 }
 
 bool D3D11Backend::updateBuffer(
@@ -2843,12 +3135,12 @@ bool D3D11Backend::updateBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	const auto it = m_impl->buffers.find(handle);
-	if (it == m_impl->buffers.end() || !it->second.buffer || !data || !sizeBytes || it->second.mapped)
+	D3D11BufferResource *resPtr = m_impl->findBuffer(handle);
+	if (!resPtr || !resPtr->buffer || !data || !sizeBytes || resPtr->mapped)
 	{
 		return false;
 	}
-	D3D11BufferResource &res = it->second;
+	D3D11BufferResource &res = *resPtr;
 	if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
 	{
 		return false;
@@ -2858,7 +3150,7 @@ bool D3D11Backend::updateBuffer(
 	{
 		if (mode == RHI::GfxBufferUpdateMode::NoOverwrite)
 		{
-			if (!res.shadow.empty())
+			if (res.shadowValid)
 			{
 				std::memcpy(res.shadow.data() + offsetBytes, data, sizeBytes);
 			}
@@ -2877,20 +3169,32 @@ bool D3D11Backend::updateBuffer(
 		{
 			return false;
 		}
+		// GeneralsX @performance Antigravity 25/12/2026 Avoid shadow heap churn and skip shadow copy on Discard
 		if (mode == RHI::GfxBufferUpdateMode::Default && (offsetBytes != 0u || sizeBytes < res.desc.sizeBytes))
 		{
-			if (res.shadow.empty())
+			if (res.shadow.size() != res.desc.sizeBytes)
 			{
-				res.shadow.resize(res.desc.sizeBytes, 0u);
+				res.shadow.assign(res.desc.sizeBytes, 0u);
+			}
+			else if (!res.shadowValid)
+			{
+				std::memset(res.shadow.data(), 0, res.desc.sizeBytes);
 			}
 			std::memcpy(res.shadow.data() + offsetBytes, data, sizeBytes);
+			res.shadowValid = true;
 			std::memcpy(mapped.pData, res.shadow.data(), res.desc.sizeBytes);
+		}
+		else if (mode == RHI::GfxBufferUpdateMode::Discard)
+		{
+			res.shadowValid = false;
+			std::memcpy(static_cast<uint8_t *>(mapped.pData) + offsetBytes, data, sizeBytes);
 		}
 		else
 		{
 			if (!res.shadow.empty())
 			{
 				std::memcpy(res.shadow.data() + offsetBytes, data, sizeBytes);
+				res.shadowValid = true;
 			}
 			std::memcpy(static_cast<uint8_t *>(mapped.pData) + offsetBytes, data, sizeBytes);
 		}
@@ -2920,12 +3224,12 @@ void *D3D11Backend::mapBuffer(
 	{
 		return nullptr;
 	}
-	const auto it = m_impl->buffers.find(handle);
-	if (it == m_impl->buffers.end() || !it->second.buffer)
+	D3D11BufferResource *resPtr = m_impl->findBuffer(handle);
+	if (!resPtr || !resPtr->buffer)
 	{
 		return nullptr;
 	}
-	D3D11BufferResource &res = it->second;
+	D3D11BufferResource &res = *resPtr;
 	if (res.desc.usage != RHI::GfxBufferUsage::Dynamic ||
 		res.mapped ||
 		(mode != RHI::GfxBufferUpdateMode::Discard && mode != RHI::GfxBufferUpdateMode::NoOverwrite) ||
@@ -2942,24 +3246,20 @@ void *D3D11Backend::mapBuffer(
 	{
 		return nullptr;
 	}
-	if (mode == RHI::GfxBufferUpdateMode::Discard && !res.shadow.empty())
-	{
-		res.shadow.clear();
-		res.shadow.shrink_to_fit();
-	}
+	res.shadowValid = false;
 	res.mapped = true;
 	return static_cast<uint8_t *>(mapped.pData) + offsetBytes;
 }
 
 void D3D11Backend::unmapBuffer(RHI::BufferHandle handle)
 {
-	const auto it = m_impl->buffers.find(handle);
-	if (it == m_impl->buffers.end() || !it->second.mapped || !it->second.buffer || !m_impl->context)
+	D3D11BufferResource *res = m_impl->findBuffer(handle);
+	if (!res || !res->mapped || !res->buffer || !m_impl->context)
 	{
 		return;
 	}
-	m_impl->context->Unmap(it->second.buffer, 0u);
-	it->second.mapped = false;
+	m_impl->context->Unmap(res->buffer, 0u);
+	res->mapped = false;
 }
 
 bool D3D11Backend::beginPass(
@@ -2987,36 +3287,34 @@ bool D3D11Backend::beginPass(
 		}
 	}
 
-	// Unbind PS SRVs before binding an offscreen texture as an RTV to prevent D3D11 hazard unbinding.
-	ID3D11ShaderResourceView *nullSrvs[4] = {};
-	m_impl->context->PSSetShaderResources(0u, 4u, nullSrvs);
-	m_impl->boundSRVs.fill(nullptr);
-
 	ID3D11RenderTargetView *rtv = nullptr;
 	ID3D11DepthStencilView *dsv = nullptr;
+	ID3D11ShaderResourceView *colorSrv = nullptr;
+	ID3D11ShaderResourceView *depthSrv = nullptr;
 	uint32_t rtW = m_impl->swapchainWidth;
 	uint32_t rtH = m_impl->swapchainHeight;
 
 	if (target.colorTexture != RHI::kInvalidTexture)
 	{
-		const auto colorIt = m_impl->textures.find(target.colorTexture);
-		if (colorIt == m_impl->textures.end() || colorIt->second.mipRtvs.empty())
+		const D3D11TextureResource *cRes = m_impl->findTexture(target.colorTexture);
+		if (!cRes || cRes->mipRtvs.empty())
 		{
 			return false;
 		}
-		const D3D11TextureResource &cRes = colorIt->second;
-		const uint32_t mip = (std::min)(target.colorMipLevel, static_cast<uint32_t>(cRes.mipRtvs.size() - 1u));
-		rtv = cRes.mipRtvs[mip];
-		rtW = (std::max)(1u, cRes.desc.width >> mip);
-		rtH = (std::max)(1u, cRes.desc.height >> mip);
+		colorSrv = cRes->srv;
+		const uint32_t mip = (std::min)(target.colorMipLevel, static_cast<uint32_t>(cRes->mipRtvs.size() - 1u));
+		rtv = cRes->mipRtvs[mip];
+		rtW = (std::max)(1u, cRes->desc.width >> mip);
+		rtH = (std::max)(1u, cRes->desc.height >> mip);
 
 		if (target.depthTexture != RHI::kInvalidTexture)
 		{
-			const auto depthIt = m_impl->textures.find(target.depthTexture);
-			if (depthIt != m_impl->textures.end() && depthIt->second.dsv &&
-				depthIt->second.desc.width == rtW && depthIt->second.desc.height == rtH)
+			const D3D11TextureResource *dRes = m_impl->findTexture(target.depthTexture);
+			if (dRes && dRes->dsv &&
+				dRes->desc.width == rtW && dRes->desc.height == rtH)
 			{
-				dsv = depthIt->second.dsv;
+				dsv = dRes->dsv;
+				depthSrv = dRes->srv;
 			}
 		}
 		if (!dsv && target.useDefaultDepth)
@@ -3033,12 +3331,13 @@ bool D3D11Backend::beginPass(
 		}
 		else if (target.depthTexture != RHI::kInvalidTexture && !m_impl->msaaActive)
 		{
-			const auto depthIt = m_impl->textures.find(target.depthTexture);
-			if (depthIt != m_impl->textures.end() && depthIt->second.dsv &&
-				depthIt->second.desc.width == m_impl->swapchainWidth &&
-				depthIt->second.desc.height == m_impl->swapchainHeight)
+			const D3D11TextureResource *dRes = m_impl->findTexture(target.depthTexture);
+			if (dRes && dRes->dsv &&
+				dRes->desc.width == m_impl->swapchainWidth &&
+				dRes->desc.height == m_impl->swapchainHeight)
 			{
-				dsv = depthIt->second.dsv;
+				dsv = dRes->dsv;
+				depthSrv = dRes->srv;
 			}
 		}
 	}
@@ -3046,6 +3345,25 @@ bool D3D11Backend::beginPass(
 	if (!rtv)
 	{
 		return false;
+	}
+
+	// GeneralsX @performance Antigravity 25/12/2026 Only unbind PS SRVs colliding with incoming RTV/DSV
+	if (colorSrv || depthSrv)
+	{
+		bool needUnbind = false;
+		for (size_t s = 0u; s < m_impl->boundSRVs.size(); ++s)
+		{
+			if (m_impl->boundSRVs[s] &&
+				(m_impl->boundSRVs[s] == colorSrv || m_impl->boundSRVs[s] == depthSrv))
+			{
+				m_impl->boundSRVs[s] = nullptr;
+				needUnbind = true;
+			}
+		}
+		if (needUnbind)
+		{
+			m_impl->context->PSSetShaderResources(0u, 4u, m_impl->boundSRVs.data());
+		}
 	}
 
 	m_impl->context->OMSetRenderTargets(1u, &rtv, dsv);
@@ -3162,8 +3480,7 @@ bool D3D11Backend::beginPass(
 						vbOffset))
 				{
 					const UINT stride = sizeof(RHI::GfxCanonicalVertex);
-					const UINT offset = vbOffset;
-					m_impl->context->IASetVertexBuffers(0u, 1u, &m_impl->canonicalVB, &stride, &offset);
+					m_impl->bindVertexBuffer0(m_impl->canonicalVB, stride, vbOffset, false);
 					for (UINT i = 0u; i < rectNum; ++i)
 					{
 						m_impl->context->RSSetScissorRects(1u, &scissorRects[i]);
@@ -3253,8 +3570,7 @@ bool D3D11Backend::drawVertices(
 	}
 
 	const UINT stride = sizeof(RHI::GfxCanonicalVertex);
-	const UINT offset = vbOffset;
-	m_impl->context->IASetVertexBuffers(0u, 1u, &m_impl->canonicalVB, &stride, &offset);
+	m_impl->bindVertexBuffer0(m_impl->canonicalVB, stride, vbOffset, false);
 
 	if (indices && indexCount > 0u)
 	{
@@ -3272,7 +3588,7 @@ bool D3D11Backend::drawVertices(
 		{
 			return false;
 		}
-		m_impl->context->IASetIndexBuffer(m_impl->canonicalIB, DXGI_FORMAT_R32_UINT, ibOffset);
+		m_impl->bindIndexBuffer(m_impl->canonicalIB, DXGI_FORMAT_R32_UINT, ibOffset);
 		m_impl->context->DrawIndexed(indexCount, 0u, 0);
 	}
 	else
@@ -3294,8 +3610,8 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		return false;
 	}
 
-	const auto vbIt = m_impl->buffers.find(draw.vertexBuffer);
-	if (vbIt == m_impl->buffers.end() || !vbIt->second.buffer)
+	const D3D11BufferResource *vbRes = m_impl->findBuffer(draw.vertexBuffer);
+	if (!vbRes || !vbRes->buffer)
 	{
 		return false;
 	}
@@ -3304,15 +3620,15 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	ID3D11Buffer *ib = nullptr;
 	if (indexed)
 	{
-		const auto ibIt = m_impl->buffers.find(draw.indexBuffer);
-		if (ibIt == m_impl->buffers.end() || !ibIt->second.buffer)
+		const D3D11BufferResource *ibRes = m_impl->findBuffer(draw.indexBuffer);
+		if (!ibRes || !ibRes->buffer)
 		{
 			return false;
 		}
-		ib = ibIt->second.buffer;
+		ib = ibRes->buffer;
 	}
 
-	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, &draw.vertexUniforms, draw.vertexShader))
+	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader))
 	{
 		return false;
 	}
@@ -3323,26 +3639,31 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		{
 			std::memcpy(vsBlock.constants, draw.vertexShaderConstants->data(), sizeof(vsBlock.constants));
 		}
-		std::memcpy(vsBlock.viewport, draw.vertexUniforms.viewport, sizeof(vsBlock.viewport));
-		vsBlock.flags[0] = draw.vertexUniforms.fogEnable;
-		if (!m_impl->uploadConstantBuffer(m_impl->vsCustomConstCB, vsBlock))
+		if (draw.vertexUniforms)
 		{
-			return false;
+			std::memcpy(vsBlock.viewport, draw.vertexUniforms->viewport, sizeof(vsBlock.viewport));
+			vsBlock.flags[0] = draw.vertexUniforms->fogEnable;
 		}
-		m_impl->context->VSSetConstantBuffers(2u, 1u, &m_impl->vsCustomConstCB);
+		if (!m_impl->hasLastVsCustomBlock ||
+			std::memcmp(&vsBlock, &m_impl->lastVsCustomBlock, sizeof(vsBlock)) != 0)
+		{
+			if (!m_impl->uploadConstantBuffer(m_impl->vsCustomConstCB, vsBlock))
+			{
+				return false;
+			}
+			m_impl->lastVsCustomBlock = vsBlock;
+			m_impl->hasLastVsCustomBlock = true;
+		}
 	}
 
-	ID3D11Buffer *vbs[2] = { vbIt->second.buffer, m_impl->dummyAttrVB };
-	const UINT strides[2] = { draw.vertexLayout.stride, 16u };
-	const UINT offsets[2] = { draw.vertexOffsetBytes, 0u };
-	m_impl->context->IASetVertexBuffers(0u, 2u, vbs, strides, offsets);
+	m_impl->bindVertexBuffer0(vbRes->buffer, draw.vertexLayout.stride, draw.vertexOffsetBytes, true);
 
 	if (indexed)
 	{
 		const DXGI_FORMAT idxFmt = (draw.indexFormat == RHI::GfxIndexFormat::UInt32)
 			? DXGI_FORMAT_R32_UINT
 			: DXGI_FORMAT_R16_UINT;
-		m_impl->context->IASetIndexBuffer(ib, idxFmt, 0u);
+		m_impl->bindIndexBuffer(ib, idxFmt, 0u);
 		m_impl->context->DrawIndexed(draw.indexCount, draw.indexStart, draw.baseVertex);
 	}
 	else

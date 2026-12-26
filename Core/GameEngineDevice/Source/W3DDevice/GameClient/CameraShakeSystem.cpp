@@ -35,6 +35,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include <stdlib.h>
+#include <cmath>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
 #include <WWMath/tri.h>
@@ -157,10 +158,10 @@ void CameraShakeSystemClass::CameraShakerClass::Compute_Rotations(const Vector3 
 	** omega(t) = start_omega + (end_omega - start_omega) * t
 	** phi = random(0..start_omega)
 	*/
-	float intensity = Intensity * (1.0f - WWMath::Sqrt(len2) / Radius) * (1.0f - ElapsedTime / Duration);
+	float intensity = Intensity * (1.0f - std::sqrtf(len2) / Radius) * (1.0f - ElapsedTime / Duration);
 	for (int i=0; i<3; i++) {
 		float omega = Omega[i] + (END_OMEGA - Omega[i]) * ElapsedTime;
-		(*set_angles)[i] += AXIS_ROTATION[i] * intensity * WWMath::Sinf_Legacy(omega * ElapsedTime + Phi[i]);
+		(*set_angles)[i] += AXIS_ROTATION[i] * intensity * std::sinf(omega * ElapsedTime + Phi[i]);
 
 		//WST 11/14/2002. Add in additional random fudge.  There seems to be a too mathematical pattern of shake with the above
 		Vector3 secondary_angles;

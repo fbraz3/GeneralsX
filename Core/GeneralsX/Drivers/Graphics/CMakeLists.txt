@@ -24,6 +24,7 @@ target_include_directories(core_graphics_driver PRIVATE
 
 target_link_libraries(core_graphics_driver PRIVATE
     core_config
+    core_gx_perf_stats
     d3d8_headers
     $<$<BOOL:${WIN32}>:deps_dbghelp>
     $<$<BOOL:${SAGE_USE_SDL3}>:SDL3::SDL3>
@@ -31,6 +32,7 @@ target_link_libraries(core_graphics_driver PRIVATE
 
 target_link_libraries(corei_graphics_driver_public INTERFACE
     core_graphics_driver
+    core_gx_perf_stats
 )
 
 add_subdirectory(Common)

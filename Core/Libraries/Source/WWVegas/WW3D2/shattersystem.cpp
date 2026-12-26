@@ -35,6 +35,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "shattersystem.h"
+#include <cmath>
 #include "assetmgr.h"
 #include "mesh.h"
 #include "meshmdl.h"
@@ -448,7 +449,7 @@ void PolygonClass::Compute_Plane()
 	ay /= (double)NumVerts;
 	az /= (double)NumVerts;
 
-	double len = WWMath::Sqrt((float)(nx*nx + ny*ny + nz*nz));
+	double len = std::sqrtf((float)(nx*nx + ny*ny + nz*nz));
 	nx /= len;
 	ny /= len;
 	nz /= len;

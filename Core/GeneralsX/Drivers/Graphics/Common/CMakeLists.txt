@@ -28,4 +28,5 @@ endif()
 
 target_link_libraries(core_gfx_d3d8_frontend PUBLIC
     d3d8_headers
+    core_gx_perf_stats
 )

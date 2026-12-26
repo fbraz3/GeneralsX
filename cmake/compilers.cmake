@@ -54,11 +54,19 @@ if (NOT IS_VS6_BUILD)
         add_compile_options(/Zc:__cplusplus)
         # Prevent FMA contraction to avoid cross-platform divergence
         add_compile_options(/fp:precise)
+        # GeneralsX @performance Mr. Meeseeks 24/12/2026 Enable full inlining (/Ob2) in RelWithDebInfo while keeping /fp:precise determinism.
+        string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+        string(REPLACE "/Ob1" "/Ob2" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
     else()
         add_compile_options(-Wsuggest-override)
         # Prevent FMA contraction (a*b+c -> fmadd) which skips intermediate
         # rounding and breaks cross-platform deterministic math parity with MSVC (/fp:precise).
         add_compile_options(-ffp-contract=off)
+        # GeneralsX @performance Mr. Meeseeks 24/12/2026 Upgrade RelWithDebInfo from -O2 to -O3 while keeping -ffp-contract=off determinism.
+        if (NOT EMSCRIPTEN)
+            string(REPLACE "-O2" "-O3" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+            string(REPLACE "-O2" "-O3" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
+        endif()
     endif()
 else()
     if(RTS_BUILD_OPTION_VC6_FULL_DEBUG)
@@ -82,5 +90,18 @@ if(RTS_BUILD_OPTION_ASAN)
     else()
         add_compile_options(-fsanitize=address)
         add_link_options(-fsanitize=address)
+    endif()
+endif()
+
+# GeneralsX @performance Mr. Meeseeks 24/12/2026 Optional ThinLTO / IPO for Release & RelWithDebInfo deploy builds (preserves -ffp-contract=off / /fp:precise).
+if(RTS_BUILD_OPTION_LTO AND NOT IS_VS6_BUILD AND NOT EMSCRIPTEN AND NOT RTS_BUILD_OPTION_ASAN)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT RTS_LTO_SUPPORTED OUTPUT RTS_LTO_ERROR)
+    if(RTS_LTO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+        message(STATUS "GeneralsX: Link-Time Optimization (IPO/ThinLTO) enabled for Release/RelWithDebInfo")
+    else()
+        message(WARNING "GeneralsX: RTS_BUILD_OPTION_LTO requested but not supported: ${RTS_LTO_ERROR}")
     endif()
 endif()

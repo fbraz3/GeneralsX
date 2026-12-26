@@ -119,11 +119,14 @@ TEST(OpenGLDriverTest, PacksVertexUniformBlockInStd140Layout)
 	src.lights[0].falloff = 1.5f;
 	src.lights[0].diffuse[0] = 0.75f;
 
+	// GeneralsX @bugfix Mr. Meeseeks 25/12/2026 Update test call and flipY assertion for current GLVertexUniformBlock layout
 	const GeneralsX::Graphics::OpenGL::GLVertexUniformBlock block =
 		GeneralsX::Graphics::OpenGL::packVertexUniformBlock(
 			src,
 			GeneralsX::Graphics::OpenGL::kGLFvfFlag_HasNormal | GeneralsX::Graphics::OpenGL::kGLFvfFlag_HasDiffuse,
-			true);
+			true,
+			800.0f,
+			600.0f);
 
 	EXPECT_FLOAT_EQ(block.worldViewProj[0], 2.0f);
 	EXPECT_FLOAT_EQ(block.worldViewProj[12], -3.5f);
@@ -135,7 +138,9 @@ TEST(OpenGLDriverTest, PacksVertexUniformBlockInStd140Layout)
 		GeneralsX::Graphics::OpenGL::kGLFvfFlag_HasNormal | GeneralsX::Graphics::OpenGL::kGLFvfFlag_HasDiffuse);
 	EXPECT_FLOAT_EQ(block.fogParams[0], 10.0f);
 	EXPECT_FLOAT_EQ(block.fogParams[1], 250.0f);
-	EXPECT_FLOAT_EQ(block.fogParams[3], -1.0f);
+	EXPECT_FLOAT_EQ(block.extraParams[0], -1.0f);
+	EXPECT_FLOAT_EQ(block.extraParams[1], 800.0f);
+	EXPECT_FLOAT_EQ(block.extraParams[2], 600.0f);
 	EXPECT_EQ(block.lights[0].meta[0], 3u);
 	EXPECT_EQ(block.lights[0].meta[1], 1u);
 	EXPECT_FLOAT_EQ(block.lights[0].attenuation[3], 500.0f);

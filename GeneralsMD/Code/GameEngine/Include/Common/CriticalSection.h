@@ -53,7 +53,7 @@ class CriticalSection
 			InitializeCriticalSection( &m_windowsCriticalSection );
 		}
 
-		virtual ~CriticalSection()
+		~CriticalSection()
 		{
 			#ifdef PERF_TIMERS
 			AutoPerfGather a(TheCritSecPerfGather);
@@ -91,7 +91,7 @@ class ScopedCriticalSection
 				m_cs->enter();
 		}
 
-		virtual ~ScopedCriticalSection()
+		~ScopedCriticalSection()
 		{
 			if (m_cs)
 				m_cs->exit();

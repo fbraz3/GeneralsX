@@ -45,6 +45,8 @@
 
 #pragma once
 
+#include <atomic>
+
 // Turn off memory pool checkpointing for now.
 #ifndef DISABLE_MEMORYPOOL_CHECKPOINTING
 	#define DISABLE_MEMORYPOOL_CHECKPOINTING 1
@@ -412,7 +414,7 @@ private:
 	MemoryPoolFactory					*m_factory;						///< the factory that created us
 	DynamicMemoryAllocator		*m_nextDmaInFactory;	///< linked list node, managed by factory
 	Int												m_numPools;						///< number of subpools (up to MAX_DYNAMICMEMORYALLOCATOR_SUBPOOLS)
-	Int												m_usedBlocksInDma;		///< total number of blocks allocated, from subpools and "raw"
+	std::atomic<Int>					m_usedBlocksInDma;		///< total number of blocks allocated, from subpools and "raw"
 	MemoryPool								*m_pools[MAX_DYNAMICMEMORYALLOCATOR_SUBPOOLS];	///< the subpools
 	MemoryPoolSingleBlock			*m_rawBlocks;					///< linked list of "raw" blocks allocated directly from system
 

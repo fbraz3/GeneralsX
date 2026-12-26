@@ -39,6 +39,7 @@
 
 
 #include "texproject.h"
+#include <cmath>
 #include "vertmaterial.h"
 #include "shader.h"
 #include "texture.h"
@@ -600,8 +601,8 @@ bool TexProjectClass::Compute_Perspective_Projection
 
 	float tan_hfov2 = WWMath::Fabsf_Legacy(box.Extent.X / (box.Center.Z + box.Extent.Z));
 	float tan_vfov2 = WWMath::Fabsf_Legacy(box.Extent.Y / (box.Center.Z + box.Extent.Z));
-	float hfov = 2.0f * WWMath::Atan(tan_hfov2);
-	float vfov = 2.0f * WWMath::Atan(tan_vfov2);
+	float hfov = 2.0f * std::atanf(tan_hfov2);
+	float vfov = 2.0f * std::atanf(tan_vfov2);
 
 	/*
 	** Plug in the results.

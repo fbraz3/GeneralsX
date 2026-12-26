@@ -65,21 +65,13 @@ inline void DeleteCriticalSection(CRITICAL_SECTION *cs) {
 }
 
 // Enter a critical section (blocking lock)
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Rely directly on PTHREAD_MUTEX_RECURSIVE (removes pthread_self() and fixes skipped intermediate unlocks)
 inline void EnterCriticalSection(CRITICAL_SECTION *cs) {
     pthread_mutex_lock(&cs->mutex);
-    cs->owner = pthread_self();
-    cs->ref_count++;
 }
 
 // Leave a critical section (unlock)
 inline void LeaveCriticalSection(CRITICAL_SECTION *cs) {
-    cs->ref_count--;
-    
-    if (cs->ref_count == 0) {
-        cs->owner = 0;
-    }
-    // GeneralsX @bugfix fadi-labib 24/12/2026 Unlock on every leave. The recursive mutex is locked
-    // once per enter, so unlocking only the outermost leave kept it locked after any nested enter.
     pthread_mutex_unlock(&cs->mutex);
 }
 

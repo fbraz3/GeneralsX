@@ -180,6 +180,20 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(DrawElementsBaseVertex);
 
 #undef GX_LOAD_GL_PROC
+
+	// Optional persistent coherent buffer storage & sync primitives (gracefully fall back to GL 3.3 Core when absent)
+#ifdef SAGE_USE_SDL3
+	auto tryLoadOptional = [](const char *name, auto &outFn) {
+		if (SDL_FunctionPointer proc = SDL_GL_GetProcAddress(name))
+		{
+			outFn = reinterpret_cast<std::remove_reference_t<decltype(outFn)>>(proc);
+		}
+	};
+	tryLoadOptional("glBufferStorage", table.BufferStorage);
+	tryLoadOptional("glFenceSync", table.FenceSync);
+	tryLoadOptional("glClientWaitSync", table.ClientWaitSync);
+	tryLoadOptional("glDeleteSync", table.DeleteSync);
+#endif
 	return true;
 }
 
@@ -280,6 +294,7 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 		caps.uniformBufferOffsetAlignment = uboAlign < 16 ? 16 : uboAlign;
 	}
 
+	bool hasBufferStorageExt = isGLVersionAtLeast(caps.majorVersion, caps.minorVersion, 4, 4);
 	GLint numExtensions = 0;
 	gl.GetIntegerv(kGL_NUM_EXTENSIONS, &numExtensions);
 	if (gl.GetStringi && numExtensions > 0)
@@ -303,6 +318,10 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 			{
 				caps.hasAnisotropy = true;
 			}
+			else if (std::strcmp(ext, "GL_ARB_buffer_storage") == 0)
+			{
+				hasBufferStorageExt = true;
+			}
 			else if (std::strcmp(ext, "GL_NVX_gpu_memory_info") == 0)
 			{
 				caps.hasNvxMemInfo = true;
@@ -313,6 +332,7 @@ GLCapabilities queryGLCapabilities(const GLFunctionTable &gl)
 			}
 		}
 	}
+	caps.hasBufferStorage = hasBufferStorageExt && gl.BufferStorage && gl.FenceSync && gl.ClientWaitSync && gl.DeleteSync;
 
 	if (caps.hasNvxMemInfo)
 	{

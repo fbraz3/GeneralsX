@@ -101,6 +101,13 @@ public:
 private:
 	static constexpr size_t kUploadFrameCount = 3;
 
+	struct RetiredBuffer
+	{
+		WGPUBuffer buffer = nullptr;
+		size_t sizeBytes = 0u;
+		bool isIndex = false;
+	};
+
 	struct UploadFrame
 	{
 		WGPUBuffer vertexBuffer = nullptr;
@@ -113,11 +120,16 @@ private:
 		std::vector<uint8_t> uniforms;
 		std::vector<uint8_t> vertexUniforms;
 		std::map<std::array<uintptr_t, 8>, WGPUBindGroup> bindGroups;
-		std::vector<WGPUBuffer> retiredBuffers;
+		std::vector<RetiredBuffer> retiredBuffers;
 		uint32_t lastVertexUniformVersion = 0u;
 		uint32_t lastVertexFvfFlags = 0u;
 		uint32_t lastVertexUniformOffset = 0u;
 		bool hasLastVertexUniform = false;
+		uint32_t lastCombinerVersion = 0u;
+		uint32_t lastCombinerOffset = 0u;
+		bool hasLastCombiner = false;
+		std::array<uintptr_t, 8> lastBindingKey = {};
+		WGPUBindGroup lastBindGroup = nullptr;
 		std::shared_ptr<std::atomic<bool>> busy = std::make_shared<std::atomic<bool>>(false);
 	};
 
@@ -137,12 +149,29 @@ private:
 		std::unordered_map<uint32_t, WGPUTextureView> renderViews;
 	};
 
+	struct TextureSlot
+	{
+		bool alive = false;
+		TextureResource resource;
+	};
+
+	struct BufferSlot
+	{
+		bool alive = false;
+		BufferResource resource;
+	};
+
 	struct DrawBindingsResult
 	{
 		WGPUBindGroup group = nullptr;
 		uint32_t uniformOffset = 0;
 	};
 
+	TextureResource *findTexture(RHI::TextureHandle handle);
+	const TextureResource *findTexture(RHI::TextureHandle handle) const;
+	BufferResource *findBuffer(RHI::BufferHandle handle);
+	const BufferResource *findBuffer(RHI::BufferHandle handle) const;
+	void resetPassStateCache();
 	void createDepthAndMsaaBuffers();
 	void releaseDepthAndMsaaBuffers();
 	void releaseFrame();
@@ -171,6 +200,7 @@ private:
 
 	WGPUTexture m_whiteTexture = nullptr;
 	WGPUTextureView m_whiteView = nullptr;
+	WGPUSampler m_defaultSampler = nullptr;
 	WGPUTexture m_depthTexture = nullptr;
 	WGPUTextureView m_depthView = nullptr;
 	WGPUTexture m_multisampleTexture = nullptr;
@@ -179,10 +209,27 @@ private:
 	std::unordered_map<uint64_t, WGPUSampler> m_samplers;
 	std::unordered_map<uint64_t, WGPURenderPipeline> m_pipelines;
 	std::unordered_map<uint64_t, WGPURenderPipeline> m_ffpPipelines;
-	std::unordered_map<RHI::TextureHandle, TextureResource> m_textures;
-	std::unordered_map<RHI::BufferHandle, BufferResource> m_buffers;
-	RHI::TextureHandle m_nextTextureHandle = 1;
-	RHI::BufferHandle m_nextBufferHandle = 1;
+	std::vector<TextureSlot> m_textureSlots;
+	std::vector<uint32_t> m_freeTextureSlots;
+	std::vector<BufferSlot> m_bufferSlots;
+	std::vector<uint32_t> m_freeBufferSlots;
+	std::vector<RetiredBuffer> m_freeVertexBuffers;
+	std::vector<RetiredBuffer> m_freeIndexBuffers;
+
+	WGPURenderPipeline m_boundPipeline = nullptr;
+	uint32_t m_boundStencilRef = UINT32_MAX;
+	WGPUBindGroup m_boundBindGroup0 = nullptr;
+	uint32_t m_boundBindGroup0Offset = UINT32_MAX;
+	WGPUBindGroup m_boundBindGroup1 = nullptr;
+	uint32_t m_boundBindGroup1Offset = UINT32_MAX;
+	WGPUBuffer m_boundVb0 = nullptr;
+	uint64_t m_boundVb0Offset = UINT64_MAX;
+	uint64_t m_boundVb0Size = UINT64_MAX;
+	bool m_boundDummyVb1 = false;
+	WGPUBuffer m_boundIb = nullptr;
+	WGPUIndexFormat m_boundIbFormat = WGPUIndexFormat_Undefined;
+	uint64_t m_boundIbOffset = UINT64_MAX;
+	uint64_t m_boundIbSize = UINT64_MAX;
 
 	WGPUSurfaceTexture m_surfaceTexture = WGPU_SURFACE_TEXTURE_INIT;
 	WGPUTextureView m_surfaceView = nullptr;

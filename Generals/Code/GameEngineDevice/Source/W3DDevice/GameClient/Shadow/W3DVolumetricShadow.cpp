@@ -39,6 +39,7 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "WWLib/always.h"
+#include "Lib/Profile.h"
 #include "GameClient/View.h"
 #include "WW3D2/camera.h"
 #include "WW3D2/light.h"
@@ -112,6 +113,9 @@ int nShadowVertsInBuf=0;	//model vetices in vertex buffer
 int nShadowStartBatchVertex=0;
 int nShadowIndicesInBuf=0;	//model vetices in vertex buffer
 int nShadowStartBatchIndex=0;
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Track dynamic shadow buffer discard epochs for safe Pass 1 -> Pass 2 reuse.
+static UnsignedInt s_shadowVbDiscardEpoch=1;
+static UnsignedInt s_shadowIbDiscardEpoch=1;
 int SHADOW_VERTEX_SIZE=4096;
 int SHADOW_INDEX_SIZE=8192;
 
@@ -1336,7 +1340,7 @@ void W3DVolumetricShadow::getRenderCost(RenderCost & rc) const
 #endif
 
 /************************************ New Buffered Rendering Code ************************/
-void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex)
+void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex, W3DVolumetricShadowRenderTask *task, Bool reuseDynamicBatch)
 {
 	HLodClass *hlod=(HLodClass *)m_robj;
 	MeshClass *mesh=nullptr;
@@ -1358,7 +1362,7 @@ void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex)
 			RenderMeshVolumeBounds(meshIndex,lightIndex, meshXform);
 #endif
 			if (m_shadowVolume[0][ meshIndex ]->GetFlags() & SHADOW_DYNAMIC)
-				RenderDynamicMeshVolume(meshIndex,lightIndex,meshXform);
+				RenderDynamicMeshVolume(meshIndex,lightIndex,meshXform,task,reuseDynamicBatch);
 			else
 				RenderMeshVolume(meshIndex,lightIndex,meshXform);
 	}
@@ -1422,7 +1426,7 @@ void W3DVolumetricShadow::RenderMeshVolume(Int meshIndex, Int lightIndex, const 
 
 }
 
-void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform)
+void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform, W3DVolumetricShadowRenderTask *task, Bool reuseDynamicBatch)
 {
 	Geometry *geometry;
 	Int numVerts, numPolys, numIndex;
@@ -1435,6 +1439,27 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 	if (!m_pDev)
 		return;
 
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Reuse Pass 1 dynamic VB/IB upload during CCW Pass 2 if buffers did not discard.
+	if (reuseDynamicBatch && task &&
+		task->m_cachedVbEpoch == s_shadowVbDiscardEpoch &&
+		task->m_cachedIbEpoch == s_shadowIbDiscardEpoch &&
+		task->m_cachedNumVerts > 0 && task->m_cachedNumPolys > 0)
+	{
+		m_pDev->SetIndices(shadowIndexBufferD3D, task->m_cachedStartVertex);
+		D3DMATRIX dxmWorld = To_D3DMATRIX(*meshXform);
+		m_pDev->SetTransform(D3DTS_WORLD, &dxmWorld);
+		if (shadowVertexBufferD3D != lastActiveVertexBuffer)
+		{
+			m_pDev->SetStreamSource(0, shadowVertexBufferD3D, sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+			lastActiveVertexBuffer = shadowVertexBufferD3D;
+		}
+		if (DX8Wrapper::_Is_Triangle_Draw_Enabled())
+		{
+			Debug_Statistics::Record_DX8_Polys_And_Vertices(task->m_cachedNumPolys, task->m_cachedNumVerts, ShaderClass::_PresetOpaqueShader);
+			m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, task->m_cachedNumVerts, task->m_cachedStartIndex, task->m_cachedNumPolys);
+		}
+		return;
+	}
 
 	geometry = m_shadowVolume[lightIndex][ meshIndex ];
 
@@ -1459,6 +1484,8 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 		//flush the buffer by drawing the contents and re-locking again
 		if (shadowVertexBufferD3D->Lock(0,numVerts*sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX),(unsigned char**)&pvVertices,D3DLOCK_DISCARD) != D3D_OK)
 			return;
+		s_shadowVbDiscardEpoch++;
+		if (!s_shadowVbDiscardEpoch) s_shadowVbDiscardEpoch = 1;
 		nShadowVertsInBuf=0;
 		nShadowStartBatchVertex=0;
 	}
@@ -1490,6 +1517,8 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 		//flush the buffer by drawing the contents and re-locking again
 		if (shadowIndexBufferD3D->Lock(0,numIndex*sizeof(short),(unsigned char**)&pvIndices,D3DLOCK_DISCARD) != D3D_OK)
 			return;
+		s_shadowIbDiscardEpoch++;
+		if (!s_shadowIbDiscardEpoch) s_shadowIbDiscardEpoch = 1;
 		nShadowIndicesInBuf=0;
 		nShadowStartBatchIndex=0;
 	}
@@ -1505,6 +1534,16 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 	}
 
 	shadowIndexBufferD3D->Unlock();
+
+	if (task)
+	{
+		task->m_cachedStartVertex = nShadowStartBatchVertex;
+		task->m_cachedStartIndex = nShadowStartBatchIndex;
+		task->m_cachedNumVerts = numVerts;
+		task->m_cachedNumPolys = numPolys;
+		task->m_cachedVbEpoch = s_shadowVbDiscardEpoch;
+		task->m_cachedIbEpoch = s_shadowIbDiscardEpoch;
+	}
 
 	m_pDev->SetIndices(shadowIndexBufferD3D,nShadowStartBatchVertex);
 
@@ -3619,7 +3658,60 @@ void W3DVolumetricShadowManager::renderStencilShadows()
 	m_pDev->SetRenderState(D3DRS_SHADEMODE, D3DSHADE_FLAT);
 
 	if (DX8Wrapper::_Is_Triangle_Draw_Enabled())
-		m_pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(_TRANSLITVERTEX));
+	{
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Reuse cached fullscreen quad VB instead of per-frame DrawPrimitiveUP.
+		const DWORD shadowColor = TheW3DShadowManager->getShadowColor();
+		bool quadUploaded = false;
+		if (!m_stencilQuadVB)
+		{
+			if (SUCCEEDED(m_pDev->CreateVertexBuffer(
+				4 * sizeof(_TRANSLITVERTEX),
+				D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC,
+				D3DFVF_XYZRHW | D3DFVF_DIFFUSE,
+				D3DPOOL_DEFAULT,
+				&m_stencilQuadVB)) && m_stencilQuadVB)
+			{
+				m_stencilQuadW = -1;
+			}
+			else
+			{
+				m_stencilQuadVB = nullptr;
+			}
+		}
+		if (m_stencilQuadVB)
+		{
+			if (xpos != m_stencilQuadX || ypos != m_stencilQuadY ||
+				width != m_stencilQuadW || height != m_stencilQuadH ||
+				shadowColor != m_stencilQuadColor)
+			{
+				_TRANSLITVERTEX *vbData = nullptr;
+				if (SUCCEEDED(m_stencilQuadVB->Lock(0, sizeof(v), (BYTE **)&vbData, D3DLOCK_DISCARD)) && vbData)
+				{
+					memcpy(vbData, v, sizeof(v));
+					m_stencilQuadVB->Unlock();
+					m_stencilQuadX = xpos;
+					m_stencilQuadY = ypos;
+					m_stencilQuadW = width;
+					m_stencilQuadH = height;
+					m_stencilQuadColor = shadowColor;
+					quadUploaded = true;
+				}
+			}
+			else
+			{
+				quadUploaded = true;
+			}
+		}
+		if (quadUploaded)
+		{
+			m_pDev->SetStreamSource(0, m_stencilQuadVB, sizeof(_TRANSLITVERTEX));
+			m_pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+		}
+		else
+		{
+			m_pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(_TRANSLITVERTEX));
+		}
+	}
 
 	m_pDev->SetRenderState(D3DRS_SHADEMODE, D3DSHADE_GOURAUD);
 	m_pDev->SetRenderState( D3DRS_ALPHABLENDENABLE, FALSE );
@@ -3638,6 +3730,7 @@ void W3DVolumetricShadowManager::renderStencilShadows()
 
 void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 {
+	PROFILER_SECTION_NAME("W3DVolumetricShadowManager::renderShadows");
 	W3DVolumetricShadow *shadow;
 	Int numRenderedShadows = 0;
 
@@ -3767,7 +3860,9 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 					//update() added a dynamic shadow
 					//dynamic shadow columns don't need to wait in queue since they
 					//all use the same vertex buffer.  Flush them ASAP.
-					shadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex);
+					shadowDynamicTask->m_cachedVbEpoch = 0;
+					shadowDynamicTask->m_cachedIbEpoch = 0;
+					shadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex,shadowDynamicTask,FALSE);
 					//move to next dynamic task
 					shadowDynamicTask=(W3DVolumetricShadowRenderTask *)shadowDynamicTask->m_nextTask;
 					numRenderedShadows++;
@@ -3819,7 +3914,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		{
 			//dynamic shadow columes don't need to wait in queue since they
 			//all use the same vertex buffer.  Flush them ASAP.
-			shadowDynamicTask->m_parentShadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex);
+			shadowDynamicTask->m_parentShadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex,shadowDynamicTask,TRUE);
 			shadowDynamicTask=(W3DVolumetricShadowRenderTask *)shadowDynamicTask->m_nextTask;
 		}
 
@@ -3959,6 +4054,12 @@ W3DVolumetricShadowManager::W3DVolumetricShadowManager()
 {
 
 	m_shadowList = nullptr;
+	m_stencilQuadVB = nullptr;
+	m_stencilQuadX = 0;
+	m_stencilQuadY = 0;
+	m_stencilQuadW = -1;
+	m_stencilQuadH = -1;
+	m_stencilQuadColor = 0;
 
 	m_W3DShadowGeometryManager = NEW W3DShadowGeometryManager;
 
@@ -3991,8 +4092,17 @@ void W3DVolumetricShadowManager::ReleaseResources()
 		shadowIndexBufferD3D->Release();
 	if (shadowVertexBufferD3D)
 		shadowVertexBufferD3D->Release();
+	if (m_stencilQuadVB)
+		m_stencilQuadVB->Release();
 	shadowIndexBufferD3D=nullptr;
 	shadowVertexBufferD3D=nullptr;
+	m_stencilQuadVB=nullptr;
+	m_stencilQuadW=-1;
+	m_stencilQuadH=-1;
+	s_shadowVbDiscardEpoch++;
+	if (!s_shadowVbDiscardEpoch) s_shadowVbDiscardEpoch = 1;
+	s_shadowIbDiscardEpoch++;
+	if (!s_shadowIbDiscardEpoch) s_shadowIbDiscardEpoch = 1;
 	if (TheW3DBufferManager)
 	{	TheW3DBufferManager->ReleaseResources();
 		invalidateCachedLightPositions();	//vertex buffers need to be refilled.

@@ -185,6 +185,7 @@ public:
 	static W3DAssetManager *m_assetManager;		///< W3D asset manager
 
 	void drawFPSStats();								///< draw the fps on the screen
+	void drawFpsOverlay();								///< draw compact release FPS/ms/draw-call overlay
 	virtual Real getAverageFPS() override;						///< return the average FPS.
 	virtual Real getLow1PercentFPS() override;					///< return the 1% low FPS.
 	virtual Real getCurrentFPS() override;						///< return the current FPS.
@@ -263,6 +264,8 @@ protected:
 
 	DisplayString *m_displayStrings[DisplayStringCount];
 	DisplayString *m_benchmarkDisplayString;
+	DisplayString *m_fpsOverlayString;
+	UnsignedInt m_lastFpsOverlayUpdateMs;
 	DisplayString *m_cinematicDisplayString;
 
 	W3DDebugDisplay *m_nativeDebugDisplay;		///< W3D specific debug display interface

@@ -34,6 +34,7 @@
 
 
 #include "ringobj.h"
+#include <cmath>
 #include "w3d_util.h"
 #include "WWDebug/wwdebug.h"
 #include "vertmaterial.h"
@@ -1103,8 +1104,8 @@ void RingMeshClass::Generate(float radius, int slices)
 
 	for (index = 0; index < Vertex_ct; index += 2) {
 
-		float x_pos = -WWMath::Sinf_Legacy (angle);
-		float y_pos = WWMath::Cosf_Legacy (angle);
+		float x_pos = -std::sinf (angle);
+		float y_pos = std::cosf (angle);
 
 		//
 		//	Place the inner index

@@ -29,6 +29,7 @@
 
 #include "GraphicsDriver/GpuSelection.h"
 #include "GraphicsDriver/GraphicsDriver.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 
 #ifdef SAGE_USE_SDL3
 #include <SDL3/SDL.h>
@@ -442,11 +443,21 @@ uint64_t makeDepthKey(uint32_t width, uint32_t height, uint32_t sampleCount)
 		static_cast<uint64_t>(sampleCount & 0xffu);
 }
 
+struct PooledTexture
+{
+	id<MTLTexture> texture = nil;
+	uint64_t lastUsedFrame = 0u;
+};
+
 struct MTLTextureResource
 {
+	bool alive = false;
 	id<MTLTexture> texture = nil;
 	RHI::GfxTextureDesc desc;
 	MTLPixelFormat mtlFormat = MTLPixelFormatInvalid;
+	bool isShared = false;
+	std::vector<PooledTexture> pool;
+	size_t activePoolIndex = 0u;
 };
 
 struct PooledBuffer
@@ -457,6 +468,7 @@ struct PooledBuffer
 
 struct MTLBufferResource
 {
+	bool alive = false;
 	id<MTLBuffer> buffer = nil;
 	RHI::GfxBufferDesc desc;
 	std::vector<PooledBuffer> pool;
@@ -577,30 +589,54 @@ struct MetalBackend::Impl
 	uint32_t boundVertexOffset = 0u;
 	bool defaultAttrBound = false;
 	bool hasLastCombinerBlock = false;
+	uint32_t lastCombinerVersion = 0u;
+	bool lastCombinerGamma = false;
 	MetalCombinerUniformBlock lastCombinerBlock = {};
+	bool hasLastPsConstantsBlock = false;
+	MetalPsConstantsBlock lastPsConstantsBlock = {};
+	bool hasLastVsCustomBlock = false;
+	MetalVsCustomConstantsBlock lastVsCustomBlock = {};
 	bool hasLastVertexBlock = false;
 	uint64_t lastVertexUniformVersion = 0u;
 	uint32_t lastVertexFvfFlags = 0u;
 	float lastVertexPixW = 0.0f;
 	float lastVertexPixH = 0.0f;
-	MetalVertexUniformBlock lastVertexBlock = {};
 
 	RHI::GfxSwapchainDesc swapchain = {};
 	RHI::GfxAdapterInfo cachedAdapterInfo = {};
 	std::string lastError;
 	bool deviceReady = false;
 
-	std::unordered_map<RHI::TextureHandle, MTLTextureResource> textures;
-	std::unordered_map<RHI::BufferHandle, MTLBufferResource> buffers;
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Flat O(1) handle tables for textures & buffers instead of unordered_map.
+	std::vector<MTLTextureResource> textureSlots = std::vector<MTLTextureResource>(1u);
+	std::vector<RHI::TextureHandle> freeTextureHandles;
+	std::vector<MTLBufferResource> bufferSlots = std::vector<MTLBufferResource>(1u);
+	std::vector<RHI::BufferHandle> freeBufferHandles;
 	std::unordered_map<RHI::PixelShaderHandle, MTLCustomPixelShader> pixelShaders;
 	std::unordered_map<RHI::VertexShaderHandle, MTLCustomVertexShader> vertexShaders;
 	std::unordered_map<uint64_t, id<MTLSamplerState>> samplerCache;
 	std::unordered_map<PipelineKey, id<MTLRenderPipelineState>, PipelineKeyHash> pipelineCache;
 	std::unordered_map<DepthStencilKey, id<MTLDepthStencilState>, DepthStencilKeyHash> depthStencilCache;
-	RHI::TextureHandle nextTextureHandle = 1u;
-	RHI::BufferHandle nextBufferHandle = 1u;
 	RHI::PixelShaderHandle nextPixelShaderHandle = 1u;
 	RHI::VertexShaderHandle nextVertexShaderHandle = 1u;
+
+	MTLTextureResource *findTexture(RHI::TextureHandle handle)
+	{
+		if (handle == RHI::kInvalidTexture || handle >= textureSlots.size() || !textureSlots[handle].alive)
+		{
+			return nullptr;
+		}
+		return &textureSlots[handle];
+	}
+
+	MTLBufferResource *findBuffer(RHI::BufferHandle handle)
+	{
+		if (handle == RHI::kInvalidBuffer || handle >= bufferSlots.size() || !bufferSlots[handle].alive)
+		{
+			return nullptr;
+		}
+		return &bufferSlots[handle];
+	}
 
 	void setError(const std::string &err)
 	{
@@ -628,6 +664,10 @@ struct MetalBackend::Impl
 		boundVertexOffset = 0u;
 		defaultAttrBound = false;
 		hasLastCombinerBlock = false;
+		lastCombinerVersion = 0u;
+		lastCombinerGamma = false;
+		hasLastPsConstantsBlock = false;
+		hasLastVsCustomBlock = false;
 		hasLastVertexBlock = false;
 		lastVertexUniformVersion = 0u;
 	}
@@ -647,6 +687,7 @@ struct MetalBackend::Impl
 	{
 		if (currentEncoder && hasActiveTarget)
 		{
+			GeneralsX::Diagnostics::PerfStats::incPassBreak();
 			savedTarget = activeTarget;
 			savedViewport = currentViewport;
 			pendingReopenTarget = true;
@@ -1351,18 +1392,28 @@ struct MetalBackend::Impl
 		for (uint32_t stage = 0u; stage < 4u; ++stage)
 		{
 			id<MTLTexture> tex = whiteTexture;
-			if (bindings.textures[stage] != RHI::kInvalidTexture)
+			const bool hasTexture = (bindings.textures[stage] != RHI::kInvalidTexture);
+			if (hasTexture)
 			{
-				const auto it = textures.find(bindings.textures[stage]);
-				if (it != textures.end() && it->second.texture)
+				MTLTextureResource *texRes = findTexture(bindings.textures[stage]);
+				if (texRes && texRes->texture)
 				{
-					tex = it->second.texture;
+					tex = texRes->texture;
+					if (texRes->isShared && texRes->activePoolIndex < texRes->pool.size())
+					{
+						texRes->pool[texRes->activePoolIndex].lastUsedFrame = currentFrameId;
+					}
 				}
 			}
 			if (tex != boundTextures[stage])
 			{
 				[currentEncoder setFragmentTexture:tex atIndex:stage];
 				boundTextures[stage] = tex;
+			}
+
+			if (!hasTexture && boundSamplers[stage] != nil)
+			{
+				continue;
 			}
 
 			const RHI::GfxSamplerState &sState = bindings.samplers[stage];
@@ -1401,21 +1452,31 @@ struct MetalBackend::Impl
 			boundTextures[4] = lutTex;
 		}
 
-		const MetalCombinerUniformBlock combinerBlock = packMetalCombinerUniformBlock(bindings, useGamma);
-		if (!hasLastCombinerBlock ||
-			std::memcmp(&combinerBlock, &lastCombinerBlock, sizeof(combinerBlock)) != 0)
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip combiner packing & memcmp when combinerVersion and gamma match.
+		const bool combinerVersionHit = (hasLastCombinerBlock &&
+			bindings.combinerVersion != 0u &&
+			bindings.combinerVersion == lastCombinerVersion &&
+			useGamma == lastCombinerGamma);
+		if (!combinerVersionHit)
 		{
-			FrameRingResources &ring = frameRings[frameIndex];
-			id<MTLBuffer> targetBuf = nil;
-			size_t offset = 0u;
-			if (ensureUniformCapacity(ring, sizeof(MetalCombinerUniformBlock), targetBuf, offset))
+			const MetalCombinerUniformBlock combinerBlock = packMetalCombinerUniformBlock(bindings, useGamma);
+			if (!hasLastCombinerBlock ||
+				std::memcmp(&combinerBlock, &lastCombinerBlock, sizeof(combinerBlock)) != 0)
 			{
-				std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + offset,
-					&combinerBlock, sizeof(MetalCombinerUniformBlock));
-				[currentEncoder setFragmentBuffer:targetBuf offset:offset atIndex:0];
-				lastCombinerBlock = combinerBlock;
-				hasLastCombinerBlock = true;
+				FrameRingResources &ring = frameRings[frameIndex];
+				id<MTLBuffer> targetBuf = nil;
+				size_t offset = 0u;
+				if (ensureUniformCapacity(ring, sizeof(MetalCombinerUniformBlock), targetBuf, offset))
+				{
+					std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + offset,
+						&combinerBlock, sizeof(MetalCombinerUniformBlock));
+					[currentEncoder setFragmentBuffer:targetBuf offset:offset atIndex:0];
+					lastCombinerBlock = combinerBlock;
+					hasLastCombinerBlock = true;
+				}
 			}
+			lastCombinerVersion = bindings.combinerVersion;
+			lastCombinerGamma = useGamma;
 		}
 
 		if (bindings.pixelShader != RHI::kInvalidPixelShader)
@@ -1428,14 +1489,21 @@ struct MetalBackend::Impl
 					psConsts.constants[i][c] = bindings.pixelShaderConstants[i][c];
 				}
 			}
-			FrameRingResources &ring = frameRings[frameIndex];
-			id<MTLBuffer> targetBuf = nil;
-			size_t offset = 0u;
-			if (ensureUniformCapacity(ring, sizeof(MetalPsConstantsBlock), targetBuf, offset))
+			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip PS constant ring upload and bind when unchanged.
+			if (!hasLastPsConstantsBlock ||
+				std::memcmp(&psConsts, &lastPsConstantsBlock, sizeof(psConsts)) != 0)
 			{
-				std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + offset,
-					&psConsts, sizeof(MetalPsConstantsBlock));
-				[currentEncoder setFragmentBuffer:targetBuf offset:offset atIndex:1];
+				FrameRingResources &ring = frameRings[frameIndex];
+				id<MTLBuffer> targetBuf = nil;
+				size_t offset = 0u;
+				if (ensureUniformCapacity(ring, sizeof(MetalPsConstantsBlock), targetBuf, offset))
+				{
+					std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + offset,
+						&psConsts, sizeof(MetalPsConstantsBlock));
+					[currentEncoder setFragmentBuffer:targetBuf offset:offset atIndex:1];
+					lastPsConstantsBlock = psConsts;
+					hasLastPsConstantsBlock = true;
+				}
 			}
 		}
 	}
@@ -1921,8 +1989,12 @@ void MetalBackend::destroyDevice()
 			}
 		}
 
-		m_impl->textures.clear();
-		m_impl->buffers.clear();
+		m_impl->textureSlots.clear();
+		m_impl->textureSlots.resize(1u);
+		m_impl->freeTextureHandles.clear();
+		m_impl->bufferSlots.clear();
+		m_impl->bufferSlots.resize(1u);
+		m_impl->freeBufferHandles.clear();
 		m_impl->pixelShaders.clear();
 		m_impl->vertexShaders.clear();
 		m_impl->samplerCache.clear();
@@ -2170,13 +2242,15 @@ RHI::TextureHandle MetalBackend::createTexture(const RHI::GfxTextureDesc &desc)
 			return RHI::kInvalidTexture;
 		}
 
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Use pooled Shared textures on UMA to eliminate mid-pass blit breaks.
+		const bool useShared = !isDepth && !(desc.usage & RHI::GfxTextureUsage_RenderTarget) && !compressed && m_impl->device.hasUnifiedMemory;
 		const uint32_t mipLevels = (std::max)(1u, desc.mipLevels);
 		MTLTextureDescriptor *texDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:mtlFmt
 			width:desc.width
 			height:desc.height
 			mipmapped:(mipLevels > 1u ? YES : NO)];
 		texDesc.mipmapLevelCount = mipLevels;
-		texDesc.storageMode = MTLStorageModePrivate;
+		texDesc.storageMode = useShared ? MTLStorageModeShared : MTLStorageModePrivate;
 
 		MTLTextureUsage usage = 0u;
 		if (desc.usage & RHI::GfxTextureUsage_Sampled)
@@ -2199,13 +2273,30 @@ RHI::TextureHandle MetalBackend::createTexture(const RHI::GfxTextureDesc &desc)
 			return RHI::kInvalidTexture;
 		}
 
-		const RHI::TextureHandle handle = m_impl->nextTextureHandle++;
-		MTLTextureResource res;
+		RHI::TextureHandle handle = RHI::kInvalidTexture;
+		if (!m_impl->freeTextureHandles.empty())
+		{
+			handle = m_impl->freeTextureHandles.back();
+			m_impl->freeTextureHandles.pop_back();
+		}
+		else
+		{
+			handle = static_cast<RHI::TextureHandle>(m_impl->textureSlots.size());
+			m_impl->textureSlots.emplace_back();
+		}
+		MTLTextureResource &res = m_impl->textureSlots[handle];
+		res = {};
+		res.alive = true;
 		res.texture = tex;
 		res.desc = desc;
 		res.desc.mipLevels = mipLevels;
 		res.mtlFormat = mtlFmt;
-		m_impl->textures.emplace(handle, res);
+		res.isShared = useShared;
+		if (useShared)
+		{
+			res.pool.push_back(PooledTexture{ tex, 0u });
+			res.activePoolIndex = 0u;
+		}
 		return handle;
 	}
 }
@@ -2214,8 +2305,8 @@ void MetalBackend::destroyTexture(RHI::TextureHandle handle)
 {
 	@autoreleasepool
 	{
-		const auto it = m_impl->textures.find(handle);
-		if (it == m_impl->textures.end())
+		MTLTextureResource *res = m_impl->findTexture(handle);
+		if (!res)
 		{
 			return;
 		}
@@ -2231,12 +2322,22 @@ void MetalBackend::destroyTexture(RHI::TextureHandle handle)
 		}
 		for (size_t i = 0u; i < m_impl->boundTextures.size(); ++i)
 		{
-			if (m_impl->boundTextures[i] == it->second.texture)
+			if (m_impl->boundTextures[i] == res->texture)
 			{
 				m_impl->boundTextures[i] = nil;
+				continue;
+			}
+			for (const PooledTexture &entry : res->pool)
+			{
+				if (m_impl->boundTextures[i] == entry.texture)
+				{
+					m_impl->boundTextures[i] = nil;
+					break;
+				}
 			}
 		}
-		m_impl->textures.erase(it);
+		*res = {};
+		m_impl->freeTextureHandles.push_back(handle);
 	}
 }
 
@@ -2251,17 +2352,111 @@ bool MetalBackend::uploadTextureMip(
 {
 	@autoreleasepool
 	{
-		const auto it = m_impl->textures.find(handle);
-		if (it == m_impl->textures.end() || !it->second.texture || !data || !width || !height || !rowCount)
+		MTLTextureResource *res = m_impl->findTexture(handle);
+		if (!res || !res->texture || !data || !width || !height || !rowCount)
 		{
 			return false;
 		}
-		if (mipLevel >= it->second.desc.mipLevels)
+		if (mipLevel >= res->desc.mipLevels)
 		{
 			return false;
 		}
 
-		return m_impl->uploadBytesToPrivateTexture(it->second.texture, mipLevel, width, height, data, rowPitch, rowCount);
+		if (res->isShared)
+		{
+			const uint64_t done = m_impl->completedFrameId->load(std::memory_order_acquire);
+			const bool currentlyInFlight = (res->activePoolIndex < res->pool.size()) &&
+				(res->pool[res->activePoolIndex].lastUsedFrame > done);
+
+			if (!currentlyInFlight)
+			{
+				[res->texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+					mipmapLevel:mipLevel
+					withBytes:data
+					bytesPerRow:rowPitch];
+				return true;
+			}
+
+			if (res->desc.mipLevels == 1u && mipLevel == 0u)
+			{
+				size_t chosenIdx = res->pool.size();
+				for (size_t i = 0u; i < res->pool.size(); ++i)
+				{
+					if (res->pool[i].lastUsedFrame <= done)
+					{
+						chosenIdx = i;
+						break;
+					}
+				}
+
+				if (res->pool.size() > kMaxDynamicPoolEntries)
+				{
+					for (size_t i = res->pool.size(); i > 0u;)
+					{
+						--i;
+						if (i != res->activePoolIndex && i != chosenIdx &&
+							res->pool[i].lastUsedFrame + 8u < m_impl->currentFrameId &&
+							res->pool[i].lastUsedFrame <= done)
+						{
+							if (chosenIdx != res->pool.size() && chosenIdx > i)
+							{
+								--chosenIdx;
+							}
+							if (res->activePoolIndex > i)
+							{
+								--res->activePoolIndex;
+							}
+							res->pool.erase(res->pool.begin() + static_cast<ptrdiff_t>(i));
+						}
+					}
+				}
+
+				id<MTLTexture> chosen = nil;
+				if (chosenIdx < res->pool.size())
+				{
+					chosen = res->pool[chosenIdx].texture;
+				}
+				else
+				{
+					MTLTextureDescriptor *texDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:res->mtlFormat
+						width:res->desc.width
+						height:res->desc.height
+						mipmapped:NO];
+					texDesc.mipmapLevelCount = 1u;
+					texDesc.storageMode = MTLStorageModeShared;
+					texDesc.usage = MTLTextureUsageShaderRead;
+					chosen = [m_impl->device newTextureWithDescriptor:texDesc];
+					if (chosen)
+					{
+						res->pool.push_back(PooledTexture{ chosen, 0u });
+						chosenIdx = res->pool.size() - 1u;
+					}
+				}
+
+				if (chosen)
+				{
+					[chosen replaceRegion:MTLRegionMake2D(0, 0, width, height)
+						mipmapLevel:0
+						withBytes:data
+						bytesPerRow:rowPitch];
+					if (chosen != res->texture)
+					{
+						for (size_t s = 0u; s < m_impl->boundTextures.size(); ++s)
+						{
+							if (m_impl->boundTextures[s] == res->texture)
+							{
+								m_impl->boundTextures[s] = nil;
+							}
+						}
+					}
+					res->texture = chosen;
+					res->activePoolIndex = chosenIdx;
+					return true;
+				}
+			}
+		}
+
+		return m_impl->uploadBytesToPrivateTexture(res->texture, mipLevel, width, height, data, rowPitch, rowCount);
 	}
 }
 
@@ -2280,8 +2475,8 @@ bool MetalBackend::copyTexture(
 		{
 			return false;
 		}
-		const auto dstIt = m_impl->textures.find(dst);
-		if (dstIt == m_impl->textures.end() || !dstIt->second.texture || dstMip >= dstIt->second.desc.mipLevels)
+		MTLTextureResource *dstRes = m_impl->findTexture(dst);
+		if (!dstRes || !dstRes->texture || dstMip >= dstRes->desc.mipLevels)
 		{
 			return false;
 		}
@@ -2304,19 +2499,19 @@ bool MetalBackend::copyTexture(
 		}
 		else
 		{
-			const auto srcIt = m_impl->textures.find(src);
-			if (srcIt == m_impl->textures.end() || !srcIt->second.texture || srcMip >= srcIt->second.desc.mipLevels)
+			MTLTextureResource *srcRes = m_impl->findTexture(src);
+			if (!srcRes || !srcRes->texture || srcMip >= srcRes->desc.mipLevels)
 			{
 				return false;
 			}
-			srcTex = srcIt->second.texture;
-			srcW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
-			srcH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
+			srcTex = srcRes->texture;
+			srcW = (std::max)(1u, srcRes->desc.width >> srcMip);
+			srcH = (std::max)(1u, srcRes->desc.height >> srcMip);
 		}
 
-		id<MTLTexture> dstTex = dstIt->second.texture;
-		const uint32_t dstW = (std::max)(1u, dstIt->second.desc.width >> dstMip);
-		const uint32_t dstH = (std::max)(1u, dstIt->second.desc.height >> dstMip);
+		id<MTLTexture> dstTex = dstRes->texture;
+		const uint32_t dstW = (std::max)(1u, dstRes->desc.width >> dstMip);
+		const uint32_t dstH = (std::max)(1u, dstRes->desc.height >> dstMip);
 
 		const uint32_t left = srcRect ? (std::min)(srcRect->left, srcW) : 0u;
 		const uint32_t top = srcRect ? (std::min)(srcRect->top, srcH) : 0u;
@@ -2488,14 +2683,14 @@ bool MetalBackend::readbackTexture(
 		}
 		else
 		{
-			const auto srcIt = m_impl->textures.find(src);
-			if (srcIt == m_impl->textures.end() || !srcIt->second.texture || srcMip >= srcIt->second.desc.mipLevels)
+			MTLTextureResource *srcRes = m_impl->findTexture(src);
+			if (!srcRes || !srcRes->texture || srcMip >= srcRes->desc.mipLevels)
 			{
 				return false;
 			}
-			srcTex = srcIt->second.texture;
-			texW = (std::max)(1u, srcIt->second.desc.width >> srcMip);
-			texH = (std::max)(1u, srcIt->second.desc.height >> srcMip);
+			srcTex = srcRes->texture;
+			texW = (std::max)(1u, srcRes->desc.width >> srcMip);
+			texH = (std::max)(1u, srcRes->desc.height >> srcMip);
 		}
 
 		if (srcTex.sampleCount > 1u)
@@ -2666,21 +2861,34 @@ RHI::BufferHandle MetalBackend::createBuffer(const RHI::GfxBufferDesc &desc)
 		{
 			return RHI::kInvalidBuffer;
 		}
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Use Shared storage on UMA (Apple Silicon) to avoid staging blits and pass breaks on Static buffer updates.
 		const bool isDynamic = (desc.usage == RHI::GfxBufferUsage::Dynamic);
-		const MTLResourceOptions opts = isDynamic ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
+		const bool usePrivate = !isDynamic && !m_impl->device.hasUnifiedMemory;
+		const MTLResourceOptions opts = usePrivate ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared;
 		id<MTLBuffer> buf = [m_impl->device newBufferWithLength:desc.sizeBytes options:opts];
 		if (!buf)
 		{
 			return RHI::kInvalidBuffer;
 		}
-		const RHI::BufferHandle handle = m_impl->nextBufferHandle++;
-		MTLBufferResource res;
+		RHI::BufferHandle handle = RHI::kInvalidBuffer;
+		if (!m_impl->freeBufferHandles.empty())
+		{
+			handle = m_impl->freeBufferHandles.back();
+			m_impl->freeBufferHandles.pop_back();
+		}
+		else
+		{
+			handle = static_cast<RHI::BufferHandle>(m_impl->bufferSlots.size());
+			m_impl->bufferSlots.emplace_back();
+		}
+		MTLBufferResource &res = m_impl->bufferSlots[handle];
+		res = {};
+		res.alive = true;
 		res.buffer = buf;
 		res.desc = desc;
-		res.isPrivate = !isDynamic;
+		res.isPrivate = usePrivate;
 		res.pool.push_back(PooledBuffer{ buf, 0u });
 		res.activePoolIndex = 0u;
-		m_impl->buffers.emplace(handle, std::move(res));
 		return handle;
 	}
 }
@@ -2689,12 +2897,12 @@ void MetalBackend::destroyBuffer(RHI::BufferHandle handle)
 {
 	@autoreleasepool
 	{
-		const auto it = m_impl->buffers.find(handle);
-		if (it == m_impl->buffers.end())
+		MTLBufferResource *res = m_impl->findBuffer(handle);
+		if (!res)
 		{
 			return;
 		}
-		for (const PooledBuffer &entry : it->second.pool)
+		for (const PooledBuffer &entry : res->pool)
 		{
 			if (m_impl->boundVertexBuffer == entry.buffer)
 			{
@@ -2702,7 +2910,8 @@ void MetalBackend::destroyBuffer(RHI::BufferHandle handle)
 				break;
 			}
 		}
-		m_impl->buffers.erase(it);
+		*res = {};
+		m_impl->freeBufferHandles.push_back(handle);
 	}
 }
 
@@ -2713,12 +2922,12 @@ bool MetalBackend::updateBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	const auto it = m_impl->buffers.find(handle);
-	if (it == m_impl->buffers.end() || !it->second.buffer || !data || !sizeBytes)
+	MTLBufferResource *resPtr = m_impl->findBuffer(handle);
+	if (!resPtr || !resPtr->buffer || !data || !sizeBytes)
 	{
 		return false;
 	}
-	MTLBufferResource &res = it->second;
+	MTLBufferResource &res = *resPtr;
 	if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
 	{
 		return false;
@@ -2837,7 +3046,76 @@ bool MetalBackend::updateBuffer(
 
 	if (mode == RHI::GfxBufferUpdateMode::Default && currentlyInFlight)
 	{
-		// Partial overwrite on an in-flight buffer: stage via blit so GPU draws earlier in the frame remain intact
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Use pooled copy-on-write for partial updates <= 2 MB to avoid mid-pass blits.
+		constexpr uint32_t kMaxCowBytes = 2u * 1024u * 1024u;
+		if (res.desc.sizeBytes <= kMaxCowBytes)
+		{
+			size_t chosenIdx = res.pool.size();
+			for (size_t i = 0u; i < res.pool.size(); ++i)
+			{
+				if (res.pool[i].lastUsedFrame <= done)
+				{
+					chosenIdx = i;
+					break;
+				}
+			}
+
+			if (res.pool.size() > kMaxDynamicPoolEntries)
+			{
+				for (size_t i = res.pool.size(); i > 0u;)
+				{
+					--i;
+					if (i != res.activePoolIndex && i != chosenIdx && res.pool[i].lastUsedFrame + 8u < m_impl->currentFrameId && res.pool[i].lastUsedFrame <= done)
+					{
+						if (chosenIdx != res.pool.size() && chosenIdx > i)
+						{
+							--chosenIdx;
+						}
+						if (res.activePoolIndex > i)
+						{
+							--res.activePoolIndex;
+						}
+						res.pool.erase(res.pool.begin() + static_cast<ptrdiff_t>(i));
+					}
+				}
+			}
+
+			id<MTLBuffer> chosen = nil;
+			if (chosenIdx < res.pool.size())
+			{
+				chosen = res.pool[chosenIdx].buffer;
+			}
+			else
+			{
+				@autoreleasepool
+				{
+					chosen = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
+				}
+				if (chosen)
+				{
+					res.pool.push_back(PooledBuffer{ chosen, 0u });
+					chosenIdx = res.pool.size() - 1u;
+				}
+			}
+
+			if (chosen)
+			{
+				uint8_t *dstBytes = static_cast<uint8_t *>([chosen contents]);
+				const uint8_t *srcBytes = static_cast<const uint8_t *>([res.buffer contents]);
+				std::memcpy(dstBytes, srcBytes, res.desc.sizeBytes);
+				std::memcpy(dstBytes + offsetBytes, data, sizeBytes);
+				res.pool[chosenIdx].lastUsedFrame = m_impl->currentFrameId;
+				if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
+				{
+					m_impl->boundVertexBuffer = nil;
+				}
+				res.buffer = chosen;
+				res.activePoolIndex = chosenIdx;
+				return true;
+			}
+		}
+
+		// Partial overwrite fallback on large (> 2 MB) or allocation-failed in-flight buffer: stage via blit
 		@autoreleasepool
 		{
 			id<MTLBuffer> staging = [m_impl->device newBufferWithBytes:data length:sizeBytes options:MTLResourceStorageModeShared];
@@ -2882,12 +3160,12 @@ void *MetalBackend::mapBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	const auto it = m_impl->buffers.find(handle);
-	if (it == m_impl->buffers.end() || !it->second.buffer || !sizeBytes || it->second.isPrivate || it->second.mapped)
+	MTLBufferResource *resPtr = m_impl->findBuffer(handle);
+	if (!resPtr || !resPtr->buffer || !sizeBytes || resPtr->isPrivate || resPtr->mapped)
 	{
 		return nullptr;
 	}
-	MTLBufferResource &res = it->second;
+	MTLBufferResource &res = *resPtr;
 	if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
 	{
 		return nullptr;
@@ -2941,10 +3219,10 @@ void *MetalBackend::mapBuffer(
 
 void MetalBackend::unmapBuffer(RHI::BufferHandle handle)
 {
-	const auto it = m_impl->buffers.find(handle);
-	if (it != m_impl->buffers.end())
+	MTLBufferResource *res = m_impl->findBuffer(handle);
+	if (res)
 	{
-		it->second.mapped = false;
+		res->mapped = false;
 	}
 }
 
@@ -2963,13 +3241,13 @@ bool MetalBackend::beginPass(
 	uint32_t logicalH = m_impl->swapchain.height ? m_impl->swapchain.height : 768u;
 	if (target.colorTexture != RHI::kInvalidTexture)
 	{
-		const auto colorIt = m_impl->textures.find(target.colorTexture);
-		if (colorIt == m_impl->textures.end() || !colorIt->second.texture)
+		MTLTextureResource *colorRes = m_impl->findTexture(target.colorTexture);
+		if (!colorRes || !colorRes->texture)
 		{
 			return false;
 		}
-		logicalW = (std::max)(1u, colorIt->second.desc.width >> target.colorMipLevel);
-		logicalH = (std::max)(1u, colorIt->second.desc.height >> target.colorMipLevel);
+		logicalW = (std::max)(1u, colorRes->desc.width >> target.colorMipLevel);
+		logicalH = (std::max)(1u, colorRes->desc.height >> target.colorMipLevel);
 	}
 
 	const bool isPartialRectClear = (clear.flags != RHI::GfxClear_None) && (clear.rectCount > 0u);
@@ -3038,27 +3316,27 @@ bool MetalBackend::beginPass(
 				const bool isOffscreen = (target.colorTexture != RHI::kInvalidTexture);
 				if (isOffscreen)
 				{
-					const auto colorIt = m_impl->textures.find(target.colorTexture);
-					if (colorIt == m_impl->textures.end() || !colorIt->second.texture)
+					MTLTextureResource *colorRes = m_impl->findTexture(target.colorTexture);
+					if (!colorRes || !colorRes->texture)
 					{
 						return false;
 					}
-					colorTex = colorIt->second.texture;
+					colorTex = colorRes->texture;
 					colorLevel = target.colorMipLevel;
-					m_impl->activeColorFormat = colorIt->second.mtlFormat;
-					m_impl->targetWidth = (std::max)(1u, colorIt->second.desc.width >> colorLevel);
-					m_impl->targetHeight = (std::max)(1u, colorIt->second.desc.height >> colorLevel);
+					m_impl->activeColorFormat = colorRes->mtlFormat;
+					m_impl->targetWidth = (std::max)(1u, colorRes->desc.width >> colorLevel);
+					m_impl->targetHeight = (std::max)(1u, colorRes->desc.height >> colorLevel);
 
 					if (target.depthTexture != RHI::kInvalidTexture)
 					{
-						const auto depthIt = m_impl->textures.find(target.depthTexture);
-						if (depthIt != m_impl->textures.end() && depthIt->second.texture)
+						MTLTextureResource *depthRes = m_impl->findTexture(target.depthTexture);
+						if (depthRes && depthRes->texture)
 						{
-							const uint32_t dw = (std::max)(1u, depthIt->second.desc.width >> target.depthMipLevel);
-							const uint32_t dh = (std::max)(1u, depthIt->second.desc.height >> target.depthMipLevel);
+							const uint32_t dw = (std::max)(1u, depthRes->desc.width >> target.depthMipLevel);
+							const uint32_t dh = (std::max)(1u, depthRes->desc.height >> target.depthMipLevel);
 							if (dw >= m_impl->targetWidth && dh >= m_impl->targetHeight)
 							{
-								depthTex = depthIt->second.texture;
+								depthTex = depthRes->texture;
 								depthLevel = target.depthMipLevel;
 							}
 						}
@@ -3076,7 +3354,11 @@ bool MetalBackend::beginPass(
 					if (!m_impl->currentDrawable)
 					{
 						m_impl->refreshDrawableSize();
-						m_impl->currentDrawable = [m_impl->metalLayer nextDrawable];
+						{
+							// GeneralsX @performance Mr. Meeseeks 24/12/2026 Attribute swapchain drawable acquisition (VSync wait) to present_ms
+							GeneralsX::Diagnostics::PerfStats::ScopedTimer drawableTimer(&GeneralsX::Diagnostics::PerfStats::addPresentUs);
+							m_impl->currentDrawable = [m_impl->metalLayer nextDrawable];
+						}
 						if (!m_impl->currentDrawable)
 						{
 							if (acquiredSemThisCall)
@@ -3113,11 +3395,11 @@ bool MetalBackend::beginPass(
 						colorTex = drawableTex;
 						if (target.depthTexture != RHI::kInvalidTexture)
 						{
-							const auto depthIt = m_impl->textures.find(target.depthTexture);
-							if (depthIt != m_impl->textures.end() && depthIt->second.texture &&
-								depthIt->second.texture.width >= pixW && depthIt->second.texture.height >= pixH)
+							MTLTextureResource *depthRes = m_impl->findTexture(target.depthTexture);
+							if (depthRes && depthRes->texture &&
+								depthRes->texture.width >= pixW && depthRes->texture.height >= pixH)
 							{
-								depthTex = depthIt->second.texture;
+								depthTex = depthRes->texture;
 								depthLevel = target.depthMipLevel;
 							}
 						}
@@ -3440,8 +3722,8 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		return false;
 	}
 
-	auto vbIt = m_impl->buffers.find(draw.vertexBuffer);
-	if (vbIt == m_impl->buffers.end() || !vbIt->second.buffer)
+	MTLBufferResource *vbRes = m_impl->findBuffer(draw.vertexBuffer);
+	if (!vbRes || !vbRes->buffer)
 	{
 		return false;
 	}
@@ -3450,21 +3732,25 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	id<MTLBuffer> indexBuffer = nil;
 	if (indexed)
 	{
-		auto ibIt = m_impl->buffers.find(draw.indexBuffer);
-		if (ibIt == m_impl->buffers.end() || !ibIt->second.buffer)
+		MTLBufferResource *ibRes = m_impl->findBuffer(draw.indexBuffer);
+		if (!ibRes || !ibRes->buffer)
 		{
 			return false;
 		}
-		indexBuffer = ibIt->second.buffer;
-		if (ibIt->second.activePoolIndex < ibIt->second.pool.size())
+		indexBuffer = ibRes->buffer;
+		if (ibRes->activePoolIndex < ibRes->pool.size())
 		{
-			ibIt->second.pool[ibIt->second.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+			ibRes->pool[ibRes->activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
 		}
 	}
 
 	const bool usingCustomVs = (draw.vertexShader != RHI::kInvalidVertexShader &&
 		m_impl->vertexShaders.find(draw.vertexShader) != m_impl->vertexShaders.end());
 
+	if (!draw.vertexUniforms)
+	{
+		return false;
+	}
 	m_impl->bindPipelineForDraw(
 		true,
 		draw.pipeline,
@@ -3498,50 +3784,55 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				}
 			}
 		}
-		std::memcpy(vsCustom.viewport, draw.vertexUniforms.viewport, sizeof(vsCustom.viewport));
-		vsCustom.flags[0] = draw.vertexUniforms.fogEnable;
+		std::memcpy(vsCustom.viewport, draw.vertexUniforms->viewport, sizeof(vsCustom.viewport));
+		vsCustom.flags[0] = draw.vertexUniforms->fogEnable;
 		vsCustom.physicalViewport[0] = pixW;
 		vsCustom.physicalViewport[1] = pixH;
 
-		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-		id<MTLBuffer> targetBuf = nil;
-		size_t uboOffset = 0u;
-		if (m_impl->ensureUniformCapacity(ring, sizeof(MetalVsCustomConstantsBlock), targetBuf, uboOffset))
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip custom VS constant ring upload and bind when unchanged.
+		if (!m_impl->hasLastVsCustomBlock ||
+			std::memcmp(&vsCustom, &m_impl->lastVsCustomBlock, sizeof(vsCustom)) != 0)
 		{
-			std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
-				&vsCustom, sizeof(MetalVsCustomConstantsBlock));
-			[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
-			m_impl->hasLastVertexBlock = false;
+			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+			id<MTLBuffer> targetBuf = nil;
+			size_t uboOffset = 0u;
+			if (m_impl->ensureUniformCapacity(ring, sizeof(MetalVsCustomConstantsBlock), targetBuf, uboOffset))
+			{
+				std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
+					&vsCustom, sizeof(MetalVsCustomConstantsBlock));
+				[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
+				m_impl->lastVsCustomBlock = vsCustom;
+				m_impl->hasLastVsCustomBlock = true;
+				m_impl->hasLastVertexBlock = false;
+			}
 		}
 	}
 	else
 	{
 		const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
 		const bool versionSkip = (m_impl->hasLastVertexBlock &&
-			draw.vertexUniforms.version != 0u &&
-			draw.vertexUniforms.version == m_impl->lastVertexUniformVersion &&
+			draw.vertexUniforms->version != 0u &&
+			draw.vertexUniforms->version == m_impl->lastVertexUniformVersion &&
 			fvfFlags == m_impl->lastVertexFvfFlags &&
 			pixW == m_impl->lastVertexPixW &&
 			pixH == m_impl->lastVertexPixH);
 		if (!versionSkip)
 		{
-			const MetalVertexUniformBlock vsBlock = packMetalVertexUniformBlock(draw.vertexUniforms, fvfFlags, pixW, pixH);
-			if (!m_impl->hasLastVertexBlock || std::memcmp(&vsBlock, &m_impl->lastVertexBlock, sizeof(vsBlock)) != 0)
+			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Direct-pack vertex uniforms into ring buffer (no stack copy or 2 KB memcmp).
+			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+			id<MTLBuffer> targetBuf = nil;
+			size_t uboOffset = 0u;
+			if (!m_impl->ensureUniformCapacity(ring, sizeof(MetalVertexUniformBlock), targetBuf, uboOffset))
 			{
-				FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-				id<MTLBuffer> targetBuf = nil;
-				size_t uboOffset = 0u;
-				if (!m_impl->ensureUniformCapacity(ring, sizeof(MetalVertexUniformBlock), targetBuf, uboOffset))
-				{
-					return false;
-				}
-				std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
-					&vsBlock, sizeof(MetalVertexUniformBlock));
-				[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
-				m_impl->lastVertexBlock = vsBlock;
-				m_impl->hasLastVertexBlock = true;
+				return false;
 			}
-			m_impl->lastVertexUniformVersion = draw.vertexUniforms.version;
+			auto *dstBlock = reinterpret_cast<MetalVertexUniformBlock *>(
+				static_cast<uint8_t *>([targetBuf contents]) + uboOffset);
+			packMetalVertexUniformBlockInto(*dstBlock, *draw.vertexUniforms, fvfFlags, pixW, pixH);
+			[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
+			m_impl->hasLastVertexBlock = true;
+			m_impl->hasLastVsCustomBlock = false;
+			m_impl->lastVertexUniformVersion = draw.vertexUniforms->version;
 			m_impl->lastVertexFvfFlags = fvfFlags;
 			m_impl->lastVertexPixW = pixW;
 			m_impl->lastVertexPixH = pixH;
@@ -3554,11 +3845,11 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		}
 	}
 
-	if (vbIt->second.activePoolIndex < vbIt->second.pool.size())
+	if (vbRes->activePoolIndex < vbRes->pool.size())
 	{
-		vbIt->second.pool[vbIt->second.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+		vbRes->pool[vbRes->activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
 	}
-	id<MTLBuffer> vb = vbIt->second.buffer;
+	id<MTLBuffer> vb = vbRes->buffer;
 	if (m_impl->boundVertexBuffer != vb || m_impl->boundVertexOffset != draw.vertexOffsetBytes)
 	{
 		[m_impl->currentEncoder setVertexBuffer:vb offset:draw.vertexOffsetBytes atIndex:0];

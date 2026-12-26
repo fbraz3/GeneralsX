@@ -7,6 +7,10 @@ target_include_directories(corei_gx_diagnostics_public INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/Include
 )
 
+target_link_libraries(corei_gx_diagnostics_public INTERFACE
+    core_gx_perf_stats
+)
+
 target_sources(corei_gx_diagnostics_private INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/Include/GeneralsX/Diagnostics/DeepCRC.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Source/XferDeepCRC.cpp

@@ -185,6 +185,8 @@ public:
 	Bool m_postProcessFXAA;
 	// GeneralsX @feature Mr. Meeseeks 16/10/2026 Tactical ground indicator for airborne units (C&C3 style ground ring)
 	Bool m_airUnitGroundIndicator;
+	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Release-accessible FPS & performance overlay toggle
+	Bool m_showFPS;
 
 	Bool isUseShadowVolumesForSkins() const { return m_advancedShadows && m_useShadowVolumesForSkins; }
 	Bool isShadowsForProjectiles() const { return m_advancedShadows && m_shadowsForProjectiles; }

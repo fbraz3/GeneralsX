@@ -88,6 +88,8 @@
 #include "GameClient/ClientInstance.h"
 #include "GameClient/FXList.h"
 #include "GameClient/GameClient.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
+#include "Lib/Profile.h"
 
 #include "GeneralsX/Online/OnlineLifecycle.h"
 #include "GameClient/Keyboard.h"
@@ -1024,8 +1026,14 @@ void GameEngine::update()
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
-			TheAudio->UPDATE();
-			TheGameClient->UPDATE();
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addAudioUs);
+				TheAudio->UPDATE();
+			}
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addClientUs);
+				TheGameClient->UPDATE();
+			}
 			TheMessageStream->propagateMessages();
 
 			if (TheNetwork != nullptr)
@@ -1040,28 +1048,31 @@ void GameEngine::update()
 		// GeneralsX @feature Codex 26/11/2026 Service each offline tick due between renders; lockstep grants one at a time.
 		const Int pendingFrames = getPendingLogicFrames(FramePacer::IgnoreFrozenTime);
 		const GameMode mode = TheGameLogic->getGameMode();
-		for (Int i = 0; i < pendingFrames; ++i)
 		{
-			if (i > 0)
+			GeneralsX::Diagnostics::PerfStats::ScopedTimer timer(GeneralsX::Diagnostics::PerfStats::addLogicUs);
+			for (Int i = 0; i < pendingFrames; ++i)
 			{
-				if (TheGameLogic->hasUpdated())
-					TheParticleSystemManager->UPDATE();
-				TheMessageStream->propagateMessages();
-				TheGameLogic->preUpdate();
-				TheFramePacer->setTimeFrozen(isTimeFrozen());
-				TheFramePacer->setGameHalted(isGameHalted());
-				if (TheFramePacer->isGameHalted())
+				if (i > 0)
+				{
+					if (TheGameLogic->hasUpdated())
+						TheParticleSystemManager->UPDATE();
+					TheMessageStream->propagateMessages();
+					TheGameLogic->preUpdate();
+					TheFramePacer->setTimeFrozen(isTimeFrozen());
+					TheFramePacer->setGameHalted(isGameHalted());
+					if (TheFramePacer->isGameHalted())
+						break;
+				}
+				TheGameLogic->UPDATE();
+
+				if (!TheFramePacer->isTimeFrozen())
+				{
+					TheGameClient->step();
+				}
+				if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
+					(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
 					break;
 			}
-			TheGameLogic->UPDATE();
-
-			if (!TheFramePacer->isTimeFrozen())
-			{
-				TheGameClient->step();
-			}
-			if (i + 1 < pendingFrames && (m_quitting || TheNetwork || TheGameLogic->getGameMode() != mode ||
-				(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
-				break;
 		}
 	}
 }
@@ -1075,6 +1086,9 @@ extern HWND ApplicationHWnd;
  */
 void GameEngine::executeFrame()
 {
+	PROFILER_SECTION_NAME("GameEngine::executeFrame");
+	const bool perfEnabled = GeneralsX::Diagnostics::PerfStats::isEnabled();
+	const auto perfFrameStart = perfEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 #if defined(RTS_DEBUG)
 	static const DWORD startTime = timeGetTime() / 1000;
 #endif
@@ -1146,6 +1160,12 @@ void GameEngine::executeFrame()
 		// laggy (hard to click moving units) even though the fixed 30 Hz simulation is unchanged.
 		// See RenderFpsPreset::s_fpsValues in FrameRateLimit.cpp for the full explanation.
 		TheFramePacer->update();
+
+		if (perfEnabled)
+		{
+			const auto perfUs = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - perfFrameStart).count();
+			GeneralsX::Diagnostics::PerfStats::endFrame(perfUs > 0 ? static_cast<uint64_t>(perfUs) : 0u);
+		}
 
 		// NOTE: TheDisplay->draw() is called via TheGameClient->UPDATE() above.
 		// GameClient::update() dispatches TheDisplay->DRAW() each frame.

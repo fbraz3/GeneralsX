@@ -138,6 +138,7 @@ W3DParticleSystemManager::~W3DParticleSystemManager()
 
 	delete m_terrainParticles;
 	m_terrainParticles = nullptr;
+	m_particleTextureCache.clear();
 	delete m_textureAtlas;
 	m_textureAtlas = nullptr;
 
@@ -151,6 +152,7 @@ W3DParticleSystemManager::~W3DParticleSystemManager()
 void W3DParticleSystemManager::reset()
 {
 	ParticleSystemManager::reset();
+	m_particleTextureCache.clear();
 	if (m_textureAtlas)
 	{
 		m_textureAtlas->Reset();
@@ -294,8 +296,30 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		// TheSuperHackers @performance Ronin/Mauller 09/08/2026 Implement batched rendering for similar particles.
 		// Particles with the same properties will now be batched onto a single texture surface before being drawn.
 		// If a different particle type appears before the batch is filled, the previous batch will be drawn first.
+		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Cache resolved TextureClass* per ParticleSystemTemplate (name-guarded).
+		// Note: TextureAtlasClass::Find_Or_Insert MUST still run per frame because atlas locations expire on page eviction.
 		RefCountPtr<TextureClass> texture;
-		texture.Assign_No_Add_Ref(W3DDisplay::m_assetManager->Get_Texture(sys->getParticleTypeName().str()));
+		const ParticleSystemTemplate *sysTemplate = sys->getTemplate();
+		const AsciiString &texName = sys->getParticleTypeName();
+		if (sysTemplate != nullptr)
+		{
+			auto cacheIt = m_particleTextureCache.find(sysTemplate);
+			if (cacheIt != m_particleTextureCache.end() && cacheIt->second.name == texName)
+			{
+				texture = cacheIt->second.texture;
+			}
+			else
+			{
+				texture.Assign_No_Add_Ref(W3DDisplay::m_assetManager->Get_Texture(texName.str()));
+				CachedParticleTexture &entry = m_particleTextureCache[sysTemplate];
+				entry.name = texName;
+				entry.texture = texture;
+			}
+		}
+		else
+		{
+			texture.Assign_No_Add_Ref(W3DDisplay::m_assetManager->Get_Texture(texName.str()));
+		}
 
 		// TheSuperHackers @performance stephanmeesters 21/11/2026 Find or insert the texture into a common texture atlas
 		// so that particles with different textures can join the same batch. Secondly, a shared blend mode is used such that

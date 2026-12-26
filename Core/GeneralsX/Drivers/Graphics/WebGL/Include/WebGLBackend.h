@@ -160,6 +160,18 @@ private:
 		size_t capacity = 0u;
 	};
 
+	struct TextureSlot
+	{
+		bool alive = false;
+		TextureResource resource;
+	};
+
+	struct BufferSlot
+	{
+		bool alive = false;
+		BufferResource resource;
+	};
+
 	struct CustomPixelShader
 	{
 		uint32_t fragShader = 0u;
@@ -201,6 +213,10 @@ private:
 		}
 	};
 
+	TextureResource *findTexture(RHI::TextureHandle handle);
+	const TextureResource *findTexture(RHI::TextureHandle handle) const;
+	BufferResource *findBuffer(RHI::BufferHandle handle);
+	const BufferResource *findBuffer(RHI::BufferHandle handle) const;
 	void setError(const std::string &err);
 	void resetStateCache();
 	void releaseSwapchainTargets();
@@ -287,16 +303,16 @@ private:
 		bool valid = false;
 	};
 
-	std::unordered_map<RHI::TextureHandle, TextureResource> m_textures;
-	std::unordered_map<RHI::BufferHandle, BufferResource> m_buffers;
+	std::vector<TextureSlot> m_textureSlots;
+	std::vector<uint32_t> m_freeTextureSlots;
+	std::vector<BufferSlot> m_bufferSlots;
+	std::vector<uint32_t> m_freeBufferSlots;
 	std::unordered_map<RHI::PixelShaderHandle, CustomPixelShader> m_pixelShaders;
 	std::unordered_map<RHI::VertexShaderHandle, CustomVertexShader> m_vertexShaders;
 	std::unordered_map<uint64_t, uint32_t> m_samplerCache;
 	std::unordered_map<uint64_t, uint32_t> m_depthRboCache;
 	std::unordered_map<ProgramCacheKey, CachedProgram, ProgramCacheKeyHash> m_programCache;
 
-	RHI::TextureHandle m_nextTextureHandle = 1u;
-	RHI::BufferHandle m_nextBufferHandle = 1u;
 	RHI::PixelShaderHandle m_nextPixelShaderHandle = 1u;
 	RHI::VertexShaderHandle m_nextVertexShaderHandle = 1u;
 
@@ -319,6 +335,8 @@ private:
 	bool m_lastVertexFlipY = true;
 	WebGLVertexUniformBlock m_lastVertexBlock = {};
 	bool m_hasLastCombinerBlock = false;
+	uint32_t m_lastCombinerVersion = 0u;
+	bool m_lastCombinerGamma = false;
 	WebGLCombinerUniformBlock m_lastCombinerBlock = {};
 	bool m_hasLastVsCustomBlock = false;
 	WebGLVsCustomConstantsBlock m_lastVsCustomBlock = {};

@@ -52,6 +52,7 @@ public:
 	// Called in W3DDisplay::draw() right after drawViews(), before TheInGameUI->DRAW()
 	bool endSceneAndApply();
 
+	bool willActivate() const;
 	bool isPostProcessActive() const { return m_isSceneActive; }
 
 private:
@@ -90,6 +91,11 @@ private:
 	DWORD m_psBloomCompositeHDR;
 	DWORD m_psToneMapOnly;
 	DWORD m_psFXAA;
+
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Static fullscreen quad vertex buffers to eliminate per-pass DrawPrimitiveUP.
+	IDirect3DVertexBuffer8 *m_quadVB1; // 8 verts: [0..3]=bloom size, [4..7]=scene size
+	IDirect3DVertexBuffer8 *m_quadVB2; // 4 verts: [0..3]=scene size
+	IDirect3DVertexBuffer8 *m_quadVB4; // 12 verts: [0..3]=bloomH, [4..7]=bloomV, [8..11]=fxaa
 };
 
 extern W3DPostProcess *TheW3DPostProcess;

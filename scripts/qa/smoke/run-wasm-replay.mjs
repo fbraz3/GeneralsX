@@ -21,6 +21,7 @@ function parseArgs(argv) {
     genDir: process.env.CNC_GENERALS_PATH || "",
     userData: "",
     ignoreSyncErrors: false,
+    perfStats: false,
     // GeneralsX @feature Captain97r 01/12/2026 Check frame 100 by default and frame 200 for a 60 Hz replay.
     checkpointFrame: "100",
     expectCrc: "",
@@ -32,6 +33,7 @@ function parseArgs(argv) {
     else if (arg === "--gen-dir" && argv[i + 1]) args.genDir = argv[++i];
     else if (arg === "--user-data" && argv[i + 1]) args.userData = argv[++i];
     else if (arg === "--ignore-sync-errors") args.ignoreSyncErrors = true;
+    else if (arg === "--perf-stats") args.perfStats = true;
     else if (arg === "--expect-crc" && argv[i + 1]) args.expectCrc = argv[++i].replace(/^0x/i, "").toUpperCase();
     else if (arg === "--checkpoint-frame") {
       args.checkpointFrame = argv[++i];
@@ -163,9 +165,15 @@ const engineArgs = ["-headless", "-quickstart", "-noshellmap"];
 if (opts.ignoreSyncErrors) {
   engineArgs.push("-ignoreReplaySyncErrors");
 }
+if (opts.perfStats) {
+  engineArgs.push("-perfStats");
+}
 engineArgs.push("-replay", vfsReplayPath);
 
+const startMs = performance.now();
 const finalizeExitCode = (runtimeCode = 0) => {
+  const elapsedSec = ((performance.now() - startMs) / 1000).toFixed(2);
+  console.log(`WASM replay wall time: ${elapsedSec} s`);
   let finalCode = runtimeCode !== 0 ? runtimeCode : (exitCode || (sawReplayMismatch ? 1 : 0));
   if (finalCode === 0 && !observedCheckpointCrc) {
     console.error(`ERROR: Replay exited 0 without observing a Frame ${opts.checkpointFrame} REPLAY_CRC_CHECKPOINT.`);

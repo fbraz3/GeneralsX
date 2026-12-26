@@ -289,6 +289,42 @@ WebGLBackend::~WebGLBackend()
 	g_activeWebGLBackend.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 }
 
+WebGLBackend::TextureResource *WebGLBackend::findTexture(RHI::TextureHandle handle)
+{
+	if (handle == RHI::kInvalidTexture || handle >= m_textureSlots.size() || !m_textureSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_textureSlots[handle].resource;
+}
+
+const WebGLBackend::TextureResource *WebGLBackend::findTexture(RHI::TextureHandle handle) const
+{
+	if (handle == RHI::kInvalidTexture || handle >= m_textureSlots.size() || !m_textureSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_textureSlots[handle].resource;
+}
+
+WebGLBackend::BufferResource *WebGLBackend::findBuffer(RHI::BufferHandle handle)
+{
+	if (handle == RHI::kInvalidBuffer || handle >= m_bufferSlots.size() || !m_bufferSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_bufferSlots[handle].resource;
+}
+
+const WebGLBackend::BufferResource *WebGLBackend::findBuffer(RHI::BufferHandle handle) const
+{
+	if (handle == RHI::kInvalidBuffer || handle >= m_bufferSlots.size() || !m_bufferSlots[handle].alive)
+	{
+		return nullptr;
+	}
+	return &m_bufferSlots[handle].resource;
+}
+
 void WebGLBackend::setError(const std::string &err)
 {
 	m_lastError = err;
@@ -315,6 +351,8 @@ void WebGLBackend::resetStateCache()
 	m_hasLastVertexBlock = false;
 	m_lastVertexUniformVersion = 0u;
 	m_hasLastCombinerBlock = false;
+	m_lastCombinerVersion = 0u;
+	m_lastCombinerGamma = false;
 	m_hasLastVsCustomBlock = false;
 	m_hasLastPsCustomBlock = false;
 }
@@ -619,17 +657,27 @@ void WebGLBackend::destroyDevice()
 	{
 		emscripten_webgl_make_context_current(m_context);
 
-		for (auto &entry : m_textures)
+		for (TextureSlot &slot : m_textureSlots)
 		{
-			if (entry.second.glTexture) glDeleteTextures(1, &entry.second.glTexture);
+			if (slot.alive && slot.resource.glTexture)
+			{
+				glDeleteTextures(1, &slot.resource.glTexture);
+			}
+			slot.alive = false;
 		}
-		m_textures.clear();
+		m_textureSlots.clear();
+		m_freeTextureSlots.clear();
 
-		for (auto &entry : m_buffers)
+		for (BufferSlot &slot : m_bufferSlots)
 		{
-			if (entry.second.glBuffer) glDeleteBuffers(1, &entry.second.glBuffer);
+			if (slot.alive && slot.resource.glBuffer)
+			{
+				glDeleteBuffers(1, &slot.resource.glBuffer);
+			}
+			slot.alive = false;
 		}
-		m_buffers.clear();
+		m_bufferSlots.clear();
+		m_freeBufferSlots.clear();
 
 		for (auto &entry : m_samplerCache)
 		{
@@ -910,7 +958,6 @@ RHI::TextureHandle WebGLBackend::createTexture(const RHI::GfxTextureDesc &desc)
 	}
 	glBindTexture(GL_TEXTURE_2D, 0);
 
-	const RHI::TextureHandle handle = m_nextTextureHandle++;
 	TextureResource res;
 	res.glTexture = tex;
 	res.width = desc.width;
@@ -922,29 +969,47 @@ RHI::TextureHandle WebGLBackend::createTexture(const RHI::GfxTextureDesc &desc)
 	res.glFormat = glFormat;
 	res.glType = glType;
 	res.compressed = compressed;
-	m_textures.emplace(handle, res);
+	if (m_textureSlots.empty())
+	{
+		m_textureSlots.emplace_back();
+	}
+	RHI::TextureHandle handle = RHI::kInvalidTexture;
+	if (!m_freeTextureSlots.empty())
+	{
+		handle = m_freeTextureSlots.back();
+		m_freeTextureSlots.pop_back();
+	}
+	else
+	{
+		handle = static_cast<RHI::TextureHandle>(m_textureSlots.size());
+		m_textureSlots.emplace_back();
+	}
+	m_textureSlots[handle].alive = true;
+	m_textureSlots[handle].resource = res;
 	return handle;
 }
 
 void WebGLBackend::destroyTexture(RHI::TextureHandle handle)
 {
-	const auto it = m_textures.find(handle);
-	if (it == m_textures.end())
+	TextureResource *res = findTexture(handle);
+	if (!res)
 	{
 		return;
 	}
 	for (size_t i = 0u; i < m_boundTextures.size(); ++i)
 	{
-		if (m_boundTextures[i] == it->second.glTexture)
+		if (m_boundTextures[i] == res->glTexture)
 		{
 			m_boundTextures[i] = 0u;
 		}
 	}
-	if (it->second.glTexture)
+	if (res->glTexture)
 	{
-		glDeleteTextures(1, &it->second.glTexture);
+		glDeleteTextures(1, &res->glTexture);
 	}
-	m_textures.erase(it);
+	*res = TextureResource{};
+	m_textureSlots[handle].alive = false;
+	m_freeTextureSlots.push_back(handle);
 }
 
 bool WebGLBackend::uploadTextureMip(
@@ -956,24 +1021,23 @@ bool WebGLBackend::uploadTextureMip(
 	uint32_t rowPitch,
 	uint32_t rowCount)
 {
-	const auto it = m_textures.find(handle);
-	if (it == m_textures.end() || !it->second.glTexture || !data || !width || !height || !rowCount)
+	TextureResource *res = findTexture(handle);
+	if (!res || !res->glTexture || !data || !width || !height || !rowCount)
 	{
 		return false;
 	}
-	TextureResource &res = it->second;
-	if (mipLevel >= res.mipLevels)
+	if (mipLevel >= res->mipLevels)
 	{
 		return false;
 	}
 	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, res.glTexture);
-	m_boundTextures[0] = res.glTexture;
+	glBindTexture(GL_TEXTURE_2D, res->glTexture);
+	m_boundTextures[0] = res->glTexture;
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	if (res.compressed)
+	if (res->compressed)
 	{
 		const size_t dataSize = static_cast<size_t>(rowPitch) * rowCount;
-		glCompressedTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(mipLevel), res.internalFormat,
+		glCompressedTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(mipLevel), res->internalFormat,
 			static_cast<GLsizei>(width), static_cast<GLsizei>(height), 0,
 			static_cast<GLsizei>(dataSize), data);
 	}
@@ -981,7 +1045,7 @@ bool WebGLBackend::uploadTextureMip(
 	{
 		glTexSubImage2D(GL_TEXTURE_2D, static_cast<GLint>(mipLevel), 0, 0,
 			static_cast<GLsizei>(width), static_cast<GLsizei>(height),
-			res.glFormat, res.glType, data);
+			res->glFormat, res->glType, data);
 	}
 	glBindTexture(GL_TEXTURE_2D, 0);
 	m_boundTextures[0] = 0u;
@@ -1001,8 +1065,8 @@ bool WebGLBackend::copyTexture(
 	{
 		return false;
 	}
-	const auto dstIt = m_textures.find(dst);
-	if (dstIt == m_textures.end() || !dstIt->second.glTexture || dstMip >= dstIt->second.mipLevels || dstIt->second.compressed)
+	const TextureResource *dstRes = findTexture(dst);
+	if (!dstRes || !dstRes->glTexture || dstMip >= dstRes->mipLevels || dstRes->compressed)
 	{
 		return false;
 	}
@@ -1012,15 +1076,15 @@ bool WebGLBackend::copyTexture(
 	GLuint readFbo = 0u;
 	if (src != RHI::kInvalidTexture)
 	{
-		const auto srcIt = m_textures.find(src);
-		if (srcIt == m_textures.end() || !srcIt->second.glTexture || srcMip >= srcIt->second.mipLevels || srcIt->second.compressed)
+		const TextureResource *srcRes = findTexture(src);
+		if (!srcRes || !srcRes->glTexture || srcMip >= srcRes->mipLevels || srcRes->compressed)
 		{
 			return false;
 		}
-		srcW = (std::max)(1u, srcIt->second.width >> srcMip);
-		srcH = (std::max)(1u, srcIt->second.height >> srcMip);
+		srcW = (std::max)(1u, srcRes->width >> srcMip);
+		srcH = (std::max)(1u, srcRes->height >> srcMip);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, m_copySrcFbo);
-		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcIt->second.glTexture, static_cast<GLint>(srcMip));
+		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcRes->glTexture, static_cast<GLint>(srcMip));
 		readFbo = m_copySrcFbo;
 	}
 	else
@@ -1028,8 +1092,8 @@ bool WebGLBackend::copyTexture(
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, m_msaaFbo ? m_msaaFbo : 0u);
 	}
 
-	const uint32_t dstW = (std::max)(1u, dstIt->second.width >> dstMip);
-	const uint32_t dstH = (std::max)(1u, dstIt->second.height >> dstMip);
+	const uint32_t dstW = (std::max)(1u, dstRes->width >> dstMip);
+	const uint32_t dstH = (std::max)(1u, dstRes->height >> dstMip);
 	const uint32_t left = srcRect ? (std::min)(srcRect->left, srcW) : 0u;
 	const uint32_t top = srcRect ? (std::min)(srcRect->top, srcH) : 0u;
 	const uint32_t right = srcRect ? (std::min)(srcRect->right, srcW) : srcW;
@@ -1048,7 +1112,7 @@ bool WebGLBackend::copyTexture(
 	}
 
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_copyDstFbo);
-	glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstIt->second.glTexture, static_cast<GLint>(dstMip));
+	glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstRes->glTexture, static_cast<GLint>(dstMip));
 
 	if (src == RHI::kInvalidTexture)
 	{
@@ -1092,15 +1156,15 @@ bool WebGLBackend::readbackTexture(
 
 	if (src != RHI::kInvalidTexture)
 	{
-		const auto it = m_textures.find(src);
-		if (it == m_textures.end() || !it->second.glTexture || srcMip >= it->second.mipLevels || it->second.compressed)
+		const TextureResource *srcRes = findTexture(src);
+		if (!srcRes || !srcRes->glTexture || srcMip >= srcRes->mipLevels || srcRes->compressed)
 		{
 			return false;
 		}
-		srcW = (std::max)(1u, it->second.width >> srcMip);
-		srcH = (std::max)(1u, it->second.height >> srcMip);
+		srcW = (std::max)(1u, srcRes->width >> srcMip);
+		srcH = (std::max)(1u, srcRes->height >> srcMip);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, m_copySrcFbo);
-		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, it->second.glTexture, static_cast<GLint>(srcMip));
+		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcRes->glTexture, static_cast<GLint>(srcMip));
 	}
 	else
 	{
@@ -1413,10 +1477,10 @@ void WebGLBackend::applyDrawBindings(const RHI::GfxDrawBindings &bindings, uint3
 		GLuint tex = m_whiteTexture;
 		if (bindings.textures[stage] != RHI::kInvalidTexture)
 		{
-			const auto it = m_textures.find(bindings.textures[stage]);
-			if (it != m_textures.end() && it->second.glTexture)
+			const TextureResource *texRes = findTexture(bindings.textures[stage]);
+			if (texRes && texRes->glTexture)
 			{
-				tex = it->second.glTexture;
+				tex = texRes->glTexture;
 			}
 			const uint32_t sampler = getOrCreateSampler(bindings.samplers[stage]);
 			if (m_boundSamplers[stage] != sampler)
@@ -1442,13 +1506,22 @@ void WebGLBackend::applyDrawBindings(const RHI::GfxDrawBindings &bindings, uint3
 		m_boundTextures[4] = lutTex;
 	}
 
-	const WebGLCombinerUniformBlock combinerBlock = packWebGLCombinerUniformBlock(bindings, useGamma);
-	if (!m_hasLastCombinerBlock || std::memcmp(&combinerBlock, &m_lastCombinerBlock, sizeof(combinerBlock)) != 0)
+	const bool combinerVersionSkip = (m_hasLastCombinerBlock &&
+		bindings.combinerVersion != 0u &&
+		bindings.combinerVersion == m_lastCombinerVersion &&
+		useGamma == m_lastCombinerGamma);
+	if (!combinerVersionSkip)
 	{
-		glBindBuffer(GL_UNIFORM_BUFFER, m_psUbo);
-		glBufferData(GL_UNIFORM_BUFFER, sizeof(combinerBlock), &combinerBlock, GL_STREAM_DRAW);
-		m_lastCombinerBlock = combinerBlock;
-		m_hasLastCombinerBlock = true;
+		const WebGLCombinerUniformBlock combinerBlock = packWebGLCombinerUniformBlock(bindings, useGamma);
+		if (!m_hasLastCombinerBlock || std::memcmp(&combinerBlock, &m_lastCombinerBlock, sizeof(combinerBlock)) != 0)
+		{
+			glBindBuffer(GL_UNIFORM_BUFFER, m_psUbo);
+			glBufferData(GL_UNIFORM_BUFFER, sizeof(combinerBlock), &combinerBlock, GL_STREAM_DRAW);
+			m_lastCombinerBlock = combinerBlock;
+			m_hasLastCombinerBlock = true;
+		}
+		m_lastCombinerVersion = bindings.combinerVersion;
+		m_lastCombinerGamma = useGamma;
 	}
 
 	if (bindings.pixelShader != RHI::kInvalidPixelShader)
@@ -1618,29 +1691,29 @@ bool WebGLBackend::beginPass(
 	{
 		if (isOffscreen)
 		{
-			const auto colorIt = m_textures.find(target.colorTexture);
-			if (colorIt == m_textures.end() || !colorIt->second.glTexture)
+			const TextureResource *colorRes = findTexture(target.colorTexture);
+			if (!colorRes || !colorRes->glTexture)
 			{
 				return false;
 			}
-			m_targetWidth = (std::max)(1u, colorIt->second.width >> target.colorMipLevel);
-			m_targetHeight = (std::max)(1u, colorIt->second.height >> target.colorMipLevel);
+			m_targetWidth = (std::max)(1u, colorRes->width >> target.colorMipLevel);
+			m_targetHeight = (std::max)(1u, colorRes->height >> target.colorMipLevel);
 			glBindFramebuffer(GL_FRAMEBUFFER, m_offscreenFbo);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-				colorIt->second.glTexture, static_cast<GLint>(target.colorMipLevel));
+				colorRes->glTexture, static_cast<GLint>(target.colorMipLevel));
 
 			bool depthBound = false;
 			if (target.depthTexture != RHI::kInvalidTexture)
 			{
-				const auto depthIt = m_textures.find(target.depthTexture);
-				if (depthIt != m_textures.end() && depthIt->second.glTexture)
+				const TextureResource *depthRes = findTexture(target.depthTexture);
+				if (depthRes && depthRes->glTexture)
 				{
-					const uint32_t dw = (std::max)(1u, depthIt->second.width >> target.depthMipLevel);
-					const uint32_t dh = (std::max)(1u, depthIt->second.height >> target.depthMipLevel);
+					const uint32_t dw = (std::max)(1u, depthRes->width >> target.depthMipLevel);
+					const uint32_t dh = (std::max)(1u, depthRes->height >> target.depthMipLevel);
 					if (dw >= m_targetWidth && dh >= m_targetHeight)
 					{
 						glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
-							depthIt->second.glTexture, static_cast<GLint>(target.depthMipLevel));
+							depthRes->glTexture, static_cast<GLint>(target.depthMipLevel));
 						depthBound = true;
 					}
 				}
@@ -1797,30 +1870,47 @@ RHI::BufferHandle WebGLBackend::createBuffer(const RHI::GfxBufferDesc &desc)
 	glBufferData(target, static_cast<GLsizeiptr>(desc.sizeBytes), nullptr, usage);
 	glBindBuffer(target, 0);
 
-	const RHI::BufferHandle handle = m_nextBufferHandle++;
-	m_buffers.emplace(handle, BufferResource{ buf, desc, desc.sizeBytes });
+	if (m_bufferSlots.empty())
+	{
+		m_bufferSlots.emplace_back();
+	}
+	RHI::BufferHandle handle = RHI::kInvalidBuffer;
+	if (!m_freeBufferSlots.empty())
+	{
+		handle = m_freeBufferSlots.back();
+		m_freeBufferSlots.pop_back();
+	}
+	else
+	{
+		handle = static_cast<RHI::BufferHandle>(m_bufferSlots.size());
+		m_bufferSlots.emplace_back();
+	}
+	m_bufferSlots[handle].alive = true;
+	m_bufferSlots[handle].resource = BufferResource{ buf, desc, desc.sizeBytes };
 	return handle;
 }
 
 void WebGLBackend::destroyBuffer(RHI::BufferHandle handle)
 {
-	const auto it = m_buffers.find(handle);
-	if (it == m_buffers.end())
+	BufferResource *res = findBuffer(handle);
+	if (!res)
 	{
 		return;
 	}
-	if (it->second.glBuffer)
+	if (res->glBuffer)
 	{
-		const uint32_t glBuf = it->second.glBuffer;
+		const uint32_t glBuf = res->glBuffer;
 		if (m_boundArrayBuffer == glBuf) m_boundArrayBuffer = 0u;
 		if (m_gpuVaoBoundIbo == glBuf) m_gpuVaoBoundIbo = 0u;
 		for (auto &attr : m_gpuVaoAttribs)
 		{
 			if (attr.vbGl == glBuf) attr.valid = false;
 		}
-		glDeleteBuffers(1, &it->second.glBuffer);
+		glDeleteBuffers(1, &res->glBuffer);
 	}
-	m_buffers.erase(it);
+	*res = BufferResource{};
+	m_bufferSlots[handle].alive = false;
+	m_freeBufferSlots.push_back(handle);
 }
 
 bool WebGLBackend::updateBuffer(
@@ -1830,12 +1920,12 @@ bool WebGLBackend::updateBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	const auto it = m_buffers.find(handle);
-	if (it == m_buffers.end() || !it->second.glBuffer || !data || !sizeBytes)
+	BufferResource *resPtr = findBuffer(handle);
+	if (!resPtr || !resPtr->glBuffer || !data || !sizeBytes)
 	{
 		return false;
 	}
-	BufferResource &res = it->second;
+	BufferResource &res = *resPtr;
 	if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
 	{
 		return false;
@@ -1936,8 +2026,8 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		return false;
 	}
-	const auto vbIt = m_buffers.find(draw.vertexBuffer);
-	if (vbIt == m_buffers.end() || !vbIt->second.glBuffer)
+	const BufferResource *vbRes = findBuffer(draw.vertexBuffer);
+	if (!vbRes || !vbRes->glBuffer)
 	{
 		return false;
 	}
@@ -1947,13 +2037,13 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	uint32_t ibScratchOffset = 0u;
 	if (indexed)
 	{
-		const auto ibIt = m_buffers.find(draw.indexBuffer);
-		if (ibIt == m_buffers.end() || !ibIt->second.glBuffer)
+		const BufferResource *ibRes = findBuffer(draw.indexBuffer);
+		if (!ibRes || !ibRes->glBuffer)
 		{
 			return false;
 		}
-		ibGl = ibIt->second.usingScratch ? ibIt->second.scratchGlBuffer : ibIt->second.glBuffer;
-		ibScratchOffset = ibIt->second.usingScratch ? ibIt->second.scratchOffset : 0u;
+		ibGl = ibRes->usingScratch ? ibRes->scratchGlBuffer : ibRes->glBuffer;
+		ibScratchOffset = ibRes->usingScratch ? ibRes->scratchOffset : 0u;
 	}
 
 	const auto vsIt = (draw.vertexShader != RHI::kInvalidVertexShader)
@@ -1962,6 +2052,10 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	const bool usingCustomVs = (vsIt != m_vertexShaders.end());
 
 	int32_t flipYLoc = -1;
+	if (!draw.vertexUniforms)
+	{
+		return false;
+	}
 	const uint32_t program = getOrCreateProgram(
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
@@ -1990,8 +2084,8 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				}
 			}
 		}
-		std::memcpy(vsCustom.viewport, draw.vertexUniforms.viewport, sizeof(vsCustom.viewport));
-		vsCustom.flags[0] = draw.vertexUniforms.fogEnable;
+		std::memcpy(vsCustom.viewport, draw.vertexUniforms->viewport, sizeof(vsCustom.viewport));
+		vsCustom.flags[0] = draw.vertexUniforms->fogEnable;
 		vsCustom.extraParams[0] = flipY ? -1.0f : 1.0f;
 		vsCustom.extraParams[1] = static_cast<float>(m_targetWidth);
 		vsCustom.extraParams[2] = static_cast<float>(m_targetHeight);
@@ -2008,14 +2102,14 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
 		const bool versionSkip = (m_hasLastVertexBlock &&
-			draw.vertexUniforms.version != 0u &&
-			draw.vertexUniforms.version == m_lastVertexUniformVersion &&
+			draw.vertexUniforms->version != 0u &&
+			draw.vertexUniforms->version == m_lastVertexUniformVersion &&
 			fvfFlags == m_lastVertexFvfFlags &&
 			flipY == m_lastVertexFlipY);
 		if (!versionSkip)
 		{
 			const WebGLVertexUniformBlock vsBlock = packWebGLVertexUniformBlock(
-				draw.vertexUniforms,
+				*draw.vertexUniforms,
 				fvfFlags,
 				flipY,
 				static_cast<float>(m_targetWidth),
@@ -2027,7 +2121,7 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 				m_lastVertexBlock = vsBlock;
 				m_hasLastVertexBlock = true;
 			}
-			m_lastVertexUniformVersion = draw.vertexUniforms.version;
+			m_lastVertexUniformVersion = draw.vertexUniforms->version;
 			m_lastVertexFvfFlags = fvfFlags;
 			m_lastVertexFlipY = flipY;
 		}
@@ -2038,8 +2132,8 @@ bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		glBindVertexArray(m_gpuVao);
 		m_boundVao = m_gpuVao;
 	}
-	const uint32_t vbGl = vbIt->second.usingScratch ? vbIt->second.scratchGlBuffer : vbIt->second.glBuffer;
-	const uint32_t vbScratchOffset = vbIt->second.usingScratch ? vbIt->second.scratchOffset : 0u;
+	const uint32_t vbGl = vbRes->usingScratch ? vbRes->scratchGlBuffer : vbRes->glBuffer;
+	const uint32_t vbScratchOffset = vbRes->usingScratch ? vbRes->scratchOffset : 0u;
 
 	// WebGL2 lacks glDrawElementsBaseVertex: fold baseVertex * stride directly into attribute byte offsets.
 	const size_t stride = draw.vertexLayout.stride ? static_cast<size_t>(draw.vertexLayout.stride) : 16u;

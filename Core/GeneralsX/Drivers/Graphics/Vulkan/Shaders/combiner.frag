@@ -7,10 +7,10 @@ layout(location = 3) in vec2 v_uv2;
 layout(location = 4) in vec2 v_uv3;
 layout(location = 5) in float v_fog;
 
-layout(set = 0, binding = 2) uniform sampler2D u_tex0;
-layout(set = 0, binding = 3) uniform sampler2D u_tex1;
-layout(set = 0, binding = 4) uniform sampler2D u_tex2;
-layout(set = 0, binding = 5) uniform sampler2D u_tex3;
+layout(set = 1, binding = 0) uniform sampler2D u_tex0;
+layout(set = 1, binding = 1) uniform sampler2D u_tex1;
+layout(set = 1, binding = 2) uniform sampler2D u_tex2;
+layout(set = 1, binding = 3) uniform sampler2D u_tex3;
 
 // Matches RHI::GfxCombinerUniforms (160 bytes) strictly in std140
 layout(set = 0, binding = 1, std140) uniform CombinerUniforms

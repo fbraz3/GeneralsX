@@ -115,6 +115,7 @@ struct VulkanFunctions
 	PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool = nullptr;
 	PFN_vkResetDescriptorPool vkResetDescriptorPool = nullptr;
 	PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets = nullptr;
+	PFN_vkFreeDescriptorSets vkFreeDescriptorSets = nullptr;
 	PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets = nullptr;
 	PFN_vkCreatePipelineLayout vkCreatePipelineLayout = nullptr;
 	PFN_vkDestroyPipelineLayout vkDestroyPipelineLayout = nullptr;
@@ -126,6 +127,7 @@ struct VulkanFunctions
 	PFN_vkDestroyPipeline vkDestroyPipeline = nullptr;
 	PFN_vkCreatePipelineCache vkCreatePipelineCache = nullptr;
 	PFN_vkDestroyPipelineCache vkDestroyPipelineCache = nullptr;
+	PFN_vkGetPipelineCacheData vkGetPipelineCacheData = nullptr;
 	PFN_vkCmdBeginRenderPass vkCmdBeginRenderPass = nullptr;
 	PFN_vkCmdEndRenderPass vkCmdEndRenderPass = nullptr;
 	PFN_vkCmdClearAttachments vkCmdClearAttachments = nullptr;

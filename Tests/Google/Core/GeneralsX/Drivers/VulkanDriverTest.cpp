@@ -24,6 +24,7 @@
 #include "VulkanShaders.h"
 #endif
 
+#include <algorithm>
 #include <cstring>
 
 namespace

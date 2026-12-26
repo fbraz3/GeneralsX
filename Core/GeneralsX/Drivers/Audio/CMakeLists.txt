@@ -7,6 +7,10 @@ target_include_directories(corei_audio_driver_public INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/Include
 )
 
+target_link_libraries(corei_audio_driver_public INTERFACE
+    core_gx_perf_stats
+)
+
 target_sources(corei_audio_driver_private INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/Include/AudioDriver/AudioDriver.h
     ${CMAKE_CURRENT_SOURCE_DIR}/Include/AudioDriver/IAudioStream.h

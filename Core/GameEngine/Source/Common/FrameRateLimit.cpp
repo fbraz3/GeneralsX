@@ -24,6 +24,21 @@
 #ifndef _WIN32
 #include <time.h>    // nanosleep
 #endif
+#if defined(__i386__) || defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
+static inline void cpuSpinRelax()
+{
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Yield CPU pipeline during frame limiter spin wait.
+#if defined(_WIN32)
+	YieldProcessor();
+#elif defined(__i386__) || defined(__x86_64__)
+	_mm_pause();
+#elif defined(__aarch64__)
+	__asm__ __volatile__("yield");
+#endif
+}
 
 FrameRateLimit::FrameRateLimit()
 {
@@ -69,7 +84,8 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	QueryPerformanceCounter(&tick);
 	double elapsedSeconds = static_cast<double>(tick.QuadPart - m_start) / m_freq;
 	const double targetSeconds = 1.0 / maxFps;
-	const double sleepSeconds = targetSeconds - elapsedSeconds - 0.002; // leave ~2ms for spin wait
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Tighten Windows spin-wait margin from 2.0 ms to 1.0 ms.
+	const double sleepSeconds = targetSeconds - elapsedSeconds - 0.001;
 
 	if (sleepSeconds > 0.0)
 	{
@@ -81,6 +97,7 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	// Busy wait for remaining time
 	do
 	{
+		cpuSpinRelax();
 		QueryPerformanceCounter(&tick);
 		elapsedSeconds = static_cast<double>(tick.QuadPart - m_start) / m_freq;
 	}
@@ -92,7 +109,8 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	Int64 tickValue = Platform::GetMonotonicNanoseconds();
 	double elapsedSeconds = static_cast<double>(tickValue - m_start) / static_cast<double>(m_freq);
 	const double targetSeconds = 1.0 / maxFps;
-	const double sleepSeconds = targetSeconds - elapsedSeconds - 0.002; // leave ~2ms for spin wait
+	// GeneralsX @performance Mr. Meeseeks 24/12/2026 Tighten POSIX spin-wait margin from 2.0 ms to 0.5 ms.
+	const double sleepSeconds = targetSeconds - elapsedSeconds - 0.0005;
 
 	if (sleepSeconds > 0.0)
 	{
@@ -106,6 +124,7 @@ Real FrameRateLimit::wait(UnsignedInt maxFps)
 	// Busy wait for remaining time
 	do
 	{
+		cpuSpinRelax();
 		tickValue = Platform::GetMonotonicNanoseconds();
 		elapsedSeconds = static_cast<double>(tickValue - m_start) / static_cast<double>(m_freq);
 	}

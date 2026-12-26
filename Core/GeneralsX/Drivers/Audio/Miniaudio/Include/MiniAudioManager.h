@@ -29,6 +29,13 @@
 #include "Common/AudioEventRTS.h"
 #include "Common/GameAudio.h"
 #include <miniaudio.h>
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 class DynamicAudioEventRTS;
 
@@ -51,10 +58,21 @@ enum PlayingAudioType
 	PAT_INVALID
 };
 
+// GeneralsX @performance Mr. Meeseeks 24/12/2026 Shared decoded PCM buffer for zero-copy LRU caching
+struct CachedPcmSample
+{
+	std::vector<uint8_t> pcmData;
+	ma_format format = ma_format_unknown;
+	ma_uint32 channels = 0;
+	ma_uint32 sampleRate = 0;
+	ma_uint64 frameCount = 0;
+};
+
 struct PlayingAudio
 {
 	ma_sound* m_sound;
 	ma_audio_buffer* m_audioBuffer;
+	std::shared_ptr<CachedPcmSample> m_cachedPcm;
 	MiniAudioMusicStream *m_musicStream = nullptr;
 	PlayingAudioType m_type;
 	RefCountPtr<DynamicAudioEventRTS> m_audioEventRTS;
@@ -201,6 +219,10 @@ protected:
 	PlayingAudio *allocatePlayingAudio(void);
 	void releaseMiniAudioHandles(PlayingAudio *release);
 	void releasePlayingAudio(PlayingAudio *release);
+#ifdef RTS_HAS_FFMPEG
+	ma_audio_buffer *acquireAudioBuffer(const AsciiString &fileToPlay, Bool allowCache, std::shared_ptr<CachedPcmSample> &outSample);
+	void clearPcmCache(void);
+#endif
 
 	void stopAllAudioImmediately(void);
 	void freeAllMiniAudioHandles(void);
@@ -242,6 +264,14 @@ protected:
 	// This stuff should be cleaned up during the next update cycle. This includes updating counts
 	// in the sound engine
 	std::list<PlayingAudio *> m_stoppedAudio;
+#if defined(RTS_HAS_FFMPEG)
+	static constexpr size_t kMaxPcmCacheBytes = 64u * 1024u * 1024u;
+	static constexpr size_t kMaxCacheableSampleBytes = 4u * 1024u * 1024u;
+	using PcmCacheEntry = std::pair<std::string, std::shared_ptr<CachedPcmSample>>;
+	std::list<PcmCacheEntry> m_pcmCacheLru;
+	std::unordered_map<std::string, std::list<PcmCacheEntry>::iterator> m_pcmCacheMap;
+	size_t m_pcmCacheBytes = 0u;
+#endif
 #if defined(RTS_HAS_FFMPEG) && !defined(__EMSCRIPTEN__)
 	std::list<MiniAudioMusicStream *> m_retiringMusic;
 #endif
