@@ -157,17 +157,35 @@ GeneralsX received a major rendering, audio, memory, and build-time optimization
 > Runbook: [PLAN-023_WAVE5A_LINUX_RUNBOOK.md](../planning/PLAN-023_WAVE5A_LINUX_RUNBOOK.md)
 > Captured in `generalsx/linux-builder:latest` (ThinLTO), `linux_2p_vanilla_map.rep`, `1×` speed, 45s window. Host `graphics_driver_test`: **`40/40 PASSED`** (`1.59 s` vs `6.22 s` baseline).
 
-| Backend (GPU) | Phase | FPS | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | Per-draw | `pass_breaks` | `present_ms` | OOS |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Vulkan** (Radeon 540X dGPU) | Before (`125.5` d/f) | — *(wait mixed in)* | `1980.03 ms` (`pb=19`) | `46.19 ms` (`pb=98`) | `48.64 ms` avg (`48.86` med) | — *(wait mixed in)* | `22.60/s` (max `25`) | `0.22 ms` | `0` |
-| **Vulkan** (Radeon 540X dGPU) | After Cold (`315.3` d/f) | **`59.8`** | `642.71 ms` (`pb=0`) | `4.31 ms` (`pb=2`) | **`2.43 ms` avg (`2.39` med)** | **`7.7 µs/draw`** | **`0.30/s`** | `13.08 ms` | `0` |
-| **Vulkan** (Radeon 540X dGPU) | After Warm (`316.0` d/f) | **`59.8`** | **`585.32 ms`** (`pb=0`, `−70.4%`) | **`4.20 ms`** (`pb=2`, `−90.9%`) | **`2.35 ms` avg (`2.16` med)** | **`7.4 µs/draw`** | **`0.28/s`** (`−98.8%`) | `13.57 ms` | `0` |
-| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | Before (`127.7` d/f) | `423` *(uncapped)* | `838.16 ms` | `3.00 ms` | `1.50 ms` avg (`1.53` med) | `11.7 µs/draw` | `0.00/s` | `0.41 ms` | `0` |
-| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | After (`317.6` d/f) | **`59.4`** | **`519.52 ms`** (`−38.0%`) | `6.17 ms` | **`2.78 ms` avg (`2.82` med)** | **`8.8 µs/draw`** (`−25%`) | **`0.00/s`** | `13.21 ms` | `0` |
-| **DXVK** (Radeon 540X dGPU) | Before (`118.5` d/f) | `20` | `70.44 ms` | `8.12 ms` | `1.40 ms` avg (`1.42` med) | `11.8 µs/draw` | `0.00/s` | `47.29 ms` | `0` |
+### Test Hardware & Software Environment (Linux x86_64)
 
-- **Vulkan Memory Sub-Allocator**: **`2,092`** sub-allocations packed into **`18` `vkAllocateMemory` calls** (**-99.1%**). `VkPipelineCache` on disk: `vk_pipeline_cache_1002_6987_06802004.bin` (`111K`).
-- **Determinism Note**: `macos_2p_vanilla_map.rep` hit a pre-existing baseline CRC mismatch at frame 100 on Linux (tracked separately outside Wave 5A); `linux_2p_vanilla_map.rep` ran with **`0` Out of Sync** across all drivers.
+| Component | Specification |
+|---|---|
+| **CPU** | AMD Ryzen 5 3500U with Radeon Vega Mobile Gfx (4 cores / 8 threads, `x86_64`) |
+| **Memory** | 9.1 GiB OS-visible RAM (~2 GiB UMA carved out for Vega 8 iGPU) |
+| **iGPU** | AMD Radeon Vega 8 Graphics (`0x1002:0x15d8`, Mesa `radeonsi` / ACO OpenGL 4.6 & `RADV RAVEN` Vulkan `1.4.354`) |
+| **dGPU** | AMD Radeon 540X Series (`0x1002:0x6987`, Mesa `RADV POLARIS12` Vulkan `1.4.354` — used by Vulkan & DXVK) |
+| **Display / Session** | 1366×768 built-in panel (windowed 1280×720), KDE Plasma on Wayland (`XDG_SESSION_TYPE=wayland`) |
+| **Operating System** | Ubuntu 26.04.1 LTS (`Linux 7.0.0-48-generic`) |
+| **Graphics Stack** | Mesa `26.2.4-1ubuntu1~26.04.1` (`mesa-vulkan-drivers` / `libgl1-mesa-dri`), DXVK v2.6 (SDL3 WSI) |
+| **Compiler / Build** | GCC `15.2.0` (`generalsx/linux-builder:latest`, `linux64-deploy` `Release`, `-O3`, ThinLTO `RTS_BUILD_OPTION_LTO=ON`, `-ffp-contract=off`) |
+| **Workload** | `linux_2p_vanilla_map.rep` (`1×` speed, VSync / 60 FPS cap, 45s capture, `-perfStats` CSV telemetry) |
+
+### Benchmark Table (Radeon 540X dGPU & Vega 8 iGPU, VSync / 60 FPS Cap)
+
+| Backend (GPU) | Phase | FPS | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | `p95` | Per-draw | `pass_breaks` | `present_ms` | `logic_ms` | OOS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Vulkan** (Radeon 540X dGPU) | Before (`125.5` d/f) | `20.0` *(Wayland occluded)* | `1980.03 ms` (`pb=19`) | `46.19 ms` (`pb=98`) | `48.64 ms` avg (`48.86` med) | `49.29 ms` | — *(wait mixed in)* | `22.60/s` (max `25`) | `0.22 ms` | `0.39 ms` | `0` |
+| **Vulkan** (Radeon 540X dGPU) | **After Cold** (`315.3` d/f) | **`59.8`** | `642.71 ms` (`pb=0`) | `4.31 ms` (`pb=2`) | **`2.43 ms` avg (`2.39` med)** | **`2.81 ms`** | **`7.7 µs/draw`** | **`0.30/s`** (max `6`) | `13.08 ms` | `0.24 ms` | `0` |
+| **Vulkan** (Radeon 540X dGPU) | **After Warm** (`316.0` d/f) | **`59.8`** | **`585.32 ms`** (`pb=0`, `−70.4%`) | **`4.20 ms`** (`pb=2`, `−90.9%`) | **`2.35 ms` avg (`2.16` med)** | **`2.94 ms`** | **`7.4 µs/draw`** | **`0.28/s`** (`−98.8%`) | `13.57 ms` | `0.22 ms` | `0` |
+| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | Before (`127.7` d/f) | `422.7` *(Wayland uncapped)* | `838.16 ms` | `3.00 ms` | `1.50 ms` avg (`1.53` med) | `1.62 ms` | `11.7 µs/draw` | `0.00/s` | `0.41 ms` | `0.04 ms` | `0` |
+| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | **After** (`317.6` d/f) | **`59.4`** | **`519.52 ms`** (`−38.0%`) | `6.17 ms` | **`2.78 ms` avg (`2.82` med)** | **`3.25 ms`** | **`8.8 µs/draw`** (`−25%`) | **`0.00/s`** | `13.21 ms` | `0.25 ms` | `0` |
+| **DXVK** (Radeon 540X dGPU) | Baseline (`118.5` d/f) | `20.0` *(Wayland occluded)* | `70.44 ms` | `8.12 ms` | `1.40 ms` avg (`1.42` med) | `1.63 ms` | `11.8 µs/draw` | `0.00/s` | `47.29 ms` | `0.42 ms` | `0` |
+
+- **Wayland Presentation & VSync Note**: During the `Before` captures, KDE Wayland occlusion throttling clamped Vulkan/DXVK to **`20.0 FPS`** (`present_ms = 47.29 ms` on DXVK; pre-A1 fence/acquire wait mixed into `r-p = 48.64 ms` on Vulkan) while Mesa EGL left OpenGL uncapped at **`422.7 FPS`** (`present_ms = 0.41 ms`) at `118–128` draws/frame. Focused `After` captures locked cleanly at **`59.4–59.8 FPS`** via default VSync (`SDL_GL_SetSwapInterval(1)` / `VK_PRESENT_MODE_FIFO_KHR`, `present_ms = 13.08–13.57 ms`) at `315–318` draws/frame (~2.5× higher draw load). Normalized per-draw CPU cost (`µs/draw`) isolates true backend speedup (**`7.4 µs/draw`** Vulkan warm and **`8.8 µs/draw`** OpenGL vs **`11.8 µs/draw`** DXVK baseline).
+- **Vulkan Memory Sub-Allocator & Pipeline Cache**: **`2,092`** sub-allocations packed into **`18` `vkAllocateMemory` calls** (**−99.1%**, `3` active slab blocks). `VkPipelineCache` persisted to `~/.local/share/GeneralsX/ShaderCache/vk_pipeline_cache_1002_6987_06802004.bin` (`111K`), reducing cold→warm `w1` load by **`−57.4 ms`** (`642.71 ms` → `585.32 ms`) and `w1 logic` by **`−241.6 ms`** (`3859.56 ms` → `3617.96 ms`).
+- **Same-Laptop Cross-OS Comparison (Linux vs Windows x64)**: On this identical dual-AMD laptop (`Ryzen 5 3500U` / `Vega 8` / `Radeon 540X`), native Linux Vulkan (**`7.4 µs/draw`**) matches native Windows D3D11 (**`7.34 µs/draw`**) on the discrete `Radeon 540X` for `linux_2p_vanilla_map.rep`.
+- **Determinism & Build Parity**: `linux_2p_vanilla_map.rep` ran with **`0` Out of Sync** across all drivers; `macos_2p_vanilla_map.rep` hit a pre-existing baseline CRC mismatch at frame 100 on Linux (tracked separately outside Wave 5A). Dual-game ThinLTO builds (`z_generals` and `g_generals`) built and deployed cleanly.
 
 ---
 
