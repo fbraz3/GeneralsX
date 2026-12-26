@@ -196,15 +196,30 @@ Requires target hardware outside the macOS dev environment.
 ### 5B. Windows x64 (`win64`) — D3D11 & `d3d8to9`
 > **Execution Runbook**: [PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md](PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md) (self-contained Windows setup, line anchors, implementation checklist, and CSV benchmarking script).
 
-- [ ] **Baseline validation**: Run `-perfStats` replays comparing `d3d11` vs `d3d8to9` on Windows hardware.
-- [ ] **D3D11 (`Core/GeneralsX/Drivers/Graphics/D3D11/Source/D3D11Backend.cpp`)**:
-  - Cache `IASetVertexBuffers` (slots 0 & 1) and `IASetIndexBuffer` to skip redundant binds.
-  - Add `memcmp`/dirty skip for `vsCustomConstCB` (matching `psCB` / `psConstCB`).
-  - Eliminate full-buffer `res.shadow` copy on partial Dynamic `Default` updates and `shrink_to_fit()` heap churn on `Discard`.
-  - Avoid unconditional `PSSetShaderResources(0, 4, nullSrvs)` on every `beginPass` when no RTV/SRV hazard exists.
-  - Replace full 3,800-entry `trimStateCache` wipe with incremental/LRU eviction.
-  - Adopt `combinerVersion` cache and O(1) flat vector handle tables.
-- [ ] **`d3d8to9`**: Validate `PerfStats` telemetry, VSync/frame pacing behavior, and post-process/shadow overhead.
+- [x] **Baseline validation**: Configured `win64` with `RTS_BUILD_OPTION_LTO=ON` + `RTS_BUILD_OPTION_TESTS=ON` (MSVC 14.44 ThinLTO `/LTCG` + `/Ob2` + `/fp:precise`). Captured 55s 1x replays on AMD Radeon Vega 8 iGPU across `d3d11` and `d3d8to9` for both `linux_2p_vanilla_map.rep` and `macos_2p_vanilla_map.rep` (System32 DLL paths confirmed, **0 Out of Sync**, **0 pass breaks**). Confirmed `D3D11Backend::present()` does not double-count `present_ms` and verified `ShowFPS` / Low-End Hardware Preset symbols in both executables.
+- [x] **D3D11 (`Core/GeneralsX/Drivers/Graphics/D3D11/`)**:
+  - **A1**: Cached `IASetVertexBuffers` (slots 0 & 1, binding `dummyAttrVB` once via `vb1Changed`) and `IASetIndexBuffer` with pointer-reuse invalidation in `ensureDynamicBuffer()` and `destroyBuffer()`.
+  - **A2**: Bound immutable CB pointers (`vsCB`, `vsCustomConstCB`, `psCB`, `psConstCB`) once per device init/reset in `resetCachedState()` and added `std::memcmp` dirty skip for `vsCustomConstCB` in `drawGpuBuffers()`.
+  - **A3**: Adopted `GfxDrawBindings::combinerVersion` cache (preserving `0u` memcmp fallback), cached `defaultSampler` for unbound texture stages, and added direct-in-place `packD3D11VertexUniformBlockInto()` skipping unused matrices/materials/lights for `XYZRHW` and unlit draws (preserving `lightFlags[2] = normalizeNormals` and active clip planes/tex matrices).
+  - **A4**: Replaced `std::unordered_map` texture/buffer stores with O(1) 1-indexed flat vector handle tables (`textureSlots`/`bufferSlots` + free lists).
+  - **A5**: Added `shadowValid` flag, removed `res.shadow.clear(); res.shadow.shrink_to_fit();` churn on `Discard`, and skipped shadow mirroring on `Discard` updates.
+  - **A6**: Guarded `PSSetShaderResources` hazard unbinding in `beginPass()` to only clear slots colliding with the incoming RTV/DSV (zero unbinds when targeting the swapchain backbuffer).
+  - **A7**: Replaced full 3,800-entry `trimStateCache()` wipe with incremental `evictOldestHalfStateCache()` (LRU tick via `std::nth_element`) strictly preserving currently bound state objects.
+- [x] **`d3d8to9`**: Validated `PerfStats` telemetry (`present_ms`, `dx8_draws`, `frame_ms`), 60 FPS pacing, and **0 Out of Sync** parity on both `linux_2p_vanilla_map.rep` and `macos_2p_vanilla_map.rep`.
+- [x] **Unit test & dual-game build fixes**: Added `PacksVertexUniformBlockIntoSkipsUnusedFieldsAndPreservesRequired` in `Tests/Google/Core/GeneralsX/Drivers/D3D11DriverTest.cpp` and switched `D3D8FrontendTest.PerfStatsDisabledNoOpAndCsvOutput` from hardcoded `/tmp/...` to `std::filesystem::temp_directory_path()`.
+- **Verified Windows Results (AMD Radeon Vega 8 iGPU, `win64` RelWithDebInfo + ThinLTO, 1x speed, 55s capture)**:
+
+  | Replay | Backend | Phase | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | `p95` | Per-draw | `pass_breaks` | `present_ms` | `logic_ms` | OOS |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | `linux_2p_vanilla_map.rep` | **D3D11** | Before (`187.2` d/f, `60.0 FPS`) | `509.00 ms` | `2.88 ms` | `1.016 ms` avg (`0.998` med) | `1.129 ms` | `5.43 µs/draw` | `0.00/s` | `15.08 ms` | `0.17 ms` | `0` |
+  | `linux_2p_vanilla_map.rep` | **D3D11** | **After** (`188.4` d/f, `59.9 FPS`) | `530.86 ms` | `4.01 ms` | **`0.958 ms` avg (`0.934` med)** | **`1.082 ms`** | **`5.08 µs/draw`** (`−6.4%`) | **`0.00/s`** | `15.14 ms` | `0.18 ms` | `0` |
+  | `linux_2p_vanilla_map.rep` | **d3d8to9** | Baseline (`187.8` dx8 d/f, `60.0 FPS`) | `114.94 ms` | `4.97 ms` | `3.068 ms` avg (`3.583` med) | `3.738 ms` | `16.33 µs/draw` | `0.00/s` | `12.98 ms` | `0.20 ms` | `0` |
+  | `macos_2p_vanilla_map.rep` | **D3D11** | **After** (`227.8` d/f, `59.9 FPS`) | `486.12 ms` | `3.31 ms` | **`1.218 ms` avg (`1.147` med)** | `1.659 ms` | **`5.35 µs/draw`** | **`0.00/s`** | `14.30 ms` | `0.62 ms` | `0` |
+  | `macos_2p_vanilla_map.rep` | **d3d8to9** | Baseline (`224.4` dx8 d/f, `59.7 FPS`) | `95.99 ms` | `6.12 ms` | `3.277 ms` avg (`3.358` med) | `4.126 ms` | `14.61 µs/draw` | `0.00/s` | `12.21 ms` | `0.65 ms` | `0` |
+
+  - Host `graphics_driver_test.exe`: **`46/46 PASSED`** (5.97 s).
+  - Dual-game ThinLTO build: `z_generals` (`GeneralsXZH.exe`) and `g_generals` (`GeneralsX.exe`) built cleanly under `win64` RelWithDebInfo.
+  - Native `d3d11` steady-state per-draw cost is **`3.2×` faster** than `d3d8to9` on `linux_2p_vanilla_map.rep` (`5.08` vs `16.33 µs/draw`) and **`2.7×` faster** on `macos_2p_vanilla_map.rep` (`5.35` vs `14.61 µs/draw`).
 
 ### 5C. WebAssembly (`webgpu`, `webgl2`)
 - [x] **Emscripten build flags (`cmake/emscripten.cmake`, `Generals{,MD}/Code/Libraries/Source/WWVegas/WW3D2/CMakeLists.txt`)**: Enabled deterministic `-msimd128` (no `relaxed-simd`, keeping `-ffp-contract=off`) and `-O3` for `Release`/`RelWithDebInfo`. Isolated `aabtreebuilder.cpp` with `-mno-simd128` on Emscripten to avoid an LLVM 24.0.0git (`clang-24`) `LowerBUILD_VECTOR` ICE under `-msimd128`. Kept `-sINITIAL_MEMORY=2147483648` and `-sASYNCIFY=1` untouched.
