@@ -5690,7 +5690,15 @@ Int Pathfinder::iterateCellsAlongLine( const ICoord2D &start, const ICoord2D &en
 			x += xinc1;											// Change the x as appropriate
 			y += yinc1;											// Change the y as appropriate
 			from = to;
-			to = groundLineInBounds ? &m_map[x][y] : getCell( layer, x, y );
+			if (groundLineInBounds)
+			{
+				to = (x >= m_extent.lo.x && x <= m_extent.hi.x &&
+					y >= m_extent.lo.y && y <= m_extent.hi.y) ? &m_map[x][y] : nullptr;
+			}
+			else
+			{
+				to = getCell( layer, x, y );
+			}
 			if (to==nullptr) return 0;
 			Int ret = (*proc)(this, from, to, x, y, userData);
 			if (ret != 0)

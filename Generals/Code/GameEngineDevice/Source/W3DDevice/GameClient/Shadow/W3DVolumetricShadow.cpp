@@ -2742,8 +2742,15 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 		m_numIndicesPerMesh[meshIndex] = 0;
 		return;
 	}
+	if (!geomMesh->m_posedNormals && !geomMesh->m_polygonNormals)
+		geomMesh->buildPolygonNormals();
 	const Vector3 *const meshVerts = geomMesh->m_posedVerts ? geomMesh->m_posedVerts : geomMesh->m_verts;
 	const Vector3 *const meshNormals = geomMesh->m_posedNormals ? geomMesh->m_posedNormals : geomMesh->m_polygonNormals;
+	if (!meshNormals || !meshVerts)
+	{
+		m_numIndicesPerMesh[meshIndex] = 0;
+		return;
+	}
 	const TriIndex *const meshPolys = geomMesh->m_polygons;
 	const UnsignedShort *const parentVerts = geomMesh->m_parentVerts;
 
@@ -4134,17 +4141,17 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		Int singleChunkPolys = 0;
 		const D3DMATRIX identityWorld = To_D3DMATRIX(Matrix3D(true));
 
-		auto uploadAndDrawDynamicChunk = [&](Bool drawBothPasses)
+		auto uploadAndDrawDynamicChunk = [&](Bool drawBothPasses) -> Bool
 		{
 			const Int numVerts = static_cast<Int>(s_dynBatchVerts.size());
 			const Int numIndices = static_cast<Int>(s_dynBatchIndices.size());
 			const Int numPolys = numIndices / 3;
 			if (numVerts <= 0 || numPolys <= 0)
-				return;
+				return FALSE;
 
 			SHADOW_DYNAMIC_VOLUME_VERTEX *pvVertices = nullptr;
 			if (shadowVertexBufferD3D->Lock(0, numVerts * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX), (unsigned char **)&pvVertices, D3DLOCK_DISCARD) != D3D_OK)
-				return;
+				return FALSE;
 			s_shadowVbDiscardEpoch++;
 			if (!s_shadowVbDiscardEpoch) s_shadowVbDiscardEpoch = 1;
 			memcpy(pvVertices, s_dynBatchVerts.data(), numVerts * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
@@ -4152,7 +4159,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 
 			UnsignedShort *pvIndices = nullptr;
 			if (shadowIndexBufferD3D->Lock(0, numIndices * sizeof(UnsignedShort), (unsigned char **)&pvIndices, D3DLOCK_DISCARD) != D3D_OK)
-				return;
+				return FALSE;
 			s_shadowIbDiscardEpoch++;
 			if (!s_shadowIbDiscardEpoch) s_shadowIbDiscardEpoch = 1;
 			memcpy(pvIndices, s_dynBatchIndices.data(), numIndices * sizeof(UnsignedShort));
@@ -4180,6 +4187,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 					m_pDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
 				}
 			}
+			return TRUE;
 		};
 
 		W3DVolumetricShadowRenderTask *dynTask = m_dynamicShadowVolumesToRender;
@@ -4264,11 +4272,10 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 			{
 				uploadAndDrawDynamicChunk(TRUE);
 			}
-			else
+			else if (uploadAndDrawDynamicChunk(FALSE))
 			{
 				singleChunkVerts = static_cast<Int>(s_dynBatchVerts.size());
 				singleChunkPolys = static_cast<Int>(s_dynBatchIndices.size()) / 3;
-				uploadAndDrawDynamicChunk(FALSE);
 			}
 		}
 #endif
