@@ -81,6 +81,7 @@ Bool PathfindCell::startPathfind( PathfindCell *goalCell  )
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
 	m_info->m_nextOpen = nullptr;
 	m_info->m_prevOpen = nullptr;
+	m_info->m_openHeapIndex = -1;
 	m_info->m_pathParent = nullptr;
 	m_info->m_costSoFar = 0;		// start node, no cost to get here
 	m_info->m_totalCost = 0;
@@ -636,59 +637,42 @@ void PathfindCell::reverseInsertionSort(PathfindCellList& list)
 	m_info->m_nextOpen = current->m_info;
 }
 
-/// put self on "open" list in ascending cost order, return new list
-void PathfindCell::putOnSortedOpenList( PathfindCellList &list )
-{
-#if RETAIL_COMPATIBLE_PATHFINDING
-	if (!s_useFixedPathfinding) {
-		forwardInsertionSortRetailCompatible(list);
-		return;
-	}
-#endif
-
-	// TheSuperHackers @performance Mauller 20/03/2026 Implement reverse insertion sorting.
-	// Long and complex paths often append PathfindCell's, with high total path costs, to the open list.
-	// Appending and reverse traversal allow faster insertion of these cells, reducing pathfinding overhead by 50 - 66%.
-	if (list.canReverseSort(*this)) {
-		reverseInsertionSort(list);
-	}
-	else {
-		forwardInsertionSort(list);
-	}
-}
-
-/// remove self from "open" list
-void PathfindCell::removeFromOpenList( PathfindCellList &list )
+/// put self on "open" list in ascending cost order
+void PathfindCell::putOnSortedOpenList( PathfindOpenList &list )
 {
 	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
-	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
-	if (m_info->m_nextOpen)
-		m_info->m_nextOpen->m_prevOpen = m_info->m_prevOpen;
-	else {
-		list.m_tail = getPrevOpen();
-	}
+	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==FALSE, ("Serious error - Invalid flags. jba"));
 
-	if (m_info->m_prevOpen)
-		m_info->m_prevOpen->m_nextOpen = m_info->m_nextOpen;
-	else
-		list.m_head = getNextOpen();
-
-	m_info->m_open = false;
+	m_info->m_open = true;
+	m_info->m_closed = false;
 	m_info->m_nextOpen = nullptr;
 	m_info->m_prevOpen = nullptr;
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 O(log N) 4-ary min-heap insertion with exact tie-breaking
+	Bool useFixed = true;
+#if RETAIL_COMPATIBLE_PATHFINDING
+	useFixed = s_useFixedPathfinding;
+#endif
+	list.push(this, useFixed);
+}
+
+/// remove self from "open" list
+void PathfindCell::removeFromOpenList( PathfindOpenList &list )
+{
+	DEBUG_ASSERTCRASH(m_info, ("Has to have info."));
+	DEBUG_ASSERTCRASH(m_info->m_closed==FALSE && m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
+	list.remove(this);
 }
 
 /// remove all cells from "open" list
-Int PathfindCell::releaseOpenList( PathfindCellList &list )
+Int PathfindCell::releaseOpenList( PathfindOpenList &list )
 {
 	Int count = 0;
-	while (list.m_head) {
+	for (size_t i = 0; i < list.m_heap.size(); ++i) {
 		count++;
-		DEBUG_ASSERTCRASH(list.m_head->m_info, ("Has to have info."));
-		DEBUG_ASSERTCRASH(list.m_head->m_info->m_closed==FALSE && list.m_head->m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
-		PathfindCell *cur = list.m_head;
-		PathfindCellInfo *curInfo = list.m_head->m_info;
+		PathfindCell *cur = list.m_heap[i].cell;
+		DEBUG_ASSERTCRASH(cur && cur->m_info, ("Has to have info."));
+		PathfindCellInfo *curInfo = cur ? cur->m_info : nullptr;
 
 #if RETAIL_COMPATIBLE_PATHFINDING
 		// TheSuperHackers @info This is only here to catch a crash point in the retail compatible pathfinding
@@ -697,21 +681,20 @@ Int PathfindCell::releaseOpenList( PathfindCellList &list )
 		if(!curInfo && !s_useFixedPathfinding) {
 			s_useFixedPathfinding = true;
 			s_forceCleanCells = true;
+			list.reset();
 			return count;
 		}
 #endif
 
-		if (curInfo->m_nextOpen) {
-			list.m_head = curInfo->m_nextOpen->m_cell;
-		} else {
-			list.reset();
-		}
+		DEBUG_ASSERTCRASH(curInfo->m_closed==FALSE && curInfo->m_open==TRUE, ("Serious error - Invalid flags. jba"));
 		DEBUG_ASSERTCRASH(cur == curInfo->m_cell, ("Bad backpointer in PathfindCellInfo"));
+		curInfo->m_openHeapIndex = -1;
 		curInfo->m_nextOpen = nullptr;
 		curInfo->m_prevOpen = nullptr;
 		curInfo->m_open = FALSE;
 		cur->releaseInfo();
 	}
+	list.reset();
 	return count;
 }
 

@@ -1077,7 +1077,7 @@ try_again:
 			PartitionCell *cell = m_mgr->getCellAt(m_cellCenterX + m_delta[0], m_cellCenterY + m_delta[1]);
 			if (!cell)
 				goto try_again;
-			if (skipEmpties && !cell->getFirstCoiInCell())
+			if (skipEmpties && !cell->hasCois())
 				goto try_again;
 			return cell;
 		}
@@ -1108,58 +1108,14 @@ CellAndObjectIntersection::CellAndObjectIntersection()
 {
 	m_cell = nullptr;
 	m_module = nullptr;
-	m_prevCoi = nullptr;
-	m_nextCoi = nullptr;
+	m_cellListIndex = -1;
 }
 
 //-----------------------------------------------------------------------------
 CellAndObjectIntersection::~CellAndObjectIntersection()
 {
-	DEBUG_ASSERTCRASH(m_prevCoi == nullptr && m_nextCoi == nullptr, ("destroying a linked COI"));
+	DEBUG_ASSERTCRASH(m_cellListIndex == -1, ("destroying a linked COI"));
 	DEBUG_ASSERTCRASH(!getModule(), ("destroying an in-use COI"));
-}
-
-//-----------------------------------------------------------------------------
-void CellAndObjectIntersection::friend_addToCellList(CellAndObjectIntersection **pListHead)
-{
-	DEBUG_ASSERTCRASH(m_prevCoi == nullptr && m_nextCoi == nullptr && *pListHead != this, ("trying to add a cell to list, but it appears to already be in a list"));
-
-	this->m_nextCoi = *pListHead;
-	if (*pListHead)
-		(*pListHead)->m_prevCoi = this;
-	*pListHead = this;
-}
-
-//-----------------------------------------------------------------------------
-void CellAndObjectIntersection::friend_removeFromCellList(CellAndObjectIntersection **pListHead)
-{
-#define DEBUG_ASSERTINLIST(c) \
-	DEBUG_ASSERTCRASH((c)->m_prevCoi != nullptr || (c)->m_nextCoi != nullptr || *pListHead == (c), ("cell is not in list"));
-
-	DEBUG_ASSERTINLIST(this);
-
-	if (this->m_prevCoi)
-	{
-		DEBUG_ASSERTINLIST(this->m_prevCoi);
-		DEBUG_ASSERTCRASH(*pListHead != this, ("bad linkage"));
-		this->m_prevCoi->m_nextCoi = this->m_nextCoi;
-	}
-	else
-	{
-		DEBUG_ASSERTCRASH(*pListHead == this, ("bad linkage"));
-		*pListHead = this->m_nextCoi;
-	}
-
-	if (this->m_nextCoi)
-	{
-		DEBUG_ASSERTINLIST(this->m_nextCoi);
-		this->m_nextCoi->m_prevCoi = this->m_prevCoi;
-	}
-
-	this->m_prevCoi = nullptr;
-	this->m_nextCoi = nullptr;
-
-#undef DEBUG_ASSERTINLIST
 }
 
 //-----------------------------------------------------------------------------
@@ -1174,11 +1130,11 @@ void CellAndObjectIntersection::addCoverage(PartitionCell *cell, PartitionData *
 		return;
 	}
 
-	if (m_cell == nullptr)
-		cell->friend_addToCellList(this);
-
+	const Bool needsAdd = (m_cell == nullptr);
 	m_cell = cell;
 	m_module = module;
+	if (needsAdd)
+		cell->friend_addToCellList(this);
 }
 
 //-----------------------------------------------------------------------------
@@ -1203,7 +1159,6 @@ void CellAndObjectIntersection::removeAllCoverage()
 PartitionCell::PartitionCell()
 {
 	m_cellX = m_cellY = 0;
-	m_firstCoiInCell = nullptr;
 	m_coiCount = 0;
 #ifdef PM_CACHE_TERRAIN_HEIGHT
 	m_loTerrainZ = HUGE_DIST;		// huge positive
@@ -1232,16 +1187,16 @@ PartitionCell::PartitionCell()
 //-----------------------------------------------------------------------------
 PartitionCell::~PartitionCell()
 {
-	DEBUG_ASSERTCRASH(m_firstCoiInCell == nullptr && m_coiCount == 0, ("destroying a nonempty PartitionCell"));
+	DEBUG_ASSERTCRASH(m_cois.empty() && m_coiCount == 0, ("destroying a nonempty PartitionCell"));
 	// but don't destroy the Cois; they don't belong to us
 }
 
 //-----------------------------------------------------------------------------
 void PartitionCell::invalidateShroudedStatusForAllCois(Int playerIndex)
 {
-	for (CellAndObjectIntersection* coi = m_firstCoiInCell; coi; coi = coi->getNextCoi())
+	for (Int ci = static_cast<Int>(m_cois.size()) - 1; ci >= 0; --ci)
 	{
-		coi->getModule()->invalidateShroudedStatusForPlayer(playerIndex);
+		m_cois[ci].module->invalidateShroudedStatusForPlayer(playerIndex);
 	}
 }
 
@@ -1439,7 +1394,14 @@ void PartitionCell::friend_addToCellList(CellAndObjectIntersection *coi)
 {
 	if (coi)
 	{
-		coi->friend_addToCellList(&m_firstCoiInCell);
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 append to contiguous array; callers iterate in reverse for exact LIFO parity
+		DEBUG_ASSERTCRASH(coi->friend_getCellListIndex() == -1, ("trying to add a COI that is already in a cell list"));
+		if (m_cois.capacity() == 0)
+		{
+			m_cois.reserve(4);
+		}
+		coi->friend_setCellListIndex(static_cast<Int>(m_cois.size()));
+		m_cois.push_back(CellCoiEntry{ coi->getModule(), coi });
 		++m_coiCount;
 	}
 }
@@ -1449,7 +1411,34 @@ void PartitionCell::friend_removeFromCellList(CellAndObjectIntersection *coi)
 {
 	if (coi)
 	{
-		coi->friend_removeFromCellList(&m_firstCoiInCell);
+		Int idx = coi->friend_getCellListIndex();
+		if (idx < 0 || static_cast<size_t>(idx) >= m_cois.size() || m_cois[idx].coi != coi)
+		{
+			DEBUG_CRASH(("COI cell list index mismatch"));
+			idx = -1;
+			for (size_t i = 0; i < m_cois.size(); ++i)
+			{
+				if (m_cois[i].coi == coi)
+				{
+					idx = static_cast<Int>(i);
+					break;
+				}
+			}
+			if (idx < 0)
+			{
+				return;
+			}
+		}
+
+		// Preserve exact insertion/iteration order (NO swap-remove).
+		const size_t newSize = m_cois.size() - 1u;
+		for (size_t i = static_cast<size_t>(idx); i < newSize; ++i)
+		{
+			m_cois[i] = m_cois[i + 1u];
+			m_cois[i].coi->friend_setCellListIndex(static_cast<Int>(i));
+		}
+		m_cois.pop_back();
+		coi->friend_setCellListIndex(-1);
 		--m_coiCount;
 	}
 }
@@ -1464,14 +1453,12 @@ void PartitionCell::getCellCenterPos(Real& x, Real& y)
 #ifdef RTS_DEBUG
 void PartitionCell::validateCoiList()
 {
-	CellAndObjectIntersection *nextCoi = 0, *prevCoi = 0;
-	for (CellAndObjectIntersection *coi = getFirstCoiInCell(); coi; prevCoi = coi, coi = nextCoi)
+	DEBUG_ASSERTCRASH(m_cois.size() == static_cast<size_t>(m_coiCount), ("coi count mismatch"));
+	for (size_t i = 0; i < m_cois.size(); ++i)
 	{
-		nextCoi = coi->getNextCoi();
-		DEBUG_ASSERTCRASH(coi->getPrevCoi() == prevCoi, ("coi link mismatch"));
-		DEBUG_ASSERTCRASH(prevCoi == nullptr || prevCoi->getNextCoi() == coi, ("coi link mismatch"));
-		DEBUG_ASSERTCRASH((coi == getFirstCoiInCell()) == (prevCoi == nullptr) , ("coi link mismatch"));
-		DEBUG_ASSERTCRASH(nextCoi == nullptr || nextCoi->getPrevCoi() == coi, ("coi link mismatch"));
+		DEBUG_ASSERTCRASH(m_cois[i].coi->friend_getCellListIndex() == static_cast<Int>(i), ("coi index mismatch"));
+		DEBUG_ASSERTCRASH(m_cois[i].coi->getCell() == this, ("coi cell mismatch"));
+		DEBUG_ASSERTCRASH(m_cois[i].coi->getModule() == m_cois[i].module, ("coi module mismatch"));
 	}
 }
 #endif
@@ -1977,9 +1964,10 @@ void PartitionData::addPossibleCollisions(PartitionContactList *ctList)
 		if (cell->getCoiCount() < 2)
 			continue;
 
-		for (CellAndObjectIntersection *coi = cell->getFirstCoiInCell(); coi; coi = coi->getNextCoi())
+		const std::vector<PartitionCell::CellCoiEntry> &cois = cell->getCois();
+		for (Int ci = static_cast<Int>(cois.size()) - 1; ci >= 0; --ci)
 		{
-			PartitionData *that = coi->getModule();
+			PartitionData *that = cois[ci].module;
 			if (this != that)
 			{
 				ctList->addToContactList(this, that);
@@ -3369,12 +3357,13 @@ Object *PartitionManager::getClosestObjects(
     for (OffsetVec::const_iterator it = offsets.begin(); it != offsets.end(); ++it)
 		{
 			PartitionCell* thisCell = getCellAt(cellCenterX + it->x, cellCenterY + it->y);
-			if (thisCell == nullptr)
+			if (thisCell == nullptr || !thisCell->hasCois())
 				continue;
 
-			for (CellAndObjectIntersection *thisCoi = thisCell->getFirstCoiInCell(); thisCoi; thisCoi = thisCoi->getNextCoi())
+			const std::vector<PartitionCell::CellCoiEntry> &cois = thisCell->getCois();
+			for (Int ci = static_cast<Int>(cois.size()) - 1; ci >= 0; --ci)
 			{
-				PartitionData *thisMod = thisCoi->getModule();
+				PartitionData *thisMod = cois[ci].module;
 				Object *thisObj = thisMod->getObject();
 
 				// never compare against ourself.
@@ -3443,12 +3432,10 @@ Object *PartitionManager::getClosestObjects(
 	PartitionCell *thisCell;
 	while ((thisCell = iter.nextNonEmpty()) != nullptr)
 	{
-		CellAndObjectIntersection *nextCoi;
-		for (CellAndObjectIntersection *thisCoi = thisCell->getFirstCoiInCell(); thisCoi; thisCoi = nextCoi)
+		const std::vector<PartitionCell::CellCoiEntry> &cois = thisCell->getCois();
+		for (Int ci = static_cast<Int>(cois.size()) - 1; ci >= 0; --ci)
 		{
-			nextCoi = thisCoi->getNextCoi();
-
-			PartitionData *thisMod = thisCoi->getModule();
+			PartitionData *thisMod = cois[ci].module;
 
 			Object *thisObj = thisMod->getObject();
 

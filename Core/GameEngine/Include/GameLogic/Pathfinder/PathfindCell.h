@@ -22,6 +22,7 @@
 
 class Object;
 class PathfindCellList;
+class PathfindOpenList;
 
 typedef UnsignedShort zoneStorageType;
 
@@ -101,10 +102,10 @@ public:
 	void reverseInsertionSort(PathfindCellList& list);
 
 	/// put self on "open" list in ascending cost order
-	void putOnSortedOpenList( PathfindCellList &list );
+	void putOnSortedOpenList( PathfindOpenList &list );
 
 	/// remove self from "open" list
-	void removeFromOpenList( PathfindCellList &list );
+	void removeFromOpenList( PathfindOpenList &list );
 
 	/// put self on "closed" list, return new list
 	void putOnClosedList( PathfindCellList &list );
@@ -115,8 +116,8 @@ public:
 	/// remove all cells from closed list.
 	static Int releaseClosedList( PathfindCellList &list );
 
-	/// remove all cells from closed list.
-	static Int releaseOpenList( PathfindCellList &list );
+	/// remove all cells from open list.
+	static Int releaseOpenList( PathfindOpenList &list );
 
 	PathfindCell *getNextOpen() {return m_info->m_nextOpen?m_info->m_nextOpen->m_cell: nullptr;}
 	PathfindCell *getPrevOpen() {return m_info->m_prevOpen?m_info->m_prevOpen->m_cell: nullptr;}
@@ -185,6 +186,8 @@ private:
 
 		return a->m_totalCost < b->m_totalCost;
 	}
+
+	friend class PathfindOpenList;
 
 	PathfindCellInfo *m_info;
 	ObjectID m_obstacleID;	                  ///< the object ID who overlaps this cell

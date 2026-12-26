@@ -18,9 +18,12 @@
 
 #pragma once
 
+#include <cstdint>
+#include <vector>
+
 class PathfindCell;
 
-// TheSuperHackers @info The PathfindCellList class acts as a new management class for the pathfindcell open and closed lists
+// TheSuperHackers @info The PathfindCellList class acts as a new management class for the pathfindcell closed list
 class PathfindCellList
 {
 	friend class PathfindCell;
@@ -43,4 +46,47 @@ public:
 private:
 	PathfindCell* m_head;
 	PathfindCell* m_tail;
+};
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 contiguous 4-ary min-heap open list with exact FIFO tie-breaking
+class PathfindOpenList
+{
+	friend class PathfindCell;
+
+public:
+	struct Entry
+	{
+		uint64_t key;
+		PathfindCell *cell;
+	};
+
+	PathfindOpenList() : m_nextSeq(0u) {}
+
+	void reset()
+	{
+		m_heap.clear();
+		m_nextSeq = 0u;
+	}
+
+#if RETAIL_COMPATIBLE_PATHFINDING
+	void reset(PathfindCell *newHead);
+#endif
+
+	PathfindCell *getHead() const { return m_heap.empty() ? nullptr : m_heap[0].cell; }
+
+	Bool empty() const { return m_heap.empty(); }
+
+	size_t size() const { return m_heap.size(); }
+
+	PathfindCell *at(size_t i) const { return m_heap[i].cell; }
+
+	void push(PathfindCell *cell, Bool useFixedPriority);
+	void remove(PathfindCell *cell);
+
+private:
+	void siftUp(size_t idx);
+	void siftDown(size_t idx);
+
+	std::vector<Entry> m_heap;
+	uint64_t m_nextSeq;
 };

@@ -1007,8 +1007,9 @@ void Pathfinder::debugShowSearch(  Bool pathFound  )
 		addIcon(nullptr, 0, 0, color);	 // erase.
 	}
 
-	for( s = m_openList.getHead(); s; s=s->getNextOpen() )
+	for( size_t i = 0; i < m_openList.size(); ++i )
 	{
+		s = m_openList.at(i);
 		// create objects to show path - they decay
 		RGBColor color;
 		color.red = color.green = 0;
