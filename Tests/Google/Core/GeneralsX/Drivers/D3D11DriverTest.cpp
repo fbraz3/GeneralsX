@@ -171,6 +171,75 @@ TEST(D3D11DriverTest, PacksExtendedVertexAndCombinerBlocks)
 	EXPECT_EQ(psBlock.gammaFlags[0], 1u);
 }
 
+TEST(D3D11DriverTest, PacksVertexUniformBlockIntoSkipsUnusedFieldsAndPreservesRequired)
+{
+	using namespace GeneralsX::Graphics::D3D11;
+	GeneralsX::Graphics::RHI::GfxVertexUniforms src;
+	src.viewport[0] = 10.0f;
+	src.viewport[2] = 1280.0f;
+	src.viewport[3] = 720.0f;
+	src.texCoordIndex[0] = 2u;
+	src.fogEnable = 1u;
+	src.fogVertexMode = 3u;
+	src.rangeFogEnable = 1u;
+	src.world[0] = 3.0f;
+	src.normalizeNormals = 1u;
+	src.lightingEnable = 0u;
+	src.clipPlaneMask = 0x2u;
+	src.clipPlanes[1][2] = 9.0f;
+	src.texTransformFlags[0] = 2u;
+	src.textureMatrices[0][0] = 5.0f;
+	src.textureMatrices[1][0] = 7.0f;
+	src.materialDiffuse[0] = 0.25f;
+	src.lights[0].type = 3u;
+	src.lights[0].enabled = 1u;
+	src.lights[0].diffuse[0] = 0.9f;
+
+	// 1) Pre-transformed (XYZRHW): only viewport, texCoordIndex, fogFlags are written.
+	D3D11VertexUniformBlock dst;
+	std::memset(&dst, 0xA5, sizeof(dst));
+	packD3D11VertexUniformBlockInto(dst, src, kD3D11FvfFlag_PreTransformed);
+	EXPECT_FLOAT_EQ(dst.viewport[0], 10.0f);
+	EXPECT_FLOAT_EQ(dst.viewport[2], 1280.0f);
+	EXPECT_EQ(dst.texCoordIndex[0], 2u);
+	EXPECT_EQ(dst.fogFlags[0], 1u);
+	EXPECT_EQ(dst.fogFlags[1], 3u);
+	EXPECT_EQ(dst.fogFlags[2], 1u);
+	EXPECT_EQ(dst.fogFlags[3], kD3D11FvfFlag_PreTransformed);
+	uint8_t sentinelByte = 0u;
+	std::memcpy(&sentinelByte, &dst.world[0], 1u);
+	EXPECT_EQ(sentinelByte, 0xA5u);
+	std::memcpy(&sentinelByte, &dst.lights[0].meta[0], 1u);
+	EXPECT_EQ(sentinelByte, 0xA5u);
+
+	// 2) 3D unlit: matrices, normalizeNormals, fog, active clip planes & tex matrices written; lights/materials skipped.
+	std::memset(&dst, 0x5A, sizeof(dst));
+	packD3D11VertexUniformBlockInto(dst, src, kD3D11FvfFlag_HasNormal);
+	EXPECT_FLOAT_EQ(dst.world[0], 3.0f);
+	EXPECT_EQ(dst.lightFlags[0], 0u);
+	EXPECT_EQ(dst.lightFlags[2], 1u);
+	EXPECT_EQ(dst.miscFlags[1], 0x2u);
+	EXPECT_FLOAT_EQ(dst.clipPlanes[1][2], 9.0f);
+	EXPECT_FLOAT_EQ(dst.textureMatrices[0][0], 5.0f);
+	std::memcpy(&sentinelByte, &dst.textureMatrices[1][0], 1u);
+	EXPECT_EQ(sentinelByte, 0x5Au);
+	std::memcpy(&sentinelByte, &dst.materialDiffuse[0], 1u);
+	EXPECT_EQ(sentinelByte, 0x5Au);
+	std::memcpy(&sentinelByte, &dst.lights[0].meta[0], 1u);
+	EXPECT_EQ(sentinelByte, 0x5Au);
+
+	// 3) 3D lit: materials, materialSources, globalAmbient, and enabled light payloads are written.
+	src.lightingEnable = 1u;
+	std::memset(&dst, 0x3C, sizeof(dst));
+	packD3D11VertexUniformBlockInto(dst, src, kD3D11FvfFlag_HasNormal);
+	EXPECT_EQ(dst.lightFlags[0], 1u);
+	EXPECT_FLOAT_EQ(dst.materialDiffuse[0], 0.25f);
+	EXPECT_EQ(dst.lights[0].meta[0], 3u);
+	EXPECT_EQ(dst.lights[0].meta[1], 1u);
+	EXPECT_FLOAT_EQ(dst.lights[0].diffuse[0], 0.9f);
+	EXPECT_EQ(dst.lights[1].meta[1], 0u);
+}
+
 TEST(D3D11DriverTest, FormatUtilsPitchAndReadbackConversion)
 {
 	EXPECT_EQ(GeneralsX::Graphics::Common::formatRowPitch(D3DFMT_V8U8, 16u), 32u);

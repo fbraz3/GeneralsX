@@ -124,6 +124,8 @@ static_assert(sizeof(D3D11CombinerUniformBlock) % 16 == 0, "D3D11CombinerUniform
 static_assert(sizeof(D3D11VsCustomConstantsBlock) % 16 == 0, "D3D11VsCustomConstantsBlock must be 16-byte aligned for cbuffer");
 static_assert(sizeof(D3D11PsConstantsBlock) % 16 == 0, "D3D11PsConstantsBlock must be 16-byte aligned for cbuffer");
 
+// GeneralsX @performance Antigravity 25/12/2026 Direct-in-place vertex uniform packing into mapped cbuffer memory
+void packD3D11VertexUniformBlockInto(D3D11VertexUniformBlock &dst, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
 D3D11VertexUniformBlock packD3D11VertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
 D3D11CombinerUniformBlock packD3D11CombinerUniformBlock(const RHI::GfxDrawBindings &bindings, bool gammaEnable);
 

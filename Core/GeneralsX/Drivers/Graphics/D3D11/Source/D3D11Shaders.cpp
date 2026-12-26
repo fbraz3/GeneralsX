@@ -879,39 +879,42 @@ std::string floatLiteral(uint32_t rawBits)
 
 } // namespace
 
-D3D11VertexUniformBlock packD3D11VertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
+// GeneralsX @performance Antigravity 25/12/2026 Skip unused matrices/materials/lights for XYZRHW and unlit draws
+void packD3D11VertexUniformBlockInto(D3D11VertexUniformBlock &dst, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
 {
-	D3D11VertexUniformBlock dst;
+	const bool preTransformed = (fvfFlags & kD3D11FvfFlag_PreTransformed) != 0u;
+	std::memcpy(dst.viewport, src.viewport, sizeof(dst.viewport));
+	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
+	dst.fogFlags[0] = src.fogEnable;
+	dst.fogFlags[1] = src.fogVertexMode;
+	dst.fogFlags[2] = src.rangeFogEnable;
+	dst.fogFlags[3] = fvfFlags;
+
+	if (preTransformed)
+	{
+		return;
+	}
+
 	std::memcpy(dst.world, src.world, sizeof(dst.world));
 	std::memcpy(dst.view, src.view, sizeof(dst.view));
 	std::memcpy(dst.projection, src.projection, sizeof(dst.projection));
 	std::memcpy(dst.worldView, src.worldView, sizeof(dst.worldView));
 	std::memcpy(dst.worldViewProj, src.worldViewProj, sizeof(dst.worldViewProj));
 	std::memcpy(dst.normalMatrix, src.normalMatrix, sizeof(dst.normalMatrix));
-	std::memcpy(dst.textureMatrices, src.textureMatrices, sizeof(dst.textureMatrices));
-	std::memcpy(dst.texCoordIndex, src.texCoordIndex, sizeof(dst.texCoordIndex));
 	std::memcpy(dst.texTransformFlags, src.texTransformFlags, sizeof(dst.texTransformFlags));
-	std::memcpy(dst.viewport, src.viewport, sizeof(dst.viewport));
-	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
-	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
-	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
-	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
-	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
+	for (size_t s = 0; s < 4; ++s)
+	{
+		if ((src.texTransformFlags[s] & 0xffu) != 0u)
+		{
+			std::memcpy(dst.textureMatrices[s], src.textureMatrices[s], sizeof(dst.textureMatrices[s]));
+		}
+	}
 
+	// normalizeNormals (lightFlags[2]) is read by camNormal even when lightingEnable == 0.
 	dst.lightFlags[0] = src.lightingEnable;
 	dst.lightFlags[1] = src.colorVertex;
 	dst.lightFlags[2] = src.normalizeNormals;
 	dst.lightFlags[3] = src.specularEnable;
-
-	dst.materialSources[0] = src.diffuseSource;
-	dst.materialSources[1] = src.ambientSource;
-	dst.materialSources[2] = src.emissiveSource;
-	dst.materialSources[3] = src.specularSource;
-
-	dst.fogFlags[0] = src.fogEnable;
-	dst.fogFlags[1] = src.fogVertexMode;
-	dst.fogFlags[2] = src.rangeFogEnable;
-	dst.fogFlags[3] = fvfFlags;
 
 	dst.fogParams[0] = src.fogStart;
 	dst.fogParams[1] = src.fogEnd;
@@ -922,7 +925,26 @@ D3D11VertexUniformBlock packD3D11VertexUniformBlock(const RHI::GfxVertexUniforms
 	dst.miscFlags[1] = src.clipPlaneMask;
 	dst.miscFlags[2] = 0u;
 	dst.miscFlags[3] = 0u;
-	std::memcpy(dst.clipPlanes, src.clipPlanes, sizeof(dst.clipPlanes));
+	if (src.clipPlaneMask != 0u)
+	{
+		std::memcpy(dst.clipPlanes, src.clipPlanes, sizeof(dst.clipPlanes));
+	}
+
+	if (src.lightingEnable == 0u)
+	{
+		return;
+	}
+
+	std::memcpy(dst.materialDiffuse, src.materialDiffuse, sizeof(dst.materialDiffuse));
+	std::memcpy(dst.materialAmbient, src.materialAmbient, sizeof(dst.materialAmbient));
+	std::memcpy(dst.materialSpecular, src.materialSpecular, sizeof(dst.materialSpecular));
+	std::memcpy(dst.materialEmissive, src.materialEmissive, sizeof(dst.materialEmissive));
+	std::memcpy(dst.globalAmbient, src.globalAmbient, sizeof(dst.globalAmbient));
+
+	dst.materialSources[0] = src.diffuseSource;
+	dst.materialSources[1] = src.ambientSource;
+	dst.materialSources[2] = src.emissiveSource;
+	dst.materialSources[3] = src.specularSource;
 
 	for (size_t i = 0; i < 8; ++i)
 	{
@@ -930,21 +952,31 @@ D3D11VertexUniformBlock packD3D11VertexUniformBlock(const RHI::GfxVertexUniforms
 		D3D11LightBlock &lightDst = dst.lights[i];
 		lightDst.meta[0] = lightSrc.type;
 		lightDst.meta[1] = lightSrc.enabled;
-		std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
-		std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
-		std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
-		std::memcpy(lightDst.ambient, lightSrc.ambient, sizeof(lightDst.ambient));
-		std::memcpy(lightDst.specular, lightSrc.specular, sizeof(lightDst.specular));
-		lightDst.attenuation[0] = lightSrc.attenuation[0];
-		lightDst.attenuation[1] = lightSrc.attenuation[1];
-		lightDst.attenuation[2] = lightSrc.attenuation[2];
-		lightDst.attenuation[3] = lightSrc.range;
-		lightDst.spotAngles[0] = lightSrc.spotAngles[0];
-		lightDst.spotAngles[1] = lightSrc.spotAngles[1];
-		lightDst.spotAngles[2] = lightSrc.falloff;
-		lightDst.spotAngles[3] = 0.0f;
+		lightDst.meta[2] = 0u;
+		lightDst.meta[3] = 0u;
+		if (lightSrc.enabled != 0u)
+		{
+			std::memcpy(lightDst.position, lightSrc.position, sizeof(lightDst.position));
+			std::memcpy(lightDst.direction, lightSrc.direction, sizeof(lightDst.direction));
+			std::memcpy(lightDst.diffuse, lightSrc.diffuse, sizeof(lightDst.diffuse));
+			std::memcpy(lightDst.ambient, lightSrc.ambient, sizeof(lightDst.ambient));
+			std::memcpy(lightDst.specular, lightSrc.specular, sizeof(lightDst.specular));
+			lightDst.attenuation[0] = lightSrc.attenuation[0];
+			lightDst.attenuation[1] = lightSrc.attenuation[1];
+			lightDst.attenuation[2] = lightSrc.attenuation[2];
+			lightDst.attenuation[3] = lightSrc.range;
+			lightDst.spotAngles[0] = lightSrc.spotAngles[0];
+			lightDst.spotAngles[1] = lightSrc.spotAngles[1];
+			lightDst.spotAngles[2] = lightSrc.falloff;
+			lightDst.spotAngles[3] = 0.0f;
+		}
 	}
+}
 
+D3D11VertexUniformBlock packD3D11VertexUniformBlock(const RHI::GfxVertexUniforms &src, uint32_t fvfFlags)
+{
+	D3D11VertexUniformBlock dst;
+	packD3D11VertexUniformBlockInto(dst, src, fvfFlags);
 	return dst;
 }
 
