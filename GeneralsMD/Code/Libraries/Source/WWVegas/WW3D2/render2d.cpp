@@ -647,16 +647,20 @@ void Render2DClass::Render()
 	{
 		DynamicVBAccessClass::WriteLockClass Lock(&vb);
 		const FVFInfoClass &fi=vb.FVF_Info();
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Hoist FVF offsets/stride and memcpy index buffer
+		const unsigned int locOffset = fi.Get_Location_Offset();
+		const unsigned int diffOffset = fi.Get_Diffuse_Offset();
+		const unsigned int texOffset = fi.Get_Tex_Offset(0);
+		const unsigned int fvfSize = fi.Get_FVF_Size();
+		const int vertCount = Vertices.Count();
 		unsigned char *va=(unsigned char*)Lock.Get_Formatted_Vertex_Array();
-		int i;
 
-		for (i=0; i<Vertices.Count(); i++)
+		for (int i=0; i<vertCount; i++)
 		{
-			Vector3 temp(Vertices[i].X,Vertices[i].Y,ZValue);
-			*(Vector3*)(va+fi.Get_Location_Offset())=temp;
-			*(unsigned int*)(va+fi.Get_Diffuse_Offset())=Colors[i];
-			*(Vector2*)(va+fi.Get_Tex_Offset(0))=UVCoordinates[i];
-			va+=fi.Get_FVF_Size();
+			*(Vector3*)(va+locOffset)=Vector3(Vertices[i].X,Vertices[i].Y,ZValue);
+			*(unsigned int*)(va+diffOffset)=Colors[i];
+			*(Vector2*)(va+texOffset)=UVCoordinates[i];
+			va+=fvfSize;
 		}
 	}
 
@@ -664,8 +668,11 @@ void Render2DClass::Render()
 	{
 		DynamicIBAccessClass::WriteLockClass Lock(&ib);
 		unsigned short *mem=Lock.Get_Index_Array();
-		for (int i=0; i<Indices.Count(); i++)
-			mem[i]=Indices[i];
+		const int indexCount = Indices.Count();
+		if (indexCount > 0)
+		{
+			std::memcpy(mem, &Indices[0], static_cast<size_t>(indexCount) * sizeof(unsigned short));
+		}
 	}
 
 	Renderer::Set_Vertex_Buffer(vb);

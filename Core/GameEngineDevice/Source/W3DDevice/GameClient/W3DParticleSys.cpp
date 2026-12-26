@@ -26,6 +26,7 @@
 // W3D Particle System implementation
 // Author: Michael S. Booth, November 2001
 
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "Common/GlobalData.h"
 #include "GameClient/Color.h"
 #include "W3DDevice/GameClient/W3DParticleSys.h"
@@ -196,6 +197,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 
 	if (m_readyToRender == false)
 		return;
+
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6 particle render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addParticlesNs);
 
 	// external mechanism must tell us when it's OK to render again...
 	m_readyToRender = false;

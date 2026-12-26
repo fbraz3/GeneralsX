@@ -145,6 +145,8 @@ class W3DVolumetricShadow	: public Shadow
 
 		// rendering interface
 		void RenderVolume(Int meshIndex, Int lightIndex, W3DVolumetricShadowRenderTask *task = nullptr, Bool reuseDynamicBatch = FALSE);	///<renders a specific volume from the model hierarchy
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Expose static+dynamic shadow geometry for unified world-space batching
+		Bool getBatchedVolumeMeshData(Int meshIndex, Int lightIndex, Geometry *&outGeometry, const Vector3 *&outVerts, Int &outNumVerts, const UnsignedShort *&outIndices, Int &outNumPolys, const Matrix3D *&outWorldXform, Bool &outIsWorldSpace) const;
 		///render single mesh which could belong to a larger hierarchy (optimized for static meshes).
 		void RenderMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform);
 		///render single mesh which could belong to a larger hierarchy (optimized for animated meshes).
@@ -208,5 +210,11 @@ class W3DVolumetricShadow	: public Shadow
 		Int	  m_numIndicesPerMesh[MAX_SHADOW_CASTER_MESHES];	///<silhouette indices from each mesh.
 		UnsignedInt m_skinRebuiltOnFrame[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];	///<render frame a skinned volume was last rebuilt on
 		Vector3 m_skinLastPos[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];	///<last mesh translation when skinned volume was rebuilt
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Cache ground height for stationary casters
+		Real m_cachedGroundX;
+		Real m_cachedGroundY;
+		Real m_cachedGroundHeight;
+		UnsignedInt m_cachedGroundFrame;
+		Bool m_hasCachedGroundHeight;
 
 };

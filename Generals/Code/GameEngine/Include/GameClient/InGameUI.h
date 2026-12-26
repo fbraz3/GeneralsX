@@ -795,6 +795,10 @@ protected:
 	Coord2D												m_gameTimePosition;
 	Color												m_gameTimeColor;
 	Color												m_gameTimeDropColor;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Avoid reformatting HUD clock strings every frame
+	Int													m_lastSystemTimeHMS;
+	Int													m_lastGameTimeSeconds;
+	Int													m_lastGameTimeSubFrame;
 
 	struct PlayerInfoList
 	{

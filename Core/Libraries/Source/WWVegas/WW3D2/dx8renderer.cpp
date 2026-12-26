@@ -39,6 +39,7 @@
 //#define ENABLE_STRIPING
 
 #include "dx8renderer.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "dx8wrapper.h"
 #include "Renderer.h"
 #include "dx8polygonrenderer.h"
@@ -802,6 +803,8 @@ void DX8RigidFVFCategoryContainer::Log(bool only_visible)
 void DX8RigidFVFCategoryContainer::Render()
 {
 	if (!Anything_To_Render()) return;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6 rigid mesh render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addRigidRenderNs);
 	AnythingToRender=false;
 
 	Renderer::Set_Vertex_Buffer(vertex_buffer);
@@ -1292,6 +1295,8 @@ void DX8SkinFVFCategoryContainer::Render()
 		SNAPSHOT_SAY(("Nothing to render"));
 		return;
 	}
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6 skinned mesh render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addSkinRenderNs);
 	AnythingToRender=false;
 
 	Renderer::Set_Vertex_Buffer(nullptr);	// Free up the reference to the current vertex buffer

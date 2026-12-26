@@ -36,8 +36,12 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <assert.h>
+#include <cmath>
+#include <cstring>
+#include <vector>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "WWLib/always.h"
 #include "Lib/Profile.h"
 #include "GameClient/View.h"
@@ -120,8 +124,9 @@ int nShadowStartBatchIndex=0;
 // GeneralsX @performance Mr. Meeseeks 24/12/2026 Track dynamic shadow buffer discard epochs for safe Pass 1 -> Pass 2 reuse.
 static UnsignedInt s_shadowVbDiscardEpoch=1;
 static UnsignedInt s_shadowIbDiscardEpoch=1;
-int SHADOW_VERTEX_SIZE=4096;
-int SHADOW_INDEX_SIZE=8192;
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Increase unified shadow batch capacity (stay <= 65532 for 16-bit indices)
+int SHADOW_VERTEX_SIZE=65532;
+int SHADOW_INDEX_SIZE=196608;
 
 //Rough bounding box around visible portion of the terrain
 //useful for quick culling
@@ -131,6 +136,7 @@ static Real bcZ;
 static Real beX;
 static Real beY;
 static Real beZ;
+static Real s_frameMinTerrainHeight = 0.0f;
 
 static LPDIRECT3DVERTEXBUFFER8 lastActiveVertexBuffer=nullptr;
 
@@ -144,7 +150,7 @@ struct Geometry
 		STATE_INVISIBLE = CollisionMath::OUTSIDE,
 	};
 
-	Geometry() : m_verts(nullptr),m_indices(nullptr),m_numPolygon(0),m_numVertex(0),m_flags(0) {}
+	Geometry() : m_verts(nullptr),m_indices(nullptr),m_numPolygon(0),m_numVertex(0),m_flags(0),m_cachedWorldValid(FALSE) {}
 	~Geometry() { Release();}
 
 	Int Create( Int numVertices, Int numPolygons )
@@ -159,6 +165,7 @@ struct Geometry
 		m_numVertex=numVertices;
 		m_numActivePolygon=0;
 		m_numActiveVertex=0;
+		m_cachedWorldValid=FALSE;
 		return TRUE;
 	}
 	void Release()
@@ -171,7 +178,24 @@ struct Geometry
 
 		m_numActivePolygon=m_numPolygon=0;
 		m_numActiveVertex=m_numVertex=0;
+		m_cachedWorldVerts.clear();
+		m_cachedWorldValid=FALSE;
 	}
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Direct pointers and cached world-space vertex buffer for unified shadow batching
+	const Vector3 *GetVertsPtr() const { return m_verts; }
+	Vector3 *GetVertsPtr() { return m_verts; }
+	const UnsignedShort *GetIndicesPtr() const { return m_indices; }
+	UnsignedShort *GetIndicesPtr() { return m_indices; }
+	void InvalidateWorldCache() { m_cachedWorldValid = FALSE; }
+	Bool HasValidWorldCache(const Matrix3D &xform, Int expectedVerts) const
+	{
+		return m_cachedWorldValid &&
+			static_cast<Int>(m_cachedWorldVerts.size()) == expectedVerts &&
+			std::memcmp(&m_cachedWorldXform, &xform, sizeof(Matrix3D)) == 0;
+	}
+	std::vector<SHADOW_DYNAMIC_VOLUME_VERTEX> m_cachedWorldVerts;
+	Matrix3D m_cachedWorldXform;
+	Bool m_cachedWorldValid;
 	Int GetFlags () { return m_flags;}
 	void SetFlags (Int flags) { m_flags = flags;}
 	Int GetNumPolygon () { return m_numPolygon;}
@@ -1275,7 +1299,7 @@ void W3DVolumetricShadow::updateOptimalExtrusionPadding()
 		if (m_shadowLengthScale)
 		{
 			//Find light's distance from origin in xy plane
-			Real lightXYDistance = sqrt(lightPosWorld.X*lightPosWorld.X + lightPosWorld.Y * lightPosWorld.Y);
+			Real lightXYDistance = std::sqrtf(lightPosWorld.X*lightPosWorld.X + lightPosWorld.Y * lightPosWorld.Y);
 			Real newZ=lightXYDistance*m_shadowLengthScale;
 
 			if (newZ > lightPosWorld.Z)
@@ -1444,11 +1468,42 @@ void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex, W3DVolumet
 #ifdef SV_DEBUG_BOUNDS
 			RenderMeshVolumeBounds(meshIndex,lightIndex, meshXform);
 #endif
-			if (m_shadowVolume[0][ meshIndex ]->GetFlags() & SHADOW_DYNAMIC)
+			if ((m_shadowVolume[0][ meshIndex ]->GetFlags() & SHADOW_DYNAMIC) || !m_shadowVolumeVB[lightIndex][ meshIndex ])
 				RenderDynamicMeshVolume(meshIndex,lightIndex,meshXform,task,reuseDynamicBatch);
 			else
 				RenderMeshVolume(meshIndex,lightIndex,meshXform);
 	}
+}
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Expose static+dynamic shadow geometry for unified world-space batching
+Bool W3DVolumetricShadow::getBatchedVolumeMeshData(Int meshIndex, Int lightIndex, Geometry *&outGeometry, const Vector3 *&outVerts, Int &outNumVerts, const UnsignedShort *&outIndices, Int &outNumPolys, const Matrix3D *&outWorldXform, Bool &outIsWorldSpace) const
+{
+	if (!m_geometry || !m_robj)
+		return FALSE;
+
+	Geometry *geometry = m_shadowVolume[lightIndex][meshIndex];
+	if (!geometry)
+		return FALSE;
+
+	const Int numVerts = geometry->GetNumActiveVertex();
+	const Int numPolys = geometry->GetNumActivePolygon();
+	if (numVerts <= 0 || numPolys <= 0)
+		return FALSE;
+
+	HLodClass *hlod = (HLodClass *)m_robj;
+	Int meshRobjIndex = m_geometry->getMesh(meshIndex)->m_meshRobjIndex;
+	MeshClass *mesh = (meshRobjIndex >= 0) ? (MeshClass *)hlod->Peek_Lod_Model(0, meshRobjIndex) : (MeshClass *)m_robj;
+	if (!mesh)
+		return FALSE;
+
+	outGeometry = geometry;
+	outIsWorldSpace = m_geometry->getMesh(meshIndex)->isSkin();
+	outWorldXform = outIsWorldSpace ? nullptr : &mesh->Get_Transform();
+	outVerts = geometry->GetVertsPtr();
+	outIndices = geometry->GetIndicesPtr();
+	outNumVerts = numVerts;
+	outNumPolys = numPolys;
+	return (outVerts != nullptr && outIndices != nullptr);
 }
 
 void W3DVolumetricShadow::RenderMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform)
@@ -1821,6 +1876,11 @@ W3DVolumetricShadow::W3DVolumetricShadow()
 	m_robj = nullptr;
 	m_isEnabled = TRUE;
 	m_isInvisibleEnabled = FALSE;
+	m_cachedGroundX = 0.0f;
+	m_cachedGroundY = 0.0f;
+	m_cachedGroundHeight = 0.0f;
+	m_cachedGroundFrame = 0;
+	m_hasCachedGroundHeight = FALSE;
 
 	for (j=0; j < MAX_SHADOW_CASTER_MESHES; j++)
 	{	m_numSilhouetteIndices[j] = 0;
@@ -1979,38 +2039,54 @@ void W3DVolumetricShadow::Update()
 		//buggies from being flagged as "flying".  We minimize the number of flying units because their shadow
 		//volumes are extruded longer to reach the lowest point on the map.  Regular shadows only extend far
 		//enough to reach the base of the model (presumes base is already touching the ground).
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Coarse off-screen cull before expensive getGroundHeight() queries
+		const Real maxAirborneExtent = MAX_SHADOW_LENGTH_EXTRA_AIRBORNE_SCALE_FACTOR * m_robjExtent;
+		if (std::fabsf(pos.X - bcX) > (beX + maxAirborneExtent) ||
+			std::fabsf(pos.Y - bcY) > (beY + maxAirborneExtent) ||
+			std::fabsf(pos.Z - bcZ) > (beZ + maxAirborneExtent))
+		{
+			if (!volumeShadowCanReachView(*shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), s_frameMinTerrainHeight))
+				return;
+		}
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Cache ground height for stationary shadow casters
 		Real groundHeight;
-		if (TheTerrainLogic)
-			groundHeight=TheTerrainLogic->getGroundHeight(pos.X,pos.Y);	//logic knows about bridges so use if available.
+		const UnsignedInt currentFrame = WW3D::Get_Frame_Count();
+		if (m_hasCachedGroundHeight &&
+			pos.X == m_cachedGroundX &&
+			pos.Y == m_cachedGroundY &&
+			(currentFrame - m_cachedGroundFrame) < 30u)
+		{
+			groundHeight = m_cachedGroundHeight;
+		}
 		else
-			groundHeight=TheTerrainRenderObject->getHeightMapHeight(pos.X,pos.Y, nullptr);
-   		if (fabs(pos.Z - groundHeight) >= AIRBORNE_UNIT_GROUND_DELTA)
-   		{
- 			Real extent = MAX_SHADOW_LENGTH_EXTRA_AIRBORNE_SCALE_FACTOR * m_robjExtent;
- 			if (WWMath::Fabsf_Legacy(pos.X - bcX) > (beX + extent) ||
- 				WWMath::Fabsf_Legacy(pos.Y - bcY) > (beY + extent) ||
- 				WWMath::Fabsf_Legacy(pos.Z - bcZ) > (beZ + extent))
-			{
-				// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Check if shadow volume can reach view frustum
-				if (!volumeShadowCanReachView( *shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), TheTerrainRenderObject->getMinHeight() ))
-					return;	//shadow can't be visible so no point in updating.
-			}
-
+		{
+			if (TheTerrainLogic)
+				groundHeight=TheTerrainLogic->getGroundHeight(pos.X,pos.Y);	//logic knows about bridges so use if available.
+			else
+				groundHeight=TheTerrainRenderObject->getHeightMapHeight(pos.X,pos.Y, nullptr);
+			m_cachedGroundX = pos.X;
+			m_cachedGroundY = pos.Y;
+			m_cachedGroundHeight = groundHeight;
+			m_cachedGroundFrame = currentFrame;
+			m_hasCachedGroundHeight = TRUE;
+		}
+		if (std::fabsf(pos.Z - groundHeight) >= AIRBORNE_UNIT_GROUND_DELTA)
+		{
 			//this unit is above ground, extend shadow volume to reach lowest point on the terrain plus extra bit to make
 			//sure shadow goes under ground.
-   			updateVolumes(fabs(pos.Z - TheTerrainRenderObject->getMinHeight()) + SHADOW_EXTRUSION_BUFFER);
-   		}
-   		else
- 		{
+			updateVolumes(std::fabsf(pos.Z - s_frameMinTerrainHeight) + SHADOW_EXTRUSION_BUFFER);
+		}
+		else
+		{
 			//normal object that is not floating above ground so we don't need to extend the shadow lower than the object's
 			//base since it should be sitting directly at ground level.
 
- 			if (WWMath::Fabsf_Legacy(pos.X - bcX) > (beX + m_robjExtent) ||
- 				WWMath::Fabsf_Legacy(pos.Y - bcY) > (beY + m_robjExtent) ||
- 				WWMath::Fabsf_Legacy(pos.Z - bcZ) > (beZ + m_robjExtent))
+			if (std::fabsf(pos.X - bcX) > (beX + m_robjExtent) ||
+				std::fabsf(pos.Y - bcY) > (beY + m_robjExtent) ||
+				std::fabsf(pos.Z - bcZ) > (beZ + m_robjExtent))
 			{
 				// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Check if shadow volume can reach view frustum
-				if (!volumeShadowCanReachView( *shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), TheTerrainRenderObject->getMinHeight() ))
+				if (!volumeShadowCanReachView( *shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), s_frameMinTerrainHeight ))
 					return;	//shadow can't be visible so no point in updating.
 			}
 
@@ -2201,7 +2277,8 @@ Bool W3DVolumetricShadow::poseSkinMesh(W3DShadowGeometryMesh *geomMesh, MeshClas
 		//same winding convention as buildPolygonNormal()
 		Vector3 edge1=v1-v0;
 		Vector3 edge2=v1-v2;
-		Vector3::Normalized_Cross_Product(edge2,edge1,&skinPosedNormals[i]);
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Skip per-face sqrt/normalize; buildSilhouette only checks dot-product sign
+		Vector3::Cross_Product(edge2,edge1,&skinPosedNormals[i]);
 	}
 
 	geomMesh->setPosedData(skinPosedVerts, skinPosedNormals);
@@ -2293,7 +2370,7 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 	{
 		const Vector3 prevRow = getRowXYZ(*prevXForm, rowIndex);
 		const Vector3 currRow = getRowXYZ(objectToWorld, rowIndex);
-		if (fabs(Vector3::Dot_Product(prevRow, currRow)) < cosAngleToCare)
+		if (std::fabsf(Vector3::Dot_Product(prevRow, currRow)) < cosAngleToCare)
 		{
 			isMeshRotating = true;
 			break;
@@ -2313,7 +2390,7 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 	if (m_shadowLengthScale)
 	{
 		//Find light's distance from origin in xy plane
-		Real lightXYDistance = sqrt(lightPosWorld.X*lightPosWorld.X + lightPosWorld.Y * lightPosWorld.Y);
+		Real lightXYDistance = std::sqrtf(lightPosWorld.X*lightPosWorld.X + lightPosWorld.Y * lightPosWorld.Y);
 		Real newZ=lightXYDistance*m_shadowLengthScale;
 
 		if (newZ > lightPosWorld.Z)
@@ -2335,13 +2412,13 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 		toPrevLight = objectCenter - m_lightPosHistory[ lightIndex ][meshIndex];
 		toPrevLight.Normalize();
 
-		Real cosAngle = fabs (Vector3::Dot_Product(toLight,toPrevLight));
+		Real cosAngle = std::fabsf(Vector3::Dot_Product(toLight,toPrevLight));
 		if (cosAngle < cosAngleToCare)	//less than 45 degree change
 			isLightMoving =true;
 	}
 	else
 	///@todo: Find a better way to deal with this - use maximum extrusion once!  Also avoid hit for units climbing hills.
-	if (fabs(objectCenter.Z - prevXForm->operator [](2).W) > SHADOW_EXTRUSION_BUFFER)
+	if (std::fabsf(objectCenter.Z - prevXForm->operator [](2).W) > SHADOW_EXTRUSION_BUFFER)
 		isLightMoving = true;	//treat model rising just like rotation since volume needs update for longer extrusion.
 
 	Vector3 currentMeshPos(0, 0, 0);
@@ -2383,11 +2460,19 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 		// care only about the rotation of components for the coordinate
 		// system change, not the translations
 		//
-		Real det;
-		Matrix4x4::Inverse(&worldToObject, &det, &objectToWorld);
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Skinned shadows already use identity transform
+		if (isSkin)
+		{
+			lightPosObject = lightPosWorld;
+		}
+		else
+		{
+			Real det;
+			Matrix4x4::Inverse(&worldToObject, &det, &objectToWorld);
 
-		// find out light position in object space
-		Matrix4x4::Transform_Vector(worldToObject,lightPosWorld,&lightPosObject);
+			// find out light position in object space
+			Matrix4x4::Transform_Vector(worldToObject,lightPosWorld,&lightPosObject);
+		}
 
 		//Updating shadow volumes is expensive, so verify that this volume is even visible.
 
@@ -2412,14 +2497,14 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 		lightRay = Corners[0] - lightPosWorld;	//vector light to corner
 		length= 1.0f/lightRay.Length();
 		lightRay *= length;
-		vectorScaleMax=vectorScale=(Real)fabs((Corners[0].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
+		vectorScaleMax=vectorScale=std::fabsf((Corners[0].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
 		Corners[4]=Corners[0]+lightRay*vectorScale;
 		vectorScaleMax *= length;
 
 		lightRay = Corners[1] - lightPosWorld;	//vector light to corner
 		length= 1.0f/lightRay.Length();
 		lightRay *= length;
-		vectorScaleTemp=(Real)fabs((Corners[1].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
+		vectorScaleTemp=std::fabsf((Corners[1].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
 		Corners[5]=Corners[1]+lightRay*vectorScaleTemp;
 		vectorScaleTemp *= length;
 
@@ -2429,7 +2514,7 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 		lightRay = Corners[2] - lightPosWorld;	//vector light to corner
 		length= 1.0f/lightRay.Length();
 		lightRay *= length;
-		vectorScale=(Real)fabs((Corners[2].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
+		vectorScale=std::fabsf((Corners[2].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
 		Corners[6]=Corners[2]+lightRay*vectorScale;
 		vectorScale *= length;
 
@@ -2439,7 +2524,7 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 		lightRay = Corners[3] - lightPosWorld;	//vector light to corner
 		length= 1.0f/lightRay.Length();
 		lightRay *= length;
-		vectorScaleTemp=(Real)fabs((Corners[3].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
+		vectorScaleTemp=std::fabsf((Corners[3].Z-floorZ)/lightRay.Z);	//length of vector from top corner to ground.
 		Corners[7]=Corners[3]+lightRay*vectorScaleTemp;
 		vectorScaleTemp *= length;
 
@@ -2500,7 +2585,11 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 				resetShadowVolume( lightIndex,meshIndex );
 				allocateShadowVolume( lightIndex,meshIndex );	//now allocates system memory for the volume
 			}
-			if( m_shadowVolumeVB[ lightIndex ][meshIndex] )
+			// GeneralsX @performance Mr. Meeseeks 26/12/2026 Handle CPU-only static shadow volumes when promoting or rebuilding
+			const Bool hadStaticVolume = (m_shadowVolumeVB[ lightIndex ][meshIndex] != nullptr) ||
+				(!(m_shadowVolume[ lightIndex ][meshIndex]->GetFlags() & SHADOW_DYNAMIC) &&
+				 m_shadowVolume[ lightIndex ][meshIndex]->GetNumPolygon() > 0);
+			if (hadStaticVolume)
 			{
 				//Updating an existing vertex buffer shadow volume.  This means we're
 				//probably dealing with an animated mesh.  Update flags to reflect this fact.
@@ -2764,33 +2853,44 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 	meshEdgeStart=m_numSilhouetteIndices[meshIndex];
 
 	numPolys = geomMesh->GetNumPolygon();
+	if (numPolys <= 0)
+	{
+		m_numIndicesPerMesh[meshIndex] = 0;
+		return;
+	}
+
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Hoist neighbor/vertex/normal pointers out of silhouette loops
+	if (!geomMesh->m_polyNeighbors)
+		geomMesh->buildPolygonNeighbors();
+	PolyNeighbor *const polyNeighbors = geomMesh->m_polyNeighbors;
+	if (!polyNeighbors)
+	{
+		m_numIndicesPerMesh[meshIndex] = 0;
+		return;
+	}
+	if (!geomMesh->m_posedNormals && !geomMesh->m_polygonNormals)
+		geomMesh->buildPolygonNormals();
+	const Vector3 *const meshVerts = geomMesh->m_posedVerts ? geomMesh->m_posedVerts : geomMesh->m_verts;
+	const Vector3 *const meshNormals = geomMesh->m_posedNormals ? geomMesh->m_posedNormals : geomMesh->m_polygonNormals;
+	if (!meshNormals || !meshVerts)
+	{
+		m_numIndicesPerMesh[meshIndex] = 0;
+		return;
+	}
+	const TriIndex *const meshPolys = geomMesh->m_polygons;
+	const UnsignedShort *const parentVerts = geomMesh->m_parentVerts;
+
 	for( i = 0; i < numPolys; i++ )
 	{
-		Short poly[ 3 ];
-
 		// get this polygon neighbor information
-		polyNeighbor = geomMesh->GetPolyNeighbor( i );
+		polyNeighbor = &polyNeighbors[ i ];
 
 		// take this opportunity to initialize our processing flags to zero
 		polyNeighbor->status = 0;
 
-		// get the normal for this polygon
-		const Vector3& normal=geomMesh->GetPolygonNormal(i);
-
-		// get the vertex indices at this polygon
-		geomMesh->GetPolygonIndex( i, poly );
-
-		//
-		// find out "lightVector" to this polygon
-		//
-		// since our light source could be very close to the object and that
-		// would change the shadow we are going to say that the light vector
-		// is from the light position to one of the vertices in the polygon.
-		// To be more correct we should use the center of the polygon but
-		// this is a good approximation ... an ever broader approximation that
-		// we could use would be the object center
-		//
-		const Vector3& vertex=geomMesh->GetVertex( poly[ 0 ] );
+		// get the normal and first vertex directly from hoisted arrays
+		const Vector3& normal = meshNormals[ i ];
+		const Vector3& vertex = meshVerts[ parentVerts[ meshPolys[ i ].I ] ];
 		lightVector= vertex - *lightPosObject;
 
 		//
@@ -2812,7 +2912,7 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 		PolyNeighbor *otherNeighbor;
 
 		// get this poly neighbor ... this is "us"
-		polyNeighbor = geomMesh->GetPolyNeighbor( i );
+		polyNeighbor = &polyNeighbors[ i ];
 
 		// initialize ourselves to not be a visible edge
 		visibleNeighborless = FALSE;
@@ -2830,8 +2930,8 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 
 				// get the jth polygon neighbor ... this is "them"
 				otherNeighbor =
-					geomMesh->GetPolyNeighbor(
-						polyNeighbor->neighbor[ j ].neighborIndex );
+					&polyNeighbors[
+						polyNeighbor->neighbor[ j ].neighborIndex ];
 
 				//
 				// ignore neighbors that are marked as processed as those
@@ -2922,12 +3022,86 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 // buffer - to be rendered via a dynamic vertex buffer.
 //
 // ============================================================================
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 O(E) generation-stamped silhouette edge chainer
+struct ShadowEdgeChainScratch
+{
+	UnsignedInt gen;
+	std::vector<UnsignedInt> vertHeadGen;
+	std::vector<Int> vertHeadEdge;
+	std::vector<Int> edgeNext;
+	std::vector<UnsignedByte> edgeUsed;
+
+	ShadowEdgeChainScratch() : gen(1) {}
+
+	void build(const Short *silhouetteIndices, Int numEdges)
+	{
+		gen++;
+		if (gen == 0)
+		{
+			gen = 1;
+			std::fill(vertHeadGen.begin(), vertHeadGen.end(), 0u);
+		}
+		edgeNext.assign(static_cast<size_t>(numEdges), -1);
+		edgeUsed.assign(static_cast<size_t>(numEdges), 0u);
+		for (Int e = numEdges - 1; e >= 0; --e)
+		{
+			const Int startVert = static_cast<Int>(silhouetteIndices[e * 2]);
+			if (startVert < 0)
+				continue;
+			if (static_cast<size_t>(startVert) >= vertHeadGen.size())
+			{
+				const size_t newSize = static_cast<size_t>(startVert) + 64;
+				vertHeadGen.resize(newSize, 0u);
+				vertHeadEdge.resize(newSize, -1);
+			}
+			if (vertHeadGen[static_cast<size_t>(startVert)] != gen)
+			{
+				vertHeadGen[static_cast<size_t>(startVert)] = gen;
+				vertHeadEdge[static_cast<size_t>(startVert)] = e;
+			}
+			else
+			{
+				edgeNext[static_cast<size_t>(e)] = vertHeadEdge[static_cast<size_t>(startVert)];
+				vertHeadEdge[static_cast<size_t>(startVert)] = e;
+			}
+		}
+	}
+
+	Int popNextEdge(Int startVert)
+	{
+		if (startVert < 0 || static_cast<size_t>(startVert) >= vertHeadGen.size())
+			return -1;
+		if (vertHeadGen[static_cast<size_t>(startVert)] != gen)
+			return -1;
+		Int e = vertHeadEdge[static_cast<size_t>(startVert)];
+		while (e >= 0 && edgeUsed[static_cast<size_t>(e)])
+		{
+			e = edgeNext[static_cast<size_t>(e)];
+		}
+		if (e >= 0)
+		{
+			edgeUsed[static_cast<size_t>(e)] = 1u;
+			vertHeadEdge[static_cast<size_t>(startVert)] = edgeNext[static_cast<size_t>(e)];
+		}
+		else
+		{
+			vertHeadEdge[static_cast<size_t>(startVert)] = -1;
+		}
+		return e;
+	}
+
+	void markUsed(Int e)
+	{
+		edgeUsed[static_cast<size_t>(e)] = 1u;
+	}
+};
+
+static ShadowEdgeChainScratch s_shadowEdgeChain;
+
 void W3DVolumetricShadow::constructVolume( Vector3 *lightPosObject,Real shadowExtrudeDistance, Int volumeIndex, Int meshIndex )
 {
 	Geometry *shadowVolume;
 	Vector3 extrude2;  // the polypoints extruded from edge and light
-	Short indexList[ 3 ];
-	Int i,k;
 	Int vertexCount;
 	Int polygonCount;
 	Int indicesPerMesh;
@@ -2956,12 +3130,8 @@ void W3DVolumetricShadow::constructVolume( Vector3 *lightPosObject,Real shadowEx
 
 	}
 
-	// step through each of the silhouette pairs
-	vertexCount = 0;
-	polygonCount = 0;
-
 	indicesPerMesh=m_numIndicesPerMesh[meshIndex];
-	if (!indicesPerMesh)
+	if (indicesPerMesh < 2)
 		return;	//nothing to draw
 
 	geomMesh = m_geometry->getMesh(meshIndex);
@@ -2969,180 +3139,122 @@ void W3DVolumetricShadow::constructVolume( Vector3 *lightPosObject,Real shadowEx
 	shadowVolume->SetNumActivePolygon(0);
 	shadowVolume->SetNumActiveVertex(0);
 
-#ifdef RECORD_SHADOW_STRIP_STATS
-	Int numStrips=0;	//keeps track of number of strips generated.
-	Int stripLength=1;	//keeps track of segments in strip (each being 2 triangles).
-	Int maxStripLength=0;	//keeps track of longest strip generated.
-#endif
-
 	Short *silhouetteIndices=m_silhouetteIndex[meshIndex];
-
-	//Initialize first strip info
-	Short stripStartIndex=silhouetteIndices[ 0 ];
-	Short stripStartVertex=0;
-
-	//Insert the first vertex and extrusion into strip.
-	// get edge point
-	const Vector3& ev2=  // second edge of silhouette
-		geomMesh->GetVertex( silhouetteIndices[ 0 ] );
-
-	// take one edge point and extrude away from the light
-	extrude2 = ev2 - *lightPosObject;
-	extrude2 *= shadowExtrudeDistance;
-	extrude2 += ev2;
-
-	shadowVolume->SetVertex( vertexCount, &ev2 );
-	shadowVolume->SetVertex( vertexCount + 1, &extrude2 );
-
-	vertexCount=2;
-	Int lastEdgeVertex2Index=0;
-	Int lastExtrude2Index=1;
-
-	for( i = 0; i < indicesPerMesh; i += 2 )
+	const Int numEdges = indicesPerMesh / 2;
+	s_shadowEdgeChain.build(silhouetteIndices, numEdges);
+	Int nextEdgeSearch = 0;
+	auto findNextUnused = [&]() -> Int
 	{
-		Short currentEdgeEnd=silhouetteIndices[i+1];
+		while (nextEdgeSearch < numEdges && s_shadowEdgeChain.edgeUsed[static_cast<size_t>(nextEdgeSearch)])
+			++nextEdgeSearch;
+		if (nextEdgeSearch >= numEdges)
+			return -1;
+		s_shadowEdgeChain.markUsed(nextEdgeSearch);
+		return nextEdgeSearch++;
+	};
 
-		//look for edge connected to this one and move it next to this edge
-		//in index list.  Rendering edges back-to-back improves vertex cache usage.
-		for (k=i+2; k<indicesPerMesh; k+=2)
-			if (silhouetteIndices[k]==currentEdgeEnd)
-			{
-				//swap the two edges
-				std::swap(silhouetteIndices[i+2], silhouetteIndices[k]);
-				std::swap(silhouetteIndices[i+3], silhouetteIndices[k+1]);
-				break;
-			}
+	Vector3 *dstVerts = shadowVolume->GetVertsPtr();
+	UnsignedShort *dstIndices = shadowVolume->GetIndicesPtr();
+	const Vector3 *const srcVerts = geomMesh->m_posedVerts ? geomMesh->m_posedVerts : geomMesh->m_verts;
 
-		if (k >= indicesPerMesh)
+	Int curEdge = findNextUnused();
+	Short stripStartIndex = silhouetteIndices[curEdge * 2];
+	Short stripStartVertex = 0;
+
+	const Vector3& firstEv = srcVerts[stripStartIndex];
+	extrude2 = firstEv - *lightPosObject;
+	extrude2 *= shadowExtrudeDistance;
+	extrude2 += firstEv;
+	dstVerts[0] = firstEv;
+	dstVerts[1] = extrude2;
+
+	vertexCount = 2;
+	polygonCount = 0;
+	Int lastEdgeVertex2Index = 0;
+	Int lastExtrude2Index = 1;
+
+	for (Int emitted = 0; emitted < numEdges; ++emitted)
+	{
+		const Short currentEdgeEnd = silhouetteIndices[curEdge * 2 + 1];
+		const Int nextConnected = s_shadowEdgeChain.popNextEdge(static_cast<Int>(currentEdgeEnd));
+		UnsignedShort *tri = dstIndices + polygonCount * 3;
+
+		if (nextConnected < 0)
 		{
-			//reached end of strip. Insert final edge.
-			//Check if last edge wraps around to start.
 			if (currentEdgeEnd == stripStartIndex)
 			{
-				//add end of strip that wraps around to start (forming closed cylinder/shape)
-				//
-				// add the polygon consisting of the two edge vertices and the
-				// first extruded point
-				//
-				indexList[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-				indexList[ 2 ] = stripStartVertex;  // edgeVertex2 index
-				shadowVolume->SetPolygonIndex( polygonCount, indexList );
-
-				indexList[ 0 ] = stripStartVertex;  // edgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // extrude1 index
-				indexList[ 2 ] = stripStartVertex+1;  // extrude2 index
-				shadowVolume->SetPolygonIndex( polygonCount + 1, indexList );
+				tri[0] = static_cast<UnsignedShort>(lastEdgeVertex2Index);
+				tri[1] = static_cast<UnsignedShort>(lastExtrude2Index);
+				tri[2] = static_cast<UnsignedShort>(stripStartVertex);
+				tri[3] = static_cast<UnsignedShort>(stripStartVertex);
+				tri[4] = static_cast<UnsignedShort>(lastExtrude2Index);
+				tri[5] = static_cast<UnsignedShort>(stripStartVertex + 1);
 			}
 			else
 			{
-				//add end of strip.  Finishes the last 2 polygons.
-				const Vector3& ev=geomMesh->GetVertex(currentEdgeEnd);
-				shadowVolume->SetVertex( vertexCount, &ev );
-
-				//
-				// add the polygon consisting of the two edge vertices and the
-				// first extruded point
-				//
-				indexList[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-				indexList[ 2 ] = vertexCount;  // edgeVertex2 index
-				shadowVolume->SetPolygonIndex( polygonCount, indexList );
-
-				// take the other edge point and extrude away from light
+				const Vector3& ev = srcVerts[currentEdgeEnd];
 				extrude2 = ev - *lightPosObject;
 				extrude2 *= shadowExtrudeDistance;
 				extrude2 += ev;
-				// add the one new vertex
-				shadowVolume->SetVertex( vertexCount + 1, &extrude2 );
+				dstVerts[vertexCount] = ev;
+				dstVerts[vertexCount + 1] = extrude2;
 
-				indexList[ 0 ] = vertexCount;  // edgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // extrude1 index
-				indexList[ 2 ] = vertexCount+1;  // extrude2 index
-				shadowVolume->SetPolygonIndex( polygonCount + 1, indexList );
+				tri[0] = static_cast<UnsignedShort>(lastEdgeVertex2Index);
+				tri[1] = static_cast<UnsignedShort>(lastExtrude2Index);
+				tri[2] = static_cast<UnsignedShort>(vertexCount);
+				tri[3] = static_cast<UnsignedShort>(vertexCount);
+				tri[4] = static_cast<UnsignedShort>(lastExtrude2Index);
+				tri[5] = static_cast<UnsignedShort>(vertexCount + 1);
 
-				lastEdgeVertex2Index=vertexCount;
-				lastExtrude2Index=vertexCount+1;
+				lastEdgeVertex2Index = vertexCount;
+				lastExtrude2Index = vertexCount + 1;
 				vertexCount += 2;
 			}
 
-			if ((i+2) >= indicesPerMesh)
-			{
-				//finished with all silhouette edges
-				polygonCount += 2;
-#ifdef RECORD_SHADOW_STRIP_STATS
-				numStrips++;
-#endif
-				break;	//reached end of all edges
-			}
+			polygonCount += 2;
+			if (emitted + 1 >= numEdges)
+				break;
 
-			//Start a new strip by adding first vertex and extrusion.
-			const Vector3& ev=geomMesh->GetVertex( silhouetteIndices[ i+2 ] );
-			// take one edge point and extrude away from the light
+			curEdge = findNextUnused();
+			stripStartIndex = silhouetteIndices[curEdge * 2];
+			stripStartVertex = static_cast<Short>(vertexCount);
+			const Vector3& ev = srcVerts[stripStartIndex];
 			extrude2 = ev - *lightPosObject;
 			extrude2 *= shadowExtrudeDistance;
 			extrude2 += ev;
-
-			lastEdgeVertex2Index=vertexCount;
-			lastExtrude2Index=vertexCount + 1;
-			//record start of new strip info
-			stripStartIndex=silhouetteIndices[ i+2 ];
-			stripStartVertex=lastEdgeVertex2Index;
-
-			shadowVolume->SetVertex( lastEdgeVertex2Index, &ev );
-			shadowVolume->SetVertex( lastExtrude2Index, &extrude2 );
+			dstVerts[vertexCount] = ev;
+			dstVerts[vertexCount + 1] = extrude2;
+			lastEdgeVertex2Index = vertexCount;
+			lastExtrude2Index = vertexCount + 1;
 			vertexCount += 2;
-
-			polygonCount += 2;
-#ifdef RECORD_SHADOW_STRIP_STATS
-			numStrips++;
-			stripLength=1;
-#endif
-			continue;
 		}
 		else
 		{
-			//continue existing strip by adding extra vertex and extrusion
-
-			const Vector3& ev=geomMesh->GetVertex( currentEdgeEnd );
-			shadowVolume->SetVertex( vertexCount, &ev );
-			//
-			// add the polygon consisting of the two edge vertices and the
-			// first extruded point
-			//
-			indexList[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-			indexList[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-			indexList[ 2 ] = vertexCount;  // edgeVertex2 index
-			shadowVolume->SetPolygonIndex( polygonCount, indexList );
-
-			// take the other edge point and extrude away from light
+			const Vector3& ev = srcVerts[currentEdgeEnd];
 			extrude2 = ev - *lightPosObject;
 			extrude2 *= shadowExtrudeDistance;
 			extrude2 += ev;
+			dstVerts[vertexCount] = ev;
+			dstVerts[vertexCount + 1] = extrude2;
 
-			// add the one new vertex
-			shadowVolume->SetVertex( vertexCount + 1, &extrude2 );
+			tri[0] = static_cast<UnsignedShort>(lastEdgeVertex2Index);
+			tri[1] = static_cast<UnsignedShort>(lastExtrude2Index);
+			tri[2] = static_cast<UnsignedShort>(vertexCount);
+			tri[3] = static_cast<UnsignedShort>(vertexCount);
+			tri[4] = static_cast<UnsignedShort>(lastExtrude2Index);
+			tri[5] = static_cast<UnsignedShort>(vertexCount + 1);
 
-			indexList[ 0 ] = vertexCount;  // edgeVertex2 index
-			indexList[ 1 ] = lastExtrude2Index;  // extrude1 index
-			indexList[ 2 ] = vertexCount+1;  // extrude2 index
-			shadowVolume->SetPolygonIndex( polygonCount + 1, indexList );
-
-			lastEdgeVertex2Index=vertexCount;
-			lastExtrude2Index=vertexCount+1;
-
+			lastEdgeVertex2Index = vertexCount;
+			lastExtrude2Index = vertexCount + 1;
 			vertexCount += 2;
 			polygonCount += 2;
+			curEdge = nextConnected;
 		}
-#ifdef RECORD_SHADOW_STRIP_STATS
-		//Continuing strip.
-		stripLength++;
-		maxStripLength=std::max(stripLength, maxStripLength);
-#endif
 	}
 
 	shadowVolume->SetNumActivePolygon(polygonCount);
 	shadowVolume->SetNumActiveVertex(vertexCount);
+	shadowVolume->InvalidateWorldCache();
 }
 
 // Copies a position into a shadow volume vertex.
@@ -3176,15 +3288,10 @@ void W3DVolumetricShadow::constructVolumeVB( Vector3 *lightPosObject,Real shadow
 {
 	Geometry *shadowVolume;
 	Vector3 extrude2;  // the polypoints extruded from edge and light
-	Vector3 edgeVertex2;  // second edge of silhouette
-	Int i,k;
 	Int vertexCount;
 	Int polygonCount;
 	Int indicesPerMesh;
 	W3DShadowGeometryMesh *geomMesh;
-
-	W3DBufferManager::W3DVertexBufferSlot *vbSlot;
-	W3DBufferManager::W3DIndexBufferSlot *ibSlot;
 
 	// sanity
 	if( volumeIndex < 0 ||
@@ -3208,6 +3315,146 @@ void W3DVolumetricShadow::constructVolumeVB( Vector3 *lightPosObject,Real shadow
 		return;
 
 	}
+
+#ifndef SV_DEBUG
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Build exact-sized static volume in CPU memory in 1 pass for unified batching
+	indicesPerMesh = m_numIndicesPerMesh[meshIndex];
+	if (indicesPerMesh < 2)
+		return;
+
+	geomMesh = m_geometry->getMesh(meshIndex);
+	const Vector3 *const srcVerts = geomMesh->m_posedVerts ? geomMesh->m_posedVerts : geomMesh->m_verts;
+	Short *silhouetteIndices = m_silhouetteIndex[meshIndex];
+	const Int numEdges = indicesPerMesh / 2;
+
+	static std::vector<Vector3> s_staticBuildVerts;
+	static std::vector<UnsignedShort> s_staticBuildIndices;
+	s_staticBuildVerts.clear();
+	s_staticBuildIndices.clear();
+	s_staticBuildVerts.reserve(static_cast<size_t>(numEdges) * 4);
+	s_staticBuildIndices.reserve(static_cast<size_t>(numEdges) * 6);
+
+	s_shadowEdgeChain.build(silhouetteIndices, numEdges);
+	Int nextEdgeSearch = 0;
+	auto findNextUnused = [&]() -> Int
+	{
+		while (nextEdgeSearch < numEdges && s_shadowEdgeChain.edgeUsed[static_cast<size_t>(nextEdgeSearch)])
+			++nextEdgeSearch;
+		if (nextEdgeSearch >= numEdges)
+			return -1;
+		s_shadowEdgeChain.markUsed(nextEdgeSearch);
+		return nextEdgeSearch++;
+	};
+
+	Int curEdge = findNextUnused();
+	Short stripStartIndex = silhouetteIndices[curEdge * 2];
+	Short stripStartVertex = 0;
+
+	const Vector3& firstEv = srcVerts[stripStartIndex];
+	extrude2 = firstEv - *lightPosObject;
+	extrude2 *= shadowExtrudeDistance;
+	extrude2 += firstEv;
+	s_staticBuildVerts.push_back(firstEv);
+	s_staticBuildVerts.push_back(extrude2);
+
+	vertexCount = 2;
+	polygonCount = 0;
+	Int lastEdgeVertex2Index = 0;
+	Int lastExtrude2Index = 1;
+
+	for (Int emitted = 0; emitted < numEdges; ++emitted)
+	{
+		const Short currentEdgeEnd = silhouetteIndices[curEdge * 2 + 1];
+		const Int nextConnected = s_shadowEdgeChain.popNextEdge(static_cast<Int>(currentEdgeEnd));
+
+		if (nextConnected < 0)
+		{
+			if (currentEdgeEnd == stripStartIndex)
+			{
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastEdgeVertex2Index));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastExtrude2Index));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(stripStartVertex));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(stripStartVertex));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastExtrude2Index));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(stripStartVertex + 1));
+			}
+			else
+			{
+				const Vector3& ev = srcVerts[currentEdgeEnd];
+				extrude2 = ev - *lightPosObject;
+				extrude2 *= shadowExtrudeDistance;
+				extrude2 += ev;
+				s_staticBuildVerts.push_back(ev);
+				s_staticBuildVerts.push_back(extrude2);
+
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastEdgeVertex2Index));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastExtrude2Index));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(vertexCount));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(vertexCount));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastExtrude2Index));
+				s_staticBuildIndices.push_back(static_cast<UnsignedShort>(vertexCount + 1));
+
+				lastEdgeVertex2Index = vertexCount;
+				lastExtrude2Index = vertexCount + 1;
+				vertexCount += 2;
+			}
+
+			polygonCount += 2;
+			if (emitted + 1 >= numEdges)
+				break;
+
+			curEdge = findNextUnused();
+			stripStartIndex = silhouetteIndices[curEdge * 2];
+			stripStartVertex = static_cast<Short>(vertexCount);
+			const Vector3& ev = srcVerts[stripStartIndex];
+			extrude2 = ev - *lightPosObject;
+			extrude2 *= shadowExtrudeDistance;
+			extrude2 += ev;
+			s_staticBuildVerts.push_back(ev);
+			s_staticBuildVerts.push_back(extrude2);
+			lastEdgeVertex2Index = vertexCount;
+			lastExtrude2Index = vertexCount + 1;
+			vertexCount += 2;
+		}
+		else
+		{
+			const Vector3& ev = srcVerts[currentEdgeEnd];
+			extrude2 = ev - *lightPosObject;
+			extrude2 *= shadowExtrudeDistance;
+			extrude2 += ev;
+			s_staticBuildVerts.push_back(ev);
+			s_staticBuildVerts.push_back(extrude2);
+
+			s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastEdgeVertex2Index));
+			s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastExtrude2Index));
+			s_staticBuildIndices.push_back(static_cast<UnsignedShort>(vertexCount));
+			s_staticBuildIndices.push_back(static_cast<UnsignedShort>(vertexCount));
+			s_staticBuildIndices.push_back(static_cast<UnsignedShort>(lastExtrude2Index));
+			s_staticBuildIndices.push_back(static_cast<UnsignedShort>(vertexCount + 1));
+
+			lastEdgeVertex2Index = vertexCount;
+			lastExtrude2Index = vertexCount + 1;
+			vertexCount += 2;
+			polygonCount += 2;
+			curEdge = nextConnected;
+		}
+	}
+
+	shadowVolume->Release();
+	if (shadowVolume->Create(vertexCount, polygonCount))
+	{
+		std::memcpy(shadowVolume->GetVertsPtr(), s_staticBuildVerts.data(), static_cast<size_t>(vertexCount) * sizeof(Vector3));
+		std::memcpy(shadowVolume->GetIndicesPtr(), s_staticBuildIndices.data(), static_cast<size_t>(polygonCount) * 3 * sizeof(UnsignedShort));
+		shadowVolume->SetNumActiveVertex(vertexCount);
+		shadowVolume->SetNumActivePolygon(polygonCount);
+		shadowVolume->InvalidateWorldCache();
+	}
+	return;
+#else
+	Vector3 edgeVertex2;  // second edge of silhouette
+	Int i,k;
+	W3DBufferManager::W3DVertexBufferSlot *vbSlot;
+	W3DBufferManager::W3DIndexBufferSlot *ibSlot;
 
 	//*****************************************************************************************/
 	//Do an initial pass through silhouette data to determine the actual vertex/polygon counts.
@@ -3503,6 +3750,7 @@ void W3DVolumetricShadow::constructVolumeVB( Vector3 *lightPosObject,Real shadow
 	}
 
 //	DEBUG_ASSERTLOG(polygonCount == vertexCount, ("WARNING***Shadow volume mesh not optimal: %s",m_geometry->Get_Name()));
+#endif
 }
 
 // allocateShadowVolume =======================================================
@@ -3855,6 +4103,8 @@ void W3DVolumetricShadowManager::renderStencilShadows()
 void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 {
 	PROFILER_SECTION_NAME("W3DVolumetricShadowManager::renderShadows");
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Volumetric shadow render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addVolShadowNs);
 	W3DVolumetricShadow *shadow;
 	Int numRenderedShadows = 0;
 
@@ -3872,6 +4122,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
  	beX = bbox.Extent.X;
  	beY = bbox.Extent.Y;
  	beZ = bbox.Extent.Z;
+	s_frameMinTerrainHeight = TheTerrainRenderObject->getMinHeight();
 
 	if (m_shadowList && TheGlobalData->m_useShadowVolumes)
 	{
@@ -3881,10 +4132,10 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		if (!m_pDev)
 			return;	//need device to render anything.
 
- 		//According to Nvidia there's a D3D bug that happens if you don't start with a
- 		//new dynamic VB each frame - so we force a DISCARD by overflowing the counter.
- 		nShadowIndicesInBuf = 0xffff;
- 		nShadowVertsInBuf = 0xffff;
+		//According to Nvidia there's a D3D bug that happens if you don't start with a
+		//new dynamic VB each frame - so we force a DISCARD by overflowing the counter.
+		nShadowIndicesInBuf = SHADOW_INDEX_SIZE;
+		nShadowVertsInBuf = SHADOW_VERTEX_SIZE;
 
 		//Set W3D to some known state
 		VertexMaterialClass *vmat=VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
@@ -3968,6 +4219,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		lastActiveVertexBuffer=nullptr;	//reset
 
 		m_dynamicShadowVolumesToRender=nullptr;	//clear list of pending dynamic shadows
+#ifdef SV_DEBUG
 		W3DVolumetricShadowRenderTask *shadowDynamicTasksStart,*shadowDynamicTask;
 
 		// step through each of our shadows and render
@@ -3993,7 +4245,168 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 				}
 			}
 		}
+#else
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Batch all dynamic shadow volumes into world-space VB/IB (1 upload + 1 draw per pass)
+		for (shadow = m_shadowList; shadow; shadow = shadow->m_next)
+		{
+			if (shadow->m_isEnabled && !shadow->m_isInvisibleEnabled)
+			{
+				shadow->Update();
+			}
+		}
 
+		static std::vector<SHADOW_DYNAMIC_VOLUME_VERTEX> s_dynBatchVerts;
+		static std::vector<UnsignedShort> s_dynBatchIndices;
+		static std::vector<W3DVolumetricShadowRenderTask *> s_dynFallbackTasks;
+		s_dynBatchVerts.clear();
+		s_dynBatchIndices.clear();
+		s_dynFallbackTasks.clear();
+
+		Bool multiChunk = FALSE;
+		Int singleChunkVerts = 0;
+		Int singleChunkPolys = 0;
+		const D3DMATRIX identityWorld = To_D3DMATRIX(Matrix3D(true));
+
+		auto uploadAndDrawDynamicChunk = [&](Bool drawBothPasses) -> Bool
+		{
+			const Int numVerts = static_cast<Int>(s_dynBatchVerts.size());
+			const Int numIndices = static_cast<Int>(s_dynBatchIndices.size());
+			const Int numPolys = numIndices / 3;
+			if (numVerts <= 0 || numPolys <= 0)
+				return FALSE;
+
+			SHADOW_DYNAMIC_VOLUME_VERTEX *pvVertices = nullptr;
+			if (shadowVertexBufferD3D->Lock(0, numVerts * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX), (unsigned char **)&pvVertices, D3DLOCK_DISCARD) != D3D_OK)
+				return FALSE;
+			s_shadowVbDiscardEpoch++;
+			if (!s_shadowVbDiscardEpoch) s_shadowVbDiscardEpoch = 1;
+			memcpy(pvVertices, s_dynBatchVerts.data(), numVerts * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+			shadowVertexBufferD3D->Unlock();
+
+			UnsignedShort *pvIndices = nullptr;
+			if (shadowIndexBufferD3D->Lock(0, numIndices * sizeof(UnsignedShort), (unsigned char **)&pvIndices, D3DLOCK_DISCARD) != D3D_OK)
+				return FALSE;
+			s_shadowIbDiscardEpoch++;
+			if (!s_shadowIbDiscardEpoch) s_shadowIbDiscardEpoch = 1;
+			memcpy(pvIndices, s_dynBatchIndices.data(), numIndices * sizeof(UnsignedShort));
+			shadowIndexBufferD3D->Unlock();
+
+			m_pDev->SetTransform(D3DTS_WORLD, &identityWorld);
+			if (shadowVertexBufferD3D != lastActiveVertexBuffer)
+			{
+				m_pDev->SetStreamSource(0, shadowVertexBufferD3D, sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+				lastActiveVertexBuffer = shadowVertexBufferD3D;
+			}
+			m_pDev->SetIndices(shadowIndexBufferD3D, 0);
+
+			if (DX8Wrapper::_Is_Triangle_Draw_Enabled())
+			{
+				Debug_Statistics::Record_DX8_Polys_And_Vertices(numPolys, numVerts, ShaderClass::_PresetOpaqueShader);
+				m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, numVerts, 0, numPolys);
+				if (drawBothPasses)
+				{
+					m_pDev->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_DECRSAT);
+					m_pDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+					Debug_Statistics::Record_DX8_Polys_And_Vertices(numPolys, numVerts, ShaderClass::_PresetOpaqueShader);
+					m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, numVerts, 0, numPolys);
+					m_pDev->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_INCR);
+					m_pDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
+				}
+			}
+			return TRUE;
+		};
+
+		W3DVolumetricShadowRenderTask *dynTask = m_dynamicShadowVolumesToRender;
+		while (dynTask)
+		{
+			Geometry *geom = nullptr;
+			const Vector3 *srcVerts = nullptr;
+			const UnsignedShort *srcIndices = nullptr;
+			const Matrix3D *worldXform = nullptr;
+			Int numVerts = 0;
+			Int numPolys = 0;
+			Bool isWorldSpace = FALSE;
+			if (dynTask->m_parentShadow->getBatchedVolumeMeshData(
+					dynTask->m_meshIndex, dynTask->m_lightIndex,
+					geom, srcVerts, numVerts, srcIndices, numPolys, worldXform, isWorldSpace))
+			{
+				const Int numIndices = numPolys * 3;
+				if (numVerts > SHADOW_VERTEX_SIZE || numIndices > SHADOW_INDEX_SIZE)
+				{
+					dynTask->m_cachedVbEpoch = 0;
+					dynTask->m_cachedIbEpoch = 0;
+					dynTask->m_parentShadow->RenderVolume(dynTask->m_meshIndex, dynTask->m_lightIndex, dynTask, FALSE);
+					s_dynFallbackTasks.push_back(dynTask);
+					numRenderedShadows++;
+				}
+				else
+				{
+					if (static_cast<Int>(s_dynBatchVerts.size()) + numVerts > SHADOW_VERTEX_SIZE ||
+						static_cast<Int>(s_dynBatchIndices.size()) + numIndices > SHADOW_INDEX_SIZE)
+					{
+						uploadAndDrawDynamicChunk(TRUE);
+						s_dynBatchVerts.clear();
+						s_dynBatchIndices.clear();
+						multiChunk = TRUE;
+					}
+
+					const size_t baseVert = s_dynBatchVerts.size();
+					const size_t baseIdx = s_dynBatchIndices.size();
+					s_dynBatchVerts.resize(baseVert + static_cast<size_t>(numVerts));
+					SHADOW_DYNAMIC_VOLUME_VERTEX *dstVerts = s_dynBatchVerts.data() + baseVert;
+					if (isWorldSpace)
+					{
+						std::memcpy(dstVerts, srcVerts, static_cast<size_t>(numVerts) * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+					}
+					else if (geom->HasValidWorldCache(*worldXform, numVerts))
+					{
+						std::memcpy(dstVerts, geom->m_cachedWorldVerts.data(), static_cast<size_t>(numVerts) * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+					}
+					else
+					{
+						geom->m_cachedWorldVerts.resize(static_cast<size_t>(numVerts));
+						SHADOW_DYNAMIC_VOLUME_VERTEX *cachedVerts = geom->m_cachedWorldVerts.data();
+						Vector3 transformed;
+						for (Int v = 0; v < numVerts; ++v)
+						{
+							Matrix3D::Transform_Vector(*worldXform, srcVerts[v], &transformed);
+							dstVerts[v].x = transformed.X;
+							dstVerts[v].y = transformed.Y;
+							dstVerts[v].z = transformed.Z;
+							cachedVerts[v] = dstVerts[v];
+						}
+						geom->m_cachedWorldXform = *worldXform;
+						geom->m_cachedWorldValid = TRUE;
+					}
+
+					s_dynBatchIndices.resize(baseIdx + static_cast<size_t>(numIndices));
+					UnsignedShort *dstIndices = s_dynBatchIndices.data() + baseIdx;
+					const UnsignedShort baseVertU16 = static_cast<UnsignedShort>(baseVert);
+					for (Int k = 0; k < numIndices; ++k)
+					{
+						dstIndices[k] = static_cast<UnsignedShort>(srcIndices[k] + baseVertU16);
+					}
+					numRenderedShadows++;
+				}
+			}
+			dynTask = (W3DVolumetricShadowRenderTask *)dynTask->m_nextTask;
+		}
+
+		if (!s_dynBatchVerts.empty())
+		{
+			if (multiChunk)
+			{
+				uploadAndDrawDynamicChunk(TRUE);
+			}
+			else if (uploadAndDrawDynamicChunk(FALSE))
+			{
+				singleChunkVerts = static_cast<Int>(s_dynBatchVerts.size());
+				singleChunkPolys = static_cast<Int>(s_dynBatchIndices.size()) / 3;
+			}
+		}
+#endif
+
+#ifdef SV_DEBUG
 		// Set vertex format to that used by static shadow volumes
 		m_pDev->SetVertexShader(W3DBufferManager::getDX8Format(W3DBufferManager::VBM_FVF_XYZ));
 
@@ -4010,6 +4423,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 				numRenderedShadows++;
 			}
 		}
+#endif
 
 		// change the stencil op to decrement
 		m_pDev->SetRenderState( D3DRS_STENCILPASS,  D3DSTENCILOP_DECRSAT);
@@ -4021,6 +4435,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 
 		m_pDev->SetRenderState(D3DRS_CULLMODE,D3DCULL_CCW);
 
+#ifdef SV_DEBUG
 		for (nextVb=TheW3DBufferManager->getNextVertexBuffer(nullptr,W3DBufferManager::VBM_FVF_XYZ);nextVb != nullptr; nextVb=TheW3DBufferManager->getNextVertexBuffer(nextVb,W3DBufferManager::VBM_FVF_XYZ))
 		{
 			nextTask=(W3DVolumetricShadowRenderTask *)nextVb->m_renderTaskList;
@@ -4041,12 +4456,32 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 			shadowDynamicTask->m_parentShadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex,shadowDynamicTask,TRUE);
 			shadowDynamicTask=(W3DVolumetricShadowRenderTask *)shadowDynamicTask->m_nextTask;
 		}
+#else
+		if (!multiChunk && singleChunkPolys > 0 && DX8Wrapper::_Is_Triangle_Draw_Enabled())
+		{
+			m_pDev->SetTransform(D3DTS_WORLD, &identityWorld);
+			if (shadowVertexBufferD3D != lastActiveVertexBuffer)
+			{
+				m_pDev->SetStreamSource(0, shadowVertexBufferD3D, sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+				lastActiveVertexBuffer = shadowVertexBufferD3D;
+			}
+			m_pDev->SetIndices(shadowIndexBufferD3D, 0);
+			Debug_Statistics::Record_DX8_Polys_And_Vertices(singleChunkPolys, singleChunkVerts, ShaderClass::_PresetOpaqueShader);
+			m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, singleChunkVerts, 0, singleChunkPolys);
+		}
+		for (W3DVolumetricShadowRenderTask *fallbackTask : s_dynFallbackTasks)
+		{
+			fallbackTask->m_parentShadow->RenderVolume(fallbackTask->m_meshIndex, fallbackTask->m_lightIndex, fallbackTask, TRUE);
+		}
+#endif
 
+#ifdef SV_DEBUG
 		//Reset all render tasks for next frame.
 		for (nextVb=TheW3DBufferManager->getNextVertexBuffer(nullptr,W3DBufferManager::VBM_FVF_XYZ);nextVb != nullptr; nextVb=TheW3DBufferManager->getNextVertexBuffer(nextVb,W3DBufferManager::VBM_FVF_XYZ))
 		{
 			nextVb->m_renderTaskList=nullptr;
 		}
+#endif
 
 		m_pDev->SetRenderState(D3DRS_CULLMODE,D3DCULL_CW);
 //		m_pDev->SetRenderState(D3DRS_ZBIAS,0);	///@todo: See if this helps or makes things worse.

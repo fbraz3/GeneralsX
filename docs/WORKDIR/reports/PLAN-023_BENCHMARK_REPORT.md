@@ -221,3 +221,49 @@ GeneralsX received a major rendering, audio, memory, and build-time optimization
 - **Hybrid-GPU Adapter Selection Fix (`D3D11Backend::initializeAdapter()`)**: On dual-AMD laptops where both the APU (`Vega 8`, `2,033 MB` carved-out UMA) and dGPU (`Radeon 540X`, `2,029 MB`) matched the `<= 2048 MB && shared > 2×vram` heuristic, `D3D11Backend` previously chose the iGPU by a 4 MB tie-breaker. Comparing `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE` index 0 against `DXGI_GPU_PREFERENCE_MINIMUM_POWER` index 0 LUID now automatically promotes the discrete GPU (`Radeon 540X Series`) with zero registry overrides.
 - **Why Vega 8 iGPU shows lower `render - present` than Radeon 540X dGPU**: Both lock cleanly at **`60.0 FPS`** with **`0` pass breaks**, and `d3d11` stays **`2.1×–3.2×` faster per draw** than `d3d8to9` on both GPUs. The `~0.4 ms` higher `r-p` on the discrete 540X reflects PowerXpress / PCIe cross-adapter frame handoff overhead to the iGPU-connected display on this light 2-player workload.
 - **Telemetry & Determinism**: System32 DLLs (`d3d11.dll`, `dxgi.dll`, `d3d9.dll`) verified; `D3D11Backend::present()` does not double-count `present_ms`; `ShowFPS` and Low-End Hardware Preset symbols confirmed in both `GeneralsXZH.exe` and `GeneralsX.exe`; **`0` Out of Sync** on both Linux and macOS replays across every driver and GPU.
+
+---
+
+## Verified Late-Game 8P & 6P Results (macOS Apple M1 / Metal — Waves 6.4/6.4b, 6.5 & 7.2/7.2b)
+> Branch: `perf/plan-023-wave6-wave7` (follow-up after PR 544). Captured on Apple M1 (`Metal`, `macos-vulkan` RelWithDebInfo + ThinLTO, `-perfStats` CSV telemetry).
+
+### 8P Unit-Packed Savegame — Deterministic Pathfinding (`Wave 7.2 → Wave 7.2b`)
+
+| Metric | Wave 7.2 (Before `7.2b`) | Wave 7.2b (Matched `t=35..235s`) | Wave 7.2b (Full 7.5-min) | Change |
+|---|---:|---:|---:|---:|
+| **`pf ms/call`** | `10.91 ms` avg (`11.12` med) | **`7.49 ms`** | **`6.66 ms`** | **`−31.3%` matched / `−39.0%` full** |
+| **`pathfind_ms`** (avg / Top 20%) | `1.186 ms` / `2.705 ms` | **`0.908 ms`** | **`0.514 ms` / `1.620 ms`** | **`−40.1%` Top 20%** |
+| **`logic_ms`** (avg / Top 20%) | `2.639 ms` / `5.368 ms` | **`2.151 ms`** | **`1.690 ms` / `3.783 ms`** | **`−29.5%` Top 20%** |
+| **FPS** (avg / Top 20% heaviest) | `55.4` / `51.1` | **`56.3`** | **`57.0` / `54.2`** | **`+3.1 FPS` Top 20%** |
+
+### 8P Unit-Packed Savegame — Rendering (`w72b → w64 → w64b`, matched `t=35..473s`, `n=433`)
+
+| Metric | `w72b` | `w64` (Dynamic Shadows) | **`w64b` (Unified Shadows + UI)** | `w64 → w64b` | Cumulative `w72b → w64b` |
+|---|---:|---:|---:|---:|---:|
+| **`vol_shadow_ms`** (avg / max) | `0.630` / `1.27 ms` | `0.513` / `1.41 ms` | **`0.382` / `0.85 ms`** | **`−25.4%`** | **`−39.3%`** (max **`−33%`**) |
+| **`draws / frame`** (avg / max) | `877.4` / `3,244` | `735.2` / `2,771` | **`568.4` / `1,173`** | **`−22.7%` (`−167/f`)** | **`−35.2%` (`−309/f`)** (max **`−64%`**) |
+| **`vu_rebuilds / frame`** (avg / max) | `609.2` / `1,516` | `466.0` / `2,054` | **`319.8` / `782`** | **`−31.4%` (`−146/f`)** | **`−47.5%` (`−289/f`)** (max **`−48%`**) |
+| **`buf_uploads / frame`** | `8.36` | `8.48` | **`7.11`** | **`−16.2%`** | **`−15.0%`** |
+| **`r - p` (CPU render − present)** | `2.779 ms` | `2.670 ms` | **`2.521 ms`** | **`−5.6%`** | **`−9.3%`** |
+| `ui_2d_ms` | `0.432 ms` | `0.450 ms` | **`0.435 ms`** | `−3.3%` | `+0.8%` |
+
+*(During a stress burst of ~30 MiGs and 7 simultaneous nuclear strikes dropping FPS to `32.5`, CPU stayed well under budget at `logic_ms = 3.86 ms` and `r-p = 5.59 ms`; the dip was GPU fillrate in `present_ms = 18.92 ms` from overlapping full-screen alpha mushroom clouds.)*
+
+### 6P Replay (`macos_6p_custom_map.rep`, matched `t=10..118s`, `dx8_draws/f` `293.5 vs 292.8`)
+
+| Metric | `w72b` | **`w64b` (Unified Shadows + UI)** | Change |
+|---|---:|---:|---:|
+| **Determinism** | `0` OOS | **`0` OOS** | Exact parity |
+| **`draws / frame`** | `444.7` (max `580`) | **`301.8`** (max `375`) | **`−32.1%` (`−143/f`)** |
+| **`vu_rebuilds / frame`** | `230.6` (max `326`) | **`120.8`** (max `173`) | **`−47.6%` (`−110/f`)** |
+| **`vol_shadow_ms`** | `0.951 ms` (max `1.35`) | **`0.724 ms`** (max `0.91`) | **`−23.9%`** (max **`−33%`**) |
+| **`ui_2d_ms`** | `0.293 ms` (max `0.78`) | **`0.271 ms`** (max `0.42`) | **`−7.3%`** (max **`−46%`**) |
+| **`buf_uploads / frame`** | `4.77` | **`3.03`** | **`−36.5%`** |
+| **`pass_breaks`** | `0.40` | **`0.10`** | **`−75.0%`** |
+| **`r - p` (CPU render − present)** | `2.912 ms` (max `3.94`) | **`2.707 ms`** (max `2.99`) | **`−7.0%`** (max **`−24%`**) |
+
+### Validation & Determinism Summary
+- **Unit tests**: `graphics_driver_test` **`37/37 PASSED`** (macOS native, 35 ms).
+- **Dual-game builds**: `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) built cleanly with ThinLTO.
+- **Headless WebGPU WASM replay (`macos_2p_vanilla_map.rep`, full `24:39` match)**: **`REPLAY_CRC_CHECKPOINT frame=100 inGame=0x318EE459 replay=0x318EE459`**, **`REPLAY_CRC_VERIFIED comparisons=443` (`0` Out of Sync)**, **`51.28 s`** wall time (`42 s` sim).
+- **Gate outcomes**: **Wave 6.2** (Metal parallel command encoding) and **Wave 7.3** (multi-threaded CPU simulation) confirmed **NO-GO** based on measured M1 data; **Wave 6.1** (Rigid Mesh Instancing) deferred to a dedicated follow-up PR.

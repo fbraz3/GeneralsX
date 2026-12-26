@@ -23,10 +23,12 @@
 #endif
 
 class PathfindCell;
+class PathfindOpenList;
 
 class PathfindCellInfo
 {
 	friend class PathfindCell;
+	friend class PathfindOpenList;
 public:
 #if RETAIL_COMPATIBLE_PATHFINDING
 	static void forceCleanPathFindCellInfos();
@@ -42,7 +44,9 @@ protected:
 	static PathfindCellInfo *s_firstFree;							///<
 
 
-	PathfindCellInfo *m_nextOpen, *m_prevOpen;						///< for A* "open" list, shared by closed list
+	PathfindCellInfo *m_nextOpen, *m_prevOpen;						///< for A* "closed" list
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 intrusive index into PathfindOpenList 4-ary heap (-1 if not in open list)
+	Int m_openHeapIndex;
 
 	PathfindCellInfo *m_pathParent;												///< "parent" cell from pathfinder
 	PathfindCell *m_cell;															///< Cell this info belongs to currently.

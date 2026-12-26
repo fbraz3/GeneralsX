@@ -260,8 +260,23 @@ Higher architectural effort; prioritize based on heavy late-game replay profiles
 - **Verification**: Heavy 4v4 / 8-player late-game replay benchmark across Metal, Vulkan, and D3D11 with identical visual output.
 
 ### 6.2 Parallel Command Encoding on Metal
-- [ ] **Files**: `Core/GeneralsX/Drivers/Graphics/Metal/Source/MetalBackend.mm`
-- **Condition**: Evaluate `MTLParallelRenderCommandEncoder` or a dedicated submission worker thread **only if** heavy 4v4 / 8-player replays (>1,500 draws/frame) show CPU command encoding becoming a measurable bottleneck. On 2-player replays (~2.82 ms total render time), single-threaded encoding already keeps `pass_breaks = 0.0/s`.
+- [x] **Skipped (NO-GO gate)**: Verified on `macos_6p_custom_map.rep`, `linux_6p_custom_map.rep`, and the 7.5-minute 8P unit-packed savegame on Apple M1 (`r-p = 2.60–2.90 ms` avg, `< 1,500 draws/frame` average, well under the `> 4 ms` CPU encoding gate).
+
+### 6.4 Volumetric Shadow Unified Batching, Extrusion & `Render2DClass` Fast Copy *(Data-Driven from 8P Profiling)*
+- [x] **Files**: `Generals{,MD}/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DVolumetricShadow.h`, `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp`, `Generals{,MD}/Code/Libraries/Source/WWVegas/WW3D2/render2d.cpp`
+- **Problem**: 7.5-minute 8P savegame breakdown showed `vol_shadow_ms` (`0.630 ms` avg, `1.27 ms` peak) and `ui_2d_ms` (`0.432 ms` avg, `1.64 ms` peak) are the top 2 real render costs — while `skin_render_ms` was only `0.009 ms` avg (`0.000–0.025 ms` on 2p/6p).
+- **Wave 6.4 fix**: Increased dynamic shadow ring capacity (`4096/8192` → `32768/65536`), added coarse airborne AABB cull + per-frame cached `s_frameMinTerrainHeight` + CRT `std::fabsf`/`std::sqrtf` before `getGroundHeight()`, batched all non-`SV_DEBUG` dynamic shadow volumes into world-space VB/IB (1 upload + 1 draw per pass), hoisted `Render2DClass::Render()` FVF offsets/stride, and switched index copies to `std::memcpy`.
+- **Wave 6.4b fix**: Unified static and dynamic/skinned volumetric shadows outside `SV_DEBUG` by building exact-sized static volumes in CPU memory in 1 pass and merging all visible shadow volumes into a single world-space dynamic VB/IB (`65532` verts / `196608` indices → **2 draw calls total** and 1 identity transform per frame). Added per-`Geometry` cached world-space vertices for stationary casters, `O(E)` generation-stamped silhouette edge chaining (`ShadowEdgeChainScratch`), unnormalized face cross products in `poseSkinMesh()`, identity inverse bypass for skins, hoisted silhouette neighbor/vertex/normal pointers, `std::fabsf`/`std::sqrtf` cleanup, and a 30-frame stationary ground-height cache.
+- **Verified Results (Apple M1 / Metal)**:
+  - **8P savegame** (matched `t=35..473s`, `n=433`): `vol_shadow_ms` `0.630 → 0.382 ms` (**−39.3%**, peak `1.27 → 0.85 ms`), `draws/f` `877.4 → 568.4` (**−35.2%**, `−309/f`, peak `−64%`), `vu_rebuilds/f` `609.2 → 319.8` (**−47.5%**, `−289/f`, peak `−62%`), `buf_uploads/f` `8.36 → 7.11` (**−15.0%**), `r-p` `2.779 → 2.521 ms` (**−9.3%**).
+  - **6P replay (`macos_6p_custom_map.rep`, matched `t=10..118s`, `dx8_draws/f` `293.5 vs 292.8`)**: `vol_shadow_ms` `0.951 → 0.724 ms` (**−23.9%**, peak `1.35 → 0.91 ms`), `draws/f` `444.7 → 301.8` (**−32.1%**), `vu_rebuilds/f` `230.6 → 120.8` (**−47.6%**), `buf_uploads/f` `4.77 → 3.03` (**−36.5%**), `pass_breaks` `0.40 → 0.10` (**−75.0%**), `r-p` `2.912 → 2.707 ms` (**−7.0%**), **`0` Out of Sync**.
+
+### 6.5 2D UI & Text Rendering Fast Paths *(Data-Driven from 8P Profiling)*
+- [x] **Files**: `Core/Libraries/Source/WWVegas/WW3D2/render2dsentence.{h,cpp}`, `Core/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DDisplayString.{h,cpp}`, `Core/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DDisplay.{h,cpp}`, `Generals{,MD}/Code/GameEngine/{Include,Source}/GameClient/InGameUI.{h,cpp}`
+- **Fix**: Added `Render2DSentenceClass::Move()` and an unclipped position-only translation fast path in `W3DDisplayString::draw()`, a 16-slot batch-scoped UI texture lookup cache in `W3DDisplay::drawImage()`, change-gated formatting in `InGameUI::drawSystemTime()` / `drawGameTime()`, and upfront background-bar batching in `InGameUI::drawPlayerInfoList()`.
+- **Verified Results (Apple M1 / Metal)**:
+  - **6P observer replay (`macos_6p_custom_map.rep`)**: `ui_2d_ms` `0.293 → 0.271 ms` (**−7.3%** vs `w72b`, **−10.4%** vs `w64`; peak `0.78 → 0.42 ms`, **−46%**).
+  - **8P savegame (active HUD)**: `ui_2d_ms` `0.450 → 0.435 ms` (**−3.3%** vs `w64`).
 
 ### 6.3 GPU-Offloaded Cosmetic Particles & Shader Shadow/Terrain Projection
 - [ ] **Files**: `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DParticleSys.cpp`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp`, `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DProjectedShadow.cpp`, `Core/GeneralsX/Drivers/Graphics/`
@@ -277,21 +292,24 @@ Higher architectural effort; prioritize based on heavy late-game replay profiles
 > [!NOTE]
 > Simulation workloads (`Pathfinder`, `PhysicsUpdate`, `AIPlayer`/`AISkirmishPlayer`) stay on the CPU rather than GPU to preserve bit-exact lockstep CRC determinism across ARM64 ↔ x86_64 and GPU vendors, avoid SIMT branch-divergence penalties on A*/AI state machines, and avoid synchronous GPU → CPU readback stalls inside the 30 Hz logic tick.
 
-### 7.1 Heavy 6p/8p Late-Game Tracy Profiling Baseline
-- [ ] **Presets**: `win64-profile`, `linux64-profile`, `macos-profile` (`RTS_BUILD_OPTION_PROFILE_TRACY=ON`)
-- **Goal**: Capture Tracy traces on `linux_6p_custom_map.rep`, `macos_6p_custom_map.rep`, and 4v4/8p battles to quantify real `GameLogic` hotspots (`Pathfinder`, `PartitionManager`, `AIPlayer`/`AISkirmishPlayer`, `PhysicsUpdate`) before modifying simulation code.
+### 7.1 Heavy 6p/8p Late-Game Profiling Baseline
+- [x] Captured `PerfStats` sub-phase breakdowns on `macos_6p_custom_map.rep`, `linux_6p_custom_map.rep`, and a 7.5-minute unit-packed **8P savegame** on macOS Apple M1 (`Metal`), identifying `Pathfinder::internalFindPath()` as `91.5%` of `TheAI->UPDATE()` (`10.91 ms/call` avg, `14–19 ms/call` heavy spikes, dropping FPS from `60.0` to `47.5–52.4`).
 
 ### 7.2 Cache-Friendly Data Structures in `Pathfinder` & `PartitionManager`
-- [ ] **Files**: `Core/GameEngine/Source/GameLogic/AI/AIPathfind.cpp`, `Generals{,MD}/Code/GameEngine/Source/GameLogic/Object/PartitionManager.cpp`
-- **Problem**: Pointer-chasing linked lists, per-query heap allocations, and fragmented open/closed sets degrade CPU cache locality in high-unit-count 4v4/8p matches.
-- **Proposed Fix**: Replace fragmented containers with contiguous flat arrays / reusable arena pools and compact spatial cell indices while strictly preserving tie-breaking, iteration order, and deterministic `WWMath` evaluation.
-- **Verification**: Bit-identical CRCs (**0 Out of Sync**) across `macos_2p_vanilla_map.rep`, `linux_2p_vanilla_map.rep`, `macos_6p_custom_map.rep`, and `linux_6p_custom_map.rep` on ARM64 ↔ x86_64, plus measurable `logic_ms` drop in Tracy.
+- [x] **`Pathfinder` 4-ary min-heap (`PathfindCellInfo.{h,cpp}`, `PathfindCellList.{h,cpp}`, `PathfindCell.{h,cpp}`, `AIPathfind.{h,cpp}`)**: Contiguous 4-ary min-heap open list (`PathfindOpenList`, 16-byte entry + intrusive `m_openHeapIndex`) with bit-exact FIFO tie-breaking for both fixed and retail-compatible modes.
+- [x] **`PartitionManager` contiguous COI storage (`Generals{,MD}/.../PartitionManager.{h,cpp}`)**: Per-cell `std::vector<CellCoiEntry>` (`m_cois` + intrusive `m_cellListIndex`, ordered shift on remove — no swap-remove) with reverse iteration preserving exact LIFO order; `PartitionCell::crc()` untouched.
+- [x] **`Pathfinder` per-search `checkForMovement` & unit lookup caches (`AIPathfind.{h,cpp}`)**: Generation-stamped 1-byte cell cache (`m_searchCheckGen`/`m_searchCheckFlags`), 64-entry L1 direct-mapped `CachedUnitCheck`, hoisted invariants, direct `m_map[x][y]` indexing, and early `CELL_CLIFF` check.
+- **Verified 8P Savegame Results (Apple M1, matched `t=35..235s` & full 7.5-min session, `0` Out of Sync on `macos_6p`/`macos_2p`)**:
+  - `pf ms/call`: `10.91 ms` avg (`11.12 ms` med) → **`7.49 ms` matched (`−31%`) / `6.66 ms` full (`−39%`)**
+  - `pathfind_ms`: `1.186 ms` avg (`2.705 ms` Top 20%) → **`0.908 ms` matched / `0.514 ms` full (`1.620 ms` Top 20%, `−40%`)**
+  - `logic_ms`: `2.639 ms` avg (`5.368 ms` Top 20%) → **`2.151 ms` matched / `1.690 ms` full (`3.783 ms` Top 20%, `−30%`)**
+  - FPS: `55.4` avg (`51.1` Top 20%) → **`56.3` matched / `57.0` full (`54.2` Top 20%)**
+- **Cross-Platform Determinism Verification**:
+  - macOS native `graphics_driver_test`: **`37/37 PASSED`**; dual-game `z_generals` + `g_generals` ThinLTO clean.
+  - WebAssembly WebGPU headless Node.js replay (`macos_2p_vanilla_map.rep`, full `24:39` match): **`REPLAY_CRC_CHECKPOINT frame=100 inGame=0x318EE459 replay=0x318EE459`**, **`REPLAY_CRC_VERIFIED comparisons=443` (`0` Out of Sync)** in `51.28 s` wall time (`42 s` sim).
 
 ### 7.3 Deterministic Multi-Threaded CPU Simulation (Read-Only Parallel Passes)
-- [ ] **Files**: `Core/GameEngine/Source/GameLogic/AI/AIPathfind.cpp`, `Generals{,MD}/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp`
-- **Condition**: Implement **only** for subsystems proven by 7.1 Tracy traces to exceed `> 2 ms/frame` in heavy 6p/8p matches.
-- **Proposed Fix**: Fan out independent read-only queries (e.g., batched pathfinding queries against a frozen per-frame grid snapshot or read-only spatial/LOS queries) across worker threads protected by `ScopedFPUGuard`, then commit results sequentially on the main thread in canonical `ObjectID` order.
-- **Verification**: 1-thread vs N-thread identical CRC stress test and cross-platform ARM64 ↔ x86_64 replay verification (**0 Out of Sync**).
+- [x] **Skipped (NO-GO gate)**: After Wave 7.2b, even the Top 20% heaviest 8P logic windows have `pathfind_ms = 1.62 ms/f` (`0.51–0.91 ms/f` avg), below the `> 2 ms/frame` threshold justifying multi-threaded simulation complexity and desync risk.
 
 ---
 

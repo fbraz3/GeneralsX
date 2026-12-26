@@ -83,6 +83,9 @@ W3DDisplayString::W3DDisplayString()
 	m_textPos.y = 0;
 	m_currTextColor = 0;
 	m_currDropColor = 0;
+	m_currDropX = 1;
+	m_currDropY = 1;
+	m_hasBuiltPolys = FALSE;
 	m_size.x = 0;
 	m_size.y = 0;
 	m_fontChanged = FALSE;
@@ -143,6 +146,7 @@ void W3DDisplayString::notifyTextChanged()
 	// reset data for our text renderer
 	m_textRenderer.Reset();
 	m_textRendererHotKey.Reset();
+	m_hasBuiltPolys = FALSE;
 
 }
 
@@ -194,12 +198,17 @@ void W3DDisplayString::draw( Int x, Int y, Color color, Color dropColor, Int xDr
 	// text data has changed, we need to redo the texture quads
 	//
 	// TheSuperHackers @bugfix arcticdolphin 08/10/2026 Redo the quads when the clip region changes.
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Translate existing quads in place for unclipped position-only moves
+	const Bool posChanged = (x != m_textPos.x || y != m_textPos.y);
+	const Bool isClipped = (m_textRenderer.Is_Clipping_Enabled() || m_textRendererHotKey.Is_Clipping_Enabled());
 	if( needNewPolys ||
+			!m_hasBuiltPolys ||
 			m_clipChanged ||
-			x != m_textPos.x ||
-			y != m_textPos.y ||
 			color != m_currTextColor ||
-			dropColor != m_currDropColor )
+			dropColor != m_currDropColor ||
+			xDrop != m_currDropX ||
+			yDrop != m_currDropY ||
+			(posChanged && isClipped) )
 	{
 
 		// save the new attributes of the text position and color
@@ -207,7 +216,10 @@ void W3DDisplayString::draw( Int x, Int y, Color color, Color dropColor, Int xDr
 		m_textPos.y = y;
 		m_currTextColor = color;
 		m_currDropColor = dropColor;
+		m_currDropX = xDrop;
+		m_currDropY = yDrop;
 		m_clipChanged = FALSE;
+		m_hasBuiltPolys = TRUE;
 
 		// reset the quads
 		m_textRenderer.Reset_Polys();
@@ -227,6 +239,17 @@ void W3DDisplayString::draw( Int x, Int y, Color color, Color dropColor, Int xDr
 			m_textRendererHotKey.Draw_Sentence( m_hotKeyColor );
 		}
 
+	}
+	else if (posChanged)
+	{
+		const Vector2 delta(static_cast<float>(x - m_textPos.x), static_cast<float>(y - m_textPos.y));
+		m_textRenderer.Move(delta);
+		if (m_textRendererHotKey.Has_Sentence_Data())
+		{
+			m_textRendererHotKey.Move(delta);
+		}
+		m_textPos.x = x;
+		m_textPos.y = y;
 	}
 
 	TheDisplay->flush();
@@ -318,6 +341,7 @@ void W3DDisplayString::setFont( GameFont *font )
 
 	// set flag telling us the font has changed since last render
 	m_fontChanged = TRUE;
+	m_hasBuiltPolys = FALSE;
 
 }
 
