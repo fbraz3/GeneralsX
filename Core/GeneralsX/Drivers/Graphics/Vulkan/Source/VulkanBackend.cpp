@@ -245,6 +245,7 @@ struct RenderPassKeyHash
 struct PipelineKey
 {
 	bool isFfp = false;
+	bool instanced = false;
 	RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader;
 	RHI::PixelShaderHandle customPixelShader = RHI::kInvalidPixelShader;
 	uint32_t colorFormat = 0u;
@@ -274,6 +275,7 @@ struct PipelineKey
 	bool operator==(const PipelineKey &other) const
 	{
 		if (isFfp != other.isFfp ||
+			instanced != other.instanced ||
 			customVertexShader != other.customVertexShader ||
 			customPixelShader != other.customPixelShader ||
 			colorFormat != other.colorFormat ||
@@ -339,6 +341,7 @@ struct PipelineKeyHash
 			h *= 1099511628211ull;
 		};
 		mix(key.isFfp ? 1ull : 0ull);
+		mix(key.instanced ? 1ull : 0ull);
 		mix(key.customVertexShader);
 		mix(key.customPixelShader);
 		mix(key.colorFormat);
@@ -1203,6 +1206,7 @@ struct VulkanBackend::Impl
 
 	VkShaderModule canonicalVertMod = VK_NULL_HANDLE;
 	VkShaderModule ffpVertMod = VK_NULL_HANDLE;
+	VkShaderModule ffpInstancedVertMod = VK_NULL_HANDLE;
 	VkShaderModule combinerFragMod = VK_NULL_HANDLE;
 	VkDescriptorSetLayout uboSetLayout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout samplerSetLayout = VK_NULL_HANDLE;
@@ -1530,7 +1534,7 @@ struct VulkanBackend::Impl
 			VkBufferAllocation temp;
 			if (!createBufferAlloc(
 					bytes,
-					VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+					VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
 					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 					true,
 					temp))
@@ -2499,7 +2503,7 @@ struct VulkanBackend::Impl
 			return it->second;
 		}
 
-		VkShaderModule vsMod = key.isFfp ? ffpVertMod : canonicalVertMod;
+		VkShaderModule vsMod = key.isFfp ? (key.instanced ? ffpInstancedVertMod : ffpVertMod) : canonicalVertMod;
 		const VkCustomVertexShader *customVsEntry = nullptr;
 		if (key.customVertexShader != RHI::kInvalidVertexShader)
 		{
@@ -2608,6 +2612,13 @@ struct VulkanBackend::Impl
 				{
 					attrs.push_back({ loc, 1u, VK_FORMAT_R32G32B32A32_SFLOAT, 32u });
 				}
+			}
+			if (key.instanced)
+			{
+				bindings.push_back({ 2u, static_cast<uint32_t>(sizeof(RHI::GfxRigidInstanceData)), VK_VERTEX_INPUT_RATE_INSTANCE });
+				attrs.push_back({ 8u, 2u, VK_FORMAT_R32G32B32A32_SFLOAT, 0u });
+				attrs.push_back({ 9u, 2u, VK_FORMAT_R32G32B32A32_SFLOAT, 16u });
+				attrs.push_back({ 10u, 2u, VK_FORMAT_R32G32B32A32_SFLOAT, 32u });
 			}
 		}
 
@@ -3000,10 +3011,12 @@ struct VulkanBackend::Impl
 		const RHI::GfxDrawBindings &bindings,
 		const RHI::GfxVertexUniforms *vertexUniforms,
 		RHI::VertexShaderHandle customVertexShader,
-		const std::array<std::array<float, 4>, 96> *customVsConstants)
+		const std::array<std::array<float, 4>, 96> *customVsConstants,
+		bool instanced = false)
 	{
 		PipelineKey pkey;
 		pkey.isFfp = isFfp;
+		pkey.instanced = instanced;
 		pkey.customVertexShader = customVertexShader;
 		pkey.customPixelShader = bindings.pixelShader;
 		pkey.colorFormat = static_cast<uint32_t>(activeColorFormat);
@@ -3425,6 +3438,8 @@ struct VulkanBackend::Impl
 			canonicalVertMod = VK_NULL_HANDLE;
 			if (ffpVertMod) vk.vkDestroyShaderModule(device, ffpVertMod, nullptr);
 			ffpVertMod = VK_NULL_HANDLE;
+			if (ffpInstancedVertMod) vk.vkDestroyShaderModule(device, ffpInstancedVertMod, nullptr);
+			ffpInstancedVertMod = VK_NULL_HANDLE;
 			if (combinerFragMod) vk.vkDestroyShaderModule(device, combinerFragMod, nullptr);
 			combinerFragMod = VK_NULL_HANDLE;
 
@@ -3709,6 +3724,7 @@ bool VulkanBackend::initializeAdapter()
 		m_impl->physProps.limits.framebufferDepthSampleCounts;
 	info.supportsMSAA4x = (msaaMask & VK_SAMPLE_COUNT_4_BIT) != 0;
 	info.supportsGpuFixedFunction = true;
+	info.supportsGpuInstancing = true;
 	info.supportsZBias = true;
 	info.supportsBlendOp = true;
 	info.supportsBorderAddress = true;
@@ -3993,6 +4009,7 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	};
 	if (!makeShaderModule(getCanonicalVertSpirv(), m_impl->canonicalVertMod) ||
 		!makeShaderModule(getFfpVertSpirv(), m_impl->ffpVertMod) ||
+		!makeShaderModule(getFfpInstancedVertSpirv(), m_impl->ffpInstancedVertMod) ||
 		!makeShaderModule(getCombinerFragSpirv(), m_impl->combinerFragMod))
 	{
 		m_impl->setError("Failed to create Vulkan SPIR-V shader modules");
@@ -4191,7 +4208,7 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 				slot.canonicalRing) ||
 			!m_impl->createBufferAlloc(
 				kStagingRingBytes,
-				VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+				VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
 				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 				true,
 				slot.stagingRing))
@@ -5939,12 +5956,29 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	}
 
 	const bool isCustomVs = (draw.vertexShader != RHI::kInvalidVertexShader);
-	if (!m_impl->bindPipelineAndDescriptors(!isCustomVs, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, draw.vertexShaderConstants))
+	const bool instanced = (!isCustomVs &&
+		draw.instanceData != nullptr &&
+		draw.instanceCount > 1u &&
+		m_impl->ffpInstancedVertMod != VK_NULL_HANDLE);
+	if (!m_impl->bindPipelineAndDescriptors(!isCustomVs, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, draw.vertexShaderConstants, instanced))
 	{
 		return false;
 	}
 
 	VkCommandBuffer cmd = m_impl->frames[m_impl->frameIndex].cmdBuffer;
+	if (instanced)
+	{
+		const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxRigidInstanceData);
+		VkBuffer instBuf = VK_NULL_HANDLE;
+		VkDeviceSize instOffset = 0u;
+		void *instMapped = nullptr;
+		if (!m_impl->allocateStagingSlice(true, instBytes, instBuf, instOffset, instMapped))
+		{
+			return false;
+		}
+		std::memcpy(instMapped, draw.instanceData, instBytes);
+		m_impl->vk.vkCmdBindVertexBuffers(cmd, 2u, 1u, &instBuf, &instOffset);
+	}
 	vbRes->pool[vbRes->activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
 	vbRes->lastUsedInFrame = m_impl->currentFrameId;
 	VkBuffer vb = vbRes->active.buffer;
@@ -5970,6 +6004,7 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		m_impl->defaultAttrBound = true;
 	}
 
+	const uint32_t instanceCount = instanced ? draw.instanceCount : 1u;
 	if (indexed)
 	{
 		const VkIndexType idxType = (draw.indexFormat == RHI::GfxIndexFormat::UInt32)
@@ -5984,14 +6019,14 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		m_impl->vk.vkCmdDrawIndexed(
 			cmd,
 			draw.indexCount,
-			1u,
+			instanceCount,
 			draw.indexStart,
 			draw.baseVertex,
 			0u);
 	}
 	else
 	{
-		m_impl->vk.vkCmdDraw(cmd, draw.vertexCount, 1u, 0u, 0u);
+		m_impl->vk.vkCmdDraw(cmd, draw.vertexCount, instanceCount, 0u, 0u);
 	}
 	return true;
 }

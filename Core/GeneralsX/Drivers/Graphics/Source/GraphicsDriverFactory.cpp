@@ -149,6 +149,23 @@ std::string s_lastError;
 void *s_sdlWindow = nullptr;
 const GraphicsDriverDescriptor *s_activeDriver = nullptr;
 const GraphicsDriverDescriptor *s_preInitedDriver = nullptr;
+InstancedDrawHook s_instancedHook = {};
+bool s_instancingEnvChecked = false;
+bool s_instancingDisabledByEnv = false;
+
+bool isGpuInstancingDisabledByEnv()
+{
+	if (!s_instancingEnvChecked)
+	{
+		s_instancingEnvChecked = true;
+		const char *val = std::getenv("GENERALSX_DISABLE_INSTANCING");
+		s_instancingDisabledByEnv = (val != nullptr && val[0] != '\0' &&
+			!equalsIgnoreCase(val, "0") &&
+			!equalsIgnoreCase(val, "false") &&
+			!equalsIgnoreCase(val, "off"));
+	}
+	return s_instancingDisabledByEnv;
+}
 
 void captureDescriptorError(const GraphicsDriverDescriptor *desc, const char *fallbackMessage)
 {
@@ -475,6 +492,58 @@ const char *getLastGraphicsDriverError()
 	return s_lastError.c_str();
 }
 
+void registerInstancedDrawHook(const InstancedDrawHook &hook)
+{
+	s_instancedHook = hook;
+}
+
+void unregisterInstancedDrawHook(void *deviceToken)
+{
+	if (s_instancedHook.deviceToken == deviceToken)
+	{
+		s_instancedHook = {};
+	}
+}
+
+bool supportsGpuInstancing(void *d3d8Device)
+{
+	if (isGpuInstancingDisabledByEnv())
+	{
+		return false;
+	}
+	return d3d8Device != nullptr &&
+		s_instancedHook.deviceToken == d3d8Device &&
+		s_instancedHook.supportsGpuInstancing != nullptr &&
+		s_instancedHook.supportsGpuInstancing(d3d8Device);
+}
+
+bool drawIndexedInstanced(
+	void *d3d8Device,
+	uint32_t primitiveType,
+	uint32_t minVertexIndex,
+	uint32_t numVertices,
+	uint32_t startIndex,
+	uint32_t primCount,
+	const RigidInstanceMatrix *instances,
+	uint32_t instanceCount)
+{
+	if (d3d8Device == nullptr ||
+		s_instancedHook.deviceToken != d3d8Device ||
+		s_instancedHook.drawIndexedInstanced == nullptr)
+	{
+		return false;
+	}
+	return s_instancedHook.drawIndexedInstanced(
+		d3d8Device,
+		primitiveType,
+		minVertexIndex,
+		numVertices,
+		startIndex,
+		primCount,
+		instances,
+		instanceCount);
+}
+
 void resetGraphicsDriverStateForTesting()
 {
 	s_cliDriver.clear();
@@ -483,6 +552,9 @@ void resetGraphicsDriverStateForTesting()
 	s_sdlWindow = nullptr;
 	s_activeDriver = nullptr;
 	s_preInitedDriver = nullptr;
+	s_instancedHook = {};
+	s_instancingEnvChecked = false;
+	s_instancingDisabledByEnv = false;
 }
 
 } // namespace Graphics

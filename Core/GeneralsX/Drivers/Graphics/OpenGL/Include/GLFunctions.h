@@ -295,6 +295,7 @@ struct GLFunctionTable
 	void (GX_GLAPIENTRY *DisableVertexAttribArray)(GLuint index) = nullptr;
 	void (GX_GLAPIENTRY *VertexAttribPointer)(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer) = nullptr;
 	void (GX_GLAPIENTRY *VertexAttribIPointer)(GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer) = nullptr;
+	void (GX_GLAPIENTRY *VertexAttribDivisor)(GLuint index, GLuint divisor) = nullptr;
 	void (GX_GLAPIENTRY *VertexAttrib4f)(GLuint index, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) = nullptr;
 
 	// Shaders & Programs
@@ -350,8 +351,11 @@ struct GLFunctionTable
 
 	// Drawing
 	void (GX_GLAPIENTRY *DrawArrays)(GLenum mode, GLint first, GLsizei count) = nullptr;
+	void (GX_GLAPIENTRY *DrawArraysInstanced)(GLenum mode, GLint first, GLsizei count, GLsizei instancecount) = nullptr;
 	void (GX_GLAPIENTRY *DrawElements)(GLenum mode, GLsizei count, GLenum type, const void *indices) = nullptr;
+	void (GX_GLAPIENTRY *DrawElementsInstanced)(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount) = nullptr;
 	void (GX_GLAPIENTRY *DrawElementsBaseVertex)(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) = nullptr;
+	void (GX_GLAPIENTRY *DrawElementsInstancedBaseVertex)(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) = nullptr;
 };
 
 struct GLCapabilities

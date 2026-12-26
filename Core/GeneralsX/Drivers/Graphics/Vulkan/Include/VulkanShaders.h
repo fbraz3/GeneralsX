@@ -98,6 +98,7 @@ VulkanVertexUniformBlock packVulkanVertexUniformBlock(const RHI::GfxVertexUnifor
 
 SpirvBytecodeView getCanonicalVertSpirv();
 SpirvBytecodeView getFfpVertSpirv();
+SpirvBytecodeView getFfpInstancedVertSpirv();
 SpirvBytecodeView getCombinerFragSpirv();
 
 struct alignas(16) VulkanCustomVsUniformBlock

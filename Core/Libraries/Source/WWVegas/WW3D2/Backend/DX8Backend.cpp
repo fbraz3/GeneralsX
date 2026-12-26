@@ -620,6 +620,37 @@ void Renderer::Draw_Strip(unsigned int start_index, unsigned int polygon_count,
                            check_cast<unsigned short>(min_vertex_index), check_cast<unsigned short>(vertex_count));
 }
 
+bool Renderer::Supports_Gpu_Instancing()
+{
+    return DX8Wrapper::Supports_Gpu_Instancing();
+}
+
+bool Renderer::Draw_Triangles_Instanced(unsigned int start_index, unsigned int polygon_count,
+                                        unsigned int min_vertex_index, unsigned int vertex_count,
+                                        const Matrix3D *transforms, unsigned int instance_count)
+{
+    return DX8Wrapper::Draw_Triangles_Instanced(
+        check_cast<unsigned short>(start_index),
+        check_cast<unsigned short>(polygon_count),
+        check_cast<unsigned short>(min_vertex_index),
+        check_cast<unsigned short>(vertex_count),
+        transforms,
+        instance_count);
+}
+
+bool Renderer::Draw_Strip_Instanced(unsigned int start_index, unsigned int polygon_count,
+                                    unsigned int min_vertex_index, unsigned int vertex_count,
+                                    const Matrix3D *transforms, unsigned int instance_count)
+{
+    return DX8Wrapper::Draw_Strip_Instanced(
+        check_cast<unsigned short>(start_index),
+        check_cast<unsigned short>(polygon_count),
+        check_cast<unsigned short>(min_vertex_index),
+        check_cast<unsigned short>(vertex_count),
+        transforms,
+        instance_count);
+}
+
 void Renderer::Set_Transform(RenderTransform transform, const Matrix4x4 & m)
 {
     DX8Wrapper::Set_Transform(To_D3D_Transform(transform), m);

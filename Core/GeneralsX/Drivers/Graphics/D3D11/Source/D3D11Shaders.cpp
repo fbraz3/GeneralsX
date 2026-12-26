@@ -420,6 +420,344 @@ VSOutput main(VSInput input)
 }
 )HLSL";
 
+const char *kFfpInstancedVertexShaderHlsl = R"HLSL(
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing vertex shader
+struct VSInput
+{
+    float4 position : POSITION;
+    float3 normal   : NORMAL;
+    float4 diffuse  : COLOR0;
+    float4 specular : COLOR1;
+    float4 uv0      : TEXCOORD0;
+    float4 uv1      : TEXCOORD1;
+    float4 uv2      : TEXCOORD2;
+    float4 uv3      : TEXCOORD3;
+    float4 instRow0 : TEXCOORD5;
+    float4 instRow1 : TEXCOORD6;
+    float4 instRow2 : TEXCOORD7;
+};
+
+struct VSOutput
+{
+    float4 position : SV_POSITION;
+    float4 color    : COLOR0;
+    float4 specular : COLOR1;
+    float4 uv0      : TEXCOORD0;
+    float4 uv1      : TEXCOORD1;
+    float4 uv2      : TEXCOORD2;
+    float4 uv3      : TEXCOORD3;
+    float  fog      : TEXCOORD4;
+    float4 clip0    : SV_ClipDistance0;
+    float2 clip1    : SV_ClipDistance1;
+};
+
+struct D3D11Light
+{
+    uint4  meta;
+    float4 position;
+    float4 direction;
+    float4 diffuse;
+    float4 ambient;
+    float4 specular;
+    float4 attenuation;
+    float4 spotAngles;
+};
+
+cbuffer VertexUniforms : register(b0)
+{
+    column_major float4x4 u_world;
+    column_major float4x4 u_view;
+    column_major float4x4 u_projection;
+    column_major float4x4 u_worldView;
+    column_major float4x4 u_worldViewProj;
+    column_major float4x4 u_normalMatrix;
+    column_major float4x4 u_textureMatrices[4];
+    uint4                 u_texCoordIndex;
+    uint4                 u_texTransformFlags;
+    float4                u_viewport;
+    float4                u_materialDiffuse;
+    float4                u_materialAmbient;
+    float4                u_materialSpecular;
+    float4                u_materialEmissive;
+    float4                u_globalAmbient;
+    uint4                 u_lightFlags;
+    uint4                 u_materialSources;
+    uint4                 u_fogFlags;
+    float4                u_fogParams;
+    uint4                 u_miscFlags;
+    float4                u_clipPlanes[6];
+    D3D11Light            u_lights[8];
+};
+
+float4 pickMaterialSource(uint sourceMode, float4 materialColor, float4 diffuseColor, float4 specularColor, uint fvfFlags)
+{
+    if (u_lightFlags.y != 0u)
+    {
+        if (sourceMode == 1u && (fvfFlags & 4u) != 0u)
+        {
+            return diffuseColor;
+        }
+        if (sourceMode == 2u && (fvfFlags & 8u) != 0u)
+        {
+            return specularColor;
+        }
+    }
+    return materialColor;
+}
+
+float4 fetchTexCoord(VSInput input, uint index)
+{
+    if (index == 0u) return input.uv0;
+    if (index == 1u) return input.uv1;
+    if (index == 2u) return input.uv2;
+    if (index == 3u) return input.uv3;
+    return float4(0.0, 0.0, 1.0, 0.0);
+}
+
+float4 computeStageUV(VSInput input, uint stage, uint fvfFlags, bool preTransformed, float4 cameraPos, float3 camNormal, uint coordIndex, uint transformFlags)
+{
+    uint genMode = coordIndex & 0xffff0000u;
+    float4 coords;
+    if (!preTransformed && genMode == 0x00010000u)
+    {
+        coords = float4(camNormal, 1.0);
+    }
+    else if (!preTransformed && genMode == 0x00020000u)
+    {
+        coords = cameraPos;
+    }
+    else if (!preTransformed && genMode == 0x00030000u)
+    {
+        float camLen = length(cameraPos.xyz);
+        float3 viewDir = (camLen > 0.0) ? (cameraPos.xyz / camLen) : float3(0.0, 0.0, 1.0);
+        float3 refl = reflect(viewDir, camNormal);
+        coords = float4(refl, 1.0);
+    }
+    else
+    {
+        uint texIdx = coordIndex & 0xffffu;
+        coords = fetchTexCoord(input, texIdx);
+        if (texIdx < 4u && (fvfFlags & (1u << (4u + texIdx))) != 0u)
+        {
+            coords.zw = float2(1.0, 0.0);
+        }
+    }
+    if (!preTransformed && (transformFlags & 0xffu) != 0u)
+    {
+        coords = mul(u_textureMatrices[stage], coords);
+    }
+    return coords;
+}
+
+VSOutput main(VSInput input)
+{
+    uint fvfFlags       = u_fogFlags.w;
+    bool preTransformed = (fvfFlags & 1u) != 0u;
+    bool hasNormal      = (fvfFlags & 2u) != 0u;
+    bool hasDiffuse     = (fvfFlags & 4u) != 0u;
+    bool hasSpecular    = (fvfFlags & 8u) != 0u;
+
+    float4 localPos  = float4(input.position.xyz, 1.0);
+    float4 worldPos  = float4(
+        dot(input.instRow0, localPos),
+        dot(input.instRow1, localPos),
+        dot(input.instRow2, localPos),
+        1.0);
+    float4 cameraPos = mul(u_view, worldPos);
+    float4 clipPos   = mul(u_projection, cameraPos);
+
+    if (u_viewport.z > 0.0 && u_viewport.w > 0.0)
+    {
+        clipPos.x += clipPos.w / u_viewport.z;
+        clipPos.y -= clipPos.w / u_viewport.w;
+    }
+
+    float3 camNormal = float3(0.0, 0.0, 0.0);
+    if (!preTransformed && hasNormal)
+    {
+        float3 r0 = input.instRow0.xyz;
+        float3 r1 = input.instRow1.xyz;
+        float3 r2 = input.instRow2.xyz;
+        float3 cf0 = cross(r1, r2);
+        float3 cf1 = cross(r2, r0);
+        float3 cf2 = cross(r0, r1);
+        float det = dot(r0, cf0);
+        float invDet = (abs(det) > 1.0e-12) ? (1.0 / det) : 1.0;
+        float3 worldNormal = float3(
+            dot(cf0, input.normal),
+            dot(cf1, input.normal),
+            dot(cf2, input.normal)) * invDet;
+        camNormal = mul((float3x3)u_normalMatrix, worldNormal);
+        if (u_lightFlags.z != 0u)
+        {
+            float nLen = length(camNormal);
+            if (nLen > 0.0)
+            {
+                camNormal /= nLen;
+            }
+        }
+    }
+
+    float4 diffuseColor  = hasDiffuse  ? input.diffuse  : float4(1.0, 1.0, 1.0, 1.0);
+    float4 specularColor = hasSpecular ? input.specular : float4(0.0, 0.0, 0.0, 0.0);
+
+    float fogFactor = 1.0;
+    if (!preTransformed && u_fogFlags.x != 0u)
+    {
+        float dist   = (u_fogFlags.z != 0u) ? length(cameraPos.xyz) : abs(cameraPos.z);
+        uint fogMode = u_fogFlags.y;
+        if (fogMode == 3u)
+        {
+            float fogStart = u_fogParams.x;
+            float fogEnd   = u_fogParams.y;
+            fogFactor = (fogEnd == fogStart)
+                ? ((dist <= fogEnd) ? 1.0 : 0.0)
+                : ((fogEnd - dist) / (fogEnd - fogStart));
+        }
+        else if (fogMode == 1u)
+        {
+            fogFactor = exp(-u_fogParams.z * dist);
+        }
+        else if (fogMode == 2u)
+        {
+            float dd = u_fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        else if (fogMode == 0u && hasSpecular)
+        {
+            fogFactor = specularColor.a;
+        }
+        fogFactor = saturate(fogFactor);
+    }
+
+    float4 outColor    = diffuseColor;
+    float4 outSpecular = specularColor;
+    if (!preTransformed && u_lightFlags.x != 0u)
+    {
+        float4 lightAmbient  = float4(0.0, 0.0, 0.0, 0.0);
+        float4 lightDiffuse  = float4(0.0, 0.0, 0.0, 0.0);
+        float4 lightSpecular = float4(0.0, 0.0, 0.0, 0.0);
+        float eyeLen = length(cameraPos.xyz);
+        float3 eyeVec = (u_miscFlags.x != 0u && eyeLen > 1.0e-6)
+            ? (-cameraPos.xyz / eyeLen)
+            : float3(0.0, 0.0, -1.0);
+
+        for (int i = 0; i < 8; ++i)
+        {
+            if (u_lights[i].meta.y == 0u)
+            {
+                continue;
+            }
+            uint lType      = u_lights[i].meta.x;
+            float3 lightPos = mul(u_view, float4(u_lights[i].position.xyz, 1.0)).xyz;
+            float3 lightDir = mul(u_view, float4(u_lights[i].direction.xyz, 0.0)).xyz;
+            float dirLen    = length(lightDir);
+            if (dirLen > 0.0)
+            {
+                lightDir /= dirLen;
+            }
+
+            float3 hitDir = lightPos - cameraPos.xyz;
+            float dist    = length(hitDir);
+            if (lType == 3u)
+            {
+                hitDir = -lightDir;
+            }
+            else if (dist > 0.0)
+            {
+                hitDir /= dist;
+            }
+
+            float attenuation = 1.0;
+            if (lType != 3u)
+            {
+                float denom = u_lights[i].attenuation.x
+                    + dist * u_lights[i].attenuation.y
+                    + dist * dist * u_lights[i].attenuation.z;
+                attenuation = (denom > 0.0) ? (1.0 / denom) : 1.0e30;
+                if (dist > u_lights[i].attenuation.w)
+                {
+                    attenuation = 0.0;
+                }
+            }
+            if (lType == 2u)
+            {
+                float rho   = -dot(hitDir, lightDir);
+                float theta = u_lights[i].spotAngles.x;
+                float phi   = u_lights[i].spotAngles.y;
+                float spot  = 0.0;
+                if (rho > theta)
+                {
+                    spot = 1.0;
+                }
+                else if (rho > phi && theta > phi)
+                {
+                    float t = saturate((rho - phi) / (theta - phi));
+                    spot = (u_lights[i].spotAngles.z > 0.0) ? pow(t, u_lights[i].spotAngles.z) : 1.0;
+                }
+                attenuation *= saturate(spot);
+            }
+
+            lightAmbient += u_lights[i].ambient * attenuation;
+            if (hasNormal)
+            {
+                float nDotL = max(dot(camNormal, hitDir), 0.0);
+                lightDiffuse += u_lights[i].diffuse * (nDotL * attenuation);
+                if (u_lightFlags.w != 0u && nDotL > 0.0 && u_fogParams.w > 0.0)
+                {
+                    float3 halfRaw = hitDir + eyeVec;
+                    float halfLen = length(halfRaw);
+                    if (halfLen > 1.0e-6)
+                    {
+                        float3 halfVec = halfRaw / halfLen;
+                        float nDotH = max(dot(camNormal, halfVec), 0.0);
+                        float specFactor = (nDotH > 0.0) ? pow(nDotH, u_fogParams.w) : 0.0;
+                        lightSpecular += u_lights[i].specular * (specFactor * attenuation);
+                    }
+                }
+            }
+        }
+
+        float4 matDiff = pickMaterialSource(u_materialSources.x, u_materialDiffuse,  diffuseColor, specularColor, fvfFlags);
+        float4 matAmb  = pickMaterialSource(u_materialSources.y, u_materialAmbient,  diffuseColor, specularColor, fvfFlags);
+        float4 matEmis = pickMaterialSource(u_materialSources.z, u_materialEmissive, diffuseColor, specularColor, fvfFlags);
+        float4 matSpec = pickMaterialSource(u_materialSources.w, u_materialSpecular, diffuseColor, specularColor, fvfFlags);
+
+        outColor = saturate(matEmis + matAmb * (u_globalAmbient + lightAmbient) + matDiff * lightDiffuse);
+        outColor.a = matDiff.a;
+        if (u_lightFlags.w != 0u)
+        {
+            outSpecular = saturate(matSpec * lightSpecular);
+        }
+    }
+
+    float clipDistances[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    if (!preTransformed && u_miscFlags.y != 0u)
+    {
+        for (int p = 0; p < 6; ++p)
+        {
+            if ((u_miscFlags.y & (1u << p)) != 0u)
+            {
+                clipDistances[p] = dot(worldPos, u_clipPlanes[p]);
+            }
+        }
+    }
+
+    VSOutput output;
+    output.position = clipPos;
+    output.color    = outColor;
+    output.specular = outSpecular;
+    output.uv0      = computeStageUV(input, 0u, fvfFlags, preTransformed, cameraPos, camNormal, u_texCoordIndex.x, u_texTransformFlags.x);
+    output.uv1      = computeStageUV(input, 1u, fvfFlags, preTransformed, cameraPos, camNormal, u_texCoordIndex.y, u_texTransformFlags.y);
+    output.uv2      = computeStageUV(input, 2u, fvfFlags, preTransformed, cameraPos, camNormal, u_texCoordIndex.z, u_texTransformFlags.z);
+    output.uv3      = computeStageUV(input, 3u, fvfFlags, preTransformed, cameraPos, camNormal, u_texCoordIndex.w, u_texTransformFlags.w);
+    output.fog      = fogFactor;
+    output.clip0    = float4(clipDistances[0], clipDistances[1], clipDistances[2], clipDistances[3]);
+    output.clip1    = float2(clipDistances[4], clipDistances[5]);
+    return output;
+}
+)HLSL";
+
 const char *kPixelShaderSharedPreludeHlsl = R"HLSL(
 struct PSInput
 {
@@ -1661,6 +1999,11 @@ const char *getCanonicalVertexShaderHlsl()
 const char *getFfpVertexShaderHlsl()
 {
 	return kFfpVertexShaderHlsl;
+}
+
+const char *getFfpInstancedVertexShaderHlsl()
+{
+	return kFfpInstancedVertexShaderHlsl;
 }
 
 const char *getCombinerPixelShaderHlsl()

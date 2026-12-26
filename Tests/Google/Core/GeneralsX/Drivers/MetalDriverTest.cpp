@@ -106,6 +106,8 @@ TEST(MetalDriverTest, ProvidesMetalShaderSourceWithExpectedEntryPoints)
 	ASSERT_NE(source, nullptr);
 	EXPECT_NE(std::strstr(source, "canonical_vs"), nullptr);
 	EXPECT_NE(std::strstr(source, "ffp_vs"), nullptr);
+	EXPECT_NE(std::strstr(source, "ffp_instanced_vs"), nullptr);
+	EXPECT_NE(std::strstr(source, "MetalRigidInstanceData"), nullptr);
 	EXPECT_NE(std::strstr(source, "combiner_fs"), nullptr);
 }
 

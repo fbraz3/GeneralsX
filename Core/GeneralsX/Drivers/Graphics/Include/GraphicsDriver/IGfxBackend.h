@@ -338,6 +338,8 @@ struct GfxAdapterInfo
 	bool supportsBCCompression     = false;
 	bool supportsMSAA4x            = true;
 	bool supportsGpuFixedFunction  = false;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing capability
+	bool supportsGpuInstancing     = false;
 	bool supportsZBias             = false;
 	bool supportsBlendOp           = false;
 	bool supportsBorderAddress     = false;
@@ -487,6 +489,16 @@ struct GfxVertexUniforms
 	std::array<GfxLightData, 8> lights = {};
 };
 
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 per-instance 3x4 affine world transform (row-major)
+struct GfxRigidInstanceData
+{
+	float row0[4];
+	float row1[4];
+	float row2[4];
+};
+
+static_assert(sizeof(GfxRigidInstanceData) == 48);
+
 struct GfxGpuDrawDesc
 {
 	GfxPipelineState pipeline;
@@ -504,6 +516,8 @@ struct GfxGpuDrawDesc
 	int32_t baseVertex            = 0;
 	VertexShaderHandle vertexShader = kInvalidVertexShader;
 	const std::array<std::array<float, 4>, 96> *vertexShaderConstants = nullptr;
+	const GfxRigidInstanceData *instanceData = nullptr;
+	uint32_t instanceCount        = 1u;
 };
 
 /**

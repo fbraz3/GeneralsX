@@ -599,6 +599,14 @@ TEST(D3D11DriverTest, FormatUtilsDXT2UnpremultiplyAndV8U8)
 	EXPECT_GT(rgba[0], 200u);
 }
 
+TEST(D3D11DriverTest, ProvidesFfpInstancedVertexShaderHlsl)
+{
+	const char *source = GeneralsX::Graphics::D3D11::getFfpInstancedVertexShaderHlsl();
+	ASSERT_NE(source, nullptr);
+	EXPECT_NE(std::strstr(source, "instRow0"), nullptr);
+	EXPECT_NE(std::strstr(source, "TEXCOORD5"), nullptr);
+}
+
 #endif // SAGE_GFX_D3D11
 
 } // namespace

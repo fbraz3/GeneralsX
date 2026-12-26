@@ -2630,6 +2630,92 @@ void DX8Wrapper::Draw_Strip(
 	Draw(D3DPT_TRIANGLESTRIP,start_index,polygon_count,min_vertex_index,vertex_count);
 }
 
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing
+bool DX8Wrapper::Supports_Gpu_Instancing()
+{
+	return IsInitted && D3DDevice != nullptr && GeneralsX::Graphics::supportsGpuInstancing(D3DDevice);
+}
+
+bool DX8Wrapper::Draw_Instanced(
+	unsigned primitive_type,
+	unsigned short start_index,
+	unsigned short polygon_count,
+	unsigned short min_vertex_index,
+	unsigned short vertex_count,
+	const Matrix3D *transforms,
+	unsigned int instance_count)
+{
+	static_assert(sizeof(Matrix3D) == sizeof(GeneralsX::Graphics::RigidInstanceMatrix),
+		"Matrix3D must match RigidInstanceMatrix layout (3x4 float rows)");
+	if (!transforms || instance_count == 0u || !Supports_Gpu_Instancing()) return false;
+	if (DrawPolygonLowBoundLimit && DrawPolygonLowBoundLimit >= polygon_count) return true;
+
+	DX8_THREAD_ASSERT();
+	Apply_Render_State_Changes();
+
+	if (!_Is_Triangle_Draw_Enabled()) return true;
+
+	if (render_state.vertex_buffer_types[0] != BUFFER_TYPE_DX8 &&
+		render_state.vertex_buffer_types[0] != BUFFER_TYPE_DYNAMIC_DX8)
+	{
+		return false;
+	}
+	if (render_state.index_buffer_type != BUFFER_TYPE_DX8 &&
+		render_state.index_buffer_type != BUFFER_TYPE_DYNAMIC_DX8)
+	{
+		return false;
+	}
+
+	if (vertex_count < 3) {
+		min_vertex_index = 0;
+		switch (render_state.vertex_buffer_types[0]) {
+		case BUFFER_TYPE_DX8:
+			vertex_count = render_state.vertex_buffers[0]->Get_Vertex_Count() - render_state.index_base_offset - render_state.vba_offset - min_vertex_index;
+			break;
+		case BUFFER_TYPE_DYNAMIC_DX8:
+			vertex_count = render_state.vba_count;
+			break;
+		}
+	}
+
+	const bool ok = GeneralsX::Graphics::drawIndexedInstanced(
+		D3DDevice,
+		primitive_type,
+		min_vertex_index,
+		vertex_count,
+		start_index + render_state.iba_offset,
+		polygon_count,
+		reinterpret_cast<const GeneralsX::Graphics::RigidInstanceMatrix *>(transforms),
+		instance_count);
+	if (ok) {
+		DX8_RECORD_RENDER(polygon_count * instance_count, vertex_count * instance_count, render_state.shader);
+		DX8_RECORD_DRAW_CALLS();
+	}
+	return ok;
+}
+
+bool DX8Wrapper::Draw_Triangles_Instanced(
+	unsigned short start_index,
+	unsigned short polygon_count,
+	unsigned short min_vertex_index,
+	unsigned short vertex_count,
+	const Matrix3D *transforms,
+	unsigned int instance_count)
+{
+	return Draw_Instanced(D3DPT_TRIANGLELIST, start_index, polygon_count, min_vertex_index, vertex_count, transforms, instance_count);
+}
+
+bool DX8Wrapper::Draw_Strip_Instanced(
+	unsigned short start_index,
+	unsigned short polygon_count,
+	unsigned short min_vertex_index,
+	unsigned short vertex_count,
+	const Matrix3D *transforms,
+	unsigned int instance_count)
+{
+	return Draw_Instanced(D3DPT_TRIANGLESTRIP, start_index, polygon_count, min_vertex_index, vertex_count, transforms, instance_count);
+}
+
 // ----------------------------------------------------------------------------
 //
 //

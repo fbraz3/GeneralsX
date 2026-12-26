@@ -25,6 +25,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "GraphicsDriver/Common/D3D8Frontend.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 
 #include "GraphicsDriver/Common/D3D8FormatUtils.h"
 #include "GraphicsDriver/Common/D3D8ShaderIR.h"
@@ -37,6 +38,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -644,6 +646,15 @@ public:
 
 	RHI::IGfxBackend *backend() const { return m_backend; }
 	const RHI::GfxAdapterInfo &adapterInfo() const;
+	bool supportsGpuInstancing() const;
+	bool drawIndexedInstanced(
+		D3DPRIMITIVETYPE type,
+		UINT minIndex,
+		UINT vertexCount,
+		UINT startIndex,
+		UINT primitiveCount,
+		const RHI::GfxRigidInstanceData *instances,
+		UINT instanceCount);
 	void queueDirtyTexture(D3D8Texture *texture);
 	void untrackDirtyTexture(D3D8Texture *texture);
 	std::vector<uint8_t> &scratchRgba() { return m_scratchRgba; }
@@ -687,7 +698,9 @@ private:
 		uint32_t indexStart,
 		uint32_t indexCount,
 		int32_t baseVertex,
-		bool &outHandled);
+		bool &outHandled,
+		const RHI::GfxRigidInstanceData *instanceData = nullptr,
+		uint32_t instanceCount = 1u);
 	RHI::GfxSwapchainDesc buildSwapchainDesc(const D3DPRESENT_PARAMETERS &params, HWND window) const;
 	HRESULT ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil, DWORD rectCount = 0, const D3DRECT *rects = nullptr);
 	HRESULT draw(D3DPRIMITIVETYPE type, const void *vertexData, UINT vertexCount, UINT stride, const void *indexData, D3DFORMAT indexFormat, UINT indexCount, UINT baseVertex);
@@ -838,6 +851,13 @@ private:
 // D3D8Device implementation
 // ============================================================================
 
+static_assert(sizeof(RigidInstanceMatrix) == sizeof(RHI::GfxRigidInstanceData),
+	"RigidInstanceMatrix and GfxRigidInstanceData must match in size");
+static_assert(offsetof(RigidInstanceMatrix, row0) == offsetof(RHI::GfxRigidInstanceData, row0) &&
+	offsetof(RigidInstanceMatrix, row1) == offsetof(RHI::GfxRigidInstanceData, row1) &&
+	offsetof(RigidInstanceMatrix, row2) == offsetof(RHI::GfxRigidInstanceData, row2),
+	"RigidInstanceMatrix and GfxRigidInstanceData field offsets must match");
+
 D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3DPRESENT_PARAMETERS &parameters) :
 	m_parent(parent),
 	m_backend(backend),
@@ -928,10 +948,35 @@ D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3
 		stage[D3DTSS_ALPHAARG2] = D3DTA_DIFFUSE;
 		stage[D3DTSS_ALPHAARG0] = D3DTA_CURRENT;
 	}
+	InstancedDrawHook hook;
+	hook.deviceToken = static_cast<IDirect3DDevice8 *>(this);
+	hook.supportsGpuInstancing = [](void *token) -> bool {
+		return static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token))->supportsGpuInstancing();
+	};
+	hook.drawIndexedInstanced = [](
+		void *token,
+		uint32_t primitiveType,
+		uint32_t minVertexIndex,
+		uint32_t numVertices,
+		uint32_t startIndex,
+		uint32_t primCount,
+		const RigidInstanceMatrix *instances,
+		uint32_t instanceCount) -> bool {
+		return static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token))->drawIndexedInstanced(
+			static_cast<D3DPRIMITIVETYPE>(primitiveType),
+			minVertexIndex,
+			numVertices,
+			startIndex,
+			primCount,
+			reinterpret_cast<const RHI::GfxRigidInstanceData *>(instances),
+			instanceCount);
+	};
+	registerInstancedDrawHook(hook);
 }
 
 D3D8Device::~D3D8Device()
 {
+	unregisterInstancedDrawHook(static_cast<IDirect3DDevice8 *>(this));
 	// Release all held COM resources BEFORE destroying the backend device so
 	// every texture/surface releases its TextureHandle while the backend is live.
 	for (D3D8Texture *dirtyTex : m_dirtyTextures)
@@ -3505,7 +3550,9 @@ HRESULT D3D8Device::tryDrawGpuBuffers(
 	uint32_t indexStart,
 	uint32_t indexCount,
 	int32_t baseVertex,
-	bool &outHandled)
+	bool &outHandled,
+	const RHI::GfxRigidInstanceData *instanceData,
+	uint32_t instanceCount)
 {
 	outHandled = false;
 	if (!m_parent->adapterInfo().supportsGpuFixedFunction || vbHandle == RHI::kInvalidBuffer || stride == 0u)
@@ -3572,9 +3619,85 @@ HRESULT D3D8Device::tryDrawGpuBuffers(
 	drawDesc.indexStart = indexStart;
 	drawDesc.indexCount = indexCount;
 	drawDesc.baseVertex = baseVertex;
+	drawDesc.instanceData = instanceData;
+	drawDesc.instanceCount = instanceCount > 0u ? instanceCount : 1u;
 	outHandled = true;
 	GeneralsX::Diagnostics::PerfStats::incDrawCall();
-	return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+	const bool ok = m_backend->drawGpuBuffers(drawDesc);
+	if (ok && drawDesc.instanceData != nullptr && drawDesc.instanceCount > 1u)
+	{
+		GeneralsX::Diagnostics::PerfStats::addInstancedDraw(drawDesc.instanceCount);
+	}
+	return ok ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+}
+
+bool D3D8Device::supportsGpuInstancing() const
+{
+	const RHI::GfxAdapterInfo &info = m_parent->adapterInfo();
+	return info.supportsGpuFixedFunction && info.supportsGpuInstancing;
+}
+
+bool D3D8Device::drawIndexedInstanced(
+	D3DPRIMITIVETYPE type,
+	UINT minIndex,
+	UINT vertexCount,
+	UINT startIndex,
+	UINT primitiveCount,
+	const RHI::GfxRigidInstanceData *instances,
+	UINT instanceCount)
+{
+	if (!supportsGpuInstancing() ||
+		!instances ||
+		instanceCount == 0u ||
+		!m_vertexBuffer ||
+		!m_indexBuffer ||
+		!m_vertexStride ||
+		primitiveCount == 0u ||
+		(type != D3DPT_TRIANGLELIST && type != D3DPT_TRIANGLESTRIP))
+	{
+		return false;
+	}
+	if (!m_vertexShaders.empty() && m_vertexShaders.find(m_vertexShader) != m_vertexShaders.end())
+	{
+		return false;
+	}
+
+	const UINT indexCount = vertexCountFor(type, primitiveCount);
+	const UINT indexSize = m_indexBuffer->format() == D3DFMT_INDEX32 ? 4u : 2u;
+	const size_t indexOffset = static_cast<size_t>(startIndex) * indexSize;
+	const size_t vertexOffset = static_cast<size_t>(m_baseVertex + minIndex) * m_vertexStride;
+	if (indexOffset + static_cast<size_t>(indexCount) * indexSize > m_indexBuffer->size() ||
+		vertexOffset + static_cast<size_t>(vertexCount) * m_vertexStride > m_vertexBuffer->size())
+	{
+		return false;
+	}
+
+	const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
+	const RHI::BufferHandle ibHandle = m_indexBuffer->ensureGpuBuffer();
+	if (vbHandle == RHI::kInvalidBuffer || ibHandle == RHI::kInvalidBuffer)
+	{
+		return false;
+	}
+
+	const RHI::GfxIndexFormat idxFmt = (m_indexBuffer->format() == D3DFMT_INDEX32)
+		? RHI::GfxIndexFormat::UInt32
+		: RHI::GfxIndexFormat::UInt16;
+	bool handled = false;
+	const HRESULT hr = tryDrawGpuBuffers(
+		type,
+		m_vertexStride,
+		vbHandle,
+		0u,
+		vertexCount,
+		ibHandle,
+		idxFmt,
+		startIndex,
+		indexCount,
+		static_cast<int32_t>(m_baseVertex),
+		handled,
+		instances,
+		instanceCount);
+	return handled && SUCCEEDED(hr);
 }
 
 RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT stride) const

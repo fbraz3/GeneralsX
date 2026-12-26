@@ -148,6 +148,13 @@ TEST(OpenGLDriverTest, PacksVertexUniformBlockInStd140Layout)
 	EXPECT_FLOAT_EQ(block.lights[0].diffuse[0], 0.75f);
 }
 
+TEST(OpenGLDriverTest, ProvidesFfpInstancedVertexShader)
+{
+	const char *source = GeneralsX::Graphics::OpenGL::getFixedFunctionInstancedVertexShaderGlsl();
+	ASSERT_NE(source, nullptr);
+	EXPECT_NE(std::strstr(source, "a_instRow0"), nullptr);
+}
+
 #endif // SAGE_GFX_OPENGL
 
 } // namespace

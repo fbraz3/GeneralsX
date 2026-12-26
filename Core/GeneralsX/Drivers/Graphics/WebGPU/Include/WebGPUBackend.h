@@ -115,6 +115,9 @@ private:
 		WGPUBuffer uniformBuffer = nullptr;
 		WGPUBuffer vertexUniformBuffer = nullptr;
 		WGPUBindGroup vertexUniformBindGroup = nullptr;
+		WGPUBuffer instanceBuffer = nullptr;
+		uint32_t instanceCapacity = 0u;
+		uint32_t instanceOffset = 0u;
 		std::vector<RHI::GfxCanonicalVertex> vertices;
 		std::vector<uint32_t> indices;
 		std::vector<uint8_t> uniforms;
@@ -179,10 +182,11 @@ private:
 	void releaseUploadFrame(UploadFrame &frame);
 	WGPUTextureView getOrCreateRenderView(RHI::TextureHandle handle, uint32_t mipLevel);
 	WGPURenderPipeline getOrCreatePipeline(const RHI::GfxPipelineState &state);
-	WGPURenderPipeline getOrCreateFfpPipeline(const RHI::GfxPipelineState &state, const RHI::GfxVertexLayout &layout);
+	WGPURenderPipeline getOrCreateFfpPipeline(const RHI::GfxPipelineState &state, const RHI::GfxVertexLayout &layout, bool instanced = false);
 	WGPUSampler getOrCreateSampler(const RHI::GfxSamplerState &state);
 	DrawBindingsResult getOrCreateBindGroup(const RHI::GfxDrawBindings &bindings);
 	uint32_t appendVertexUniforms(UploadFrame &frame, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
+	uint32_t appendInstanceData(UploadFrame &frame, const RHI::GfxRigidInstanceData *data, uint32_t count);
 
 	static void onSubmittedWorkDone(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *userdata1, void *userdata2);
 

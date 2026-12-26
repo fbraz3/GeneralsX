@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "GraphicsDriver/Common/D3D8Frontend.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "GraphicsDriver/IGfxBackend.h"
 #include "GeneralsX/Diagnostics/PerfStats.h"
 
@@ -78,6 +79,7 @@ struct MockState
 	bool supportsBCCompression = false;
 	bool enableBCInCreateDevice = false;
 	bool supportsGpuFixedFunction = false;
+	bool supportsGpuInstancing = false;
 	bool supportsDirectMap = false;
 	bool adapterInitialized = false;
 	bool deviceCreated = false;
@@ -124,6 +126,7 @@ public:
 		info.supportsBCCompression = m_state->supportsBCCompression;
 		info.supportsMSAA4x = true;
 		info.supportsGpuFixedFunction = m_state->supportsGpuFixedFunction;
+		info.supportsGpuInstancing = m_state->supportsGpuInstancing;
 		info.defaultDisplayMode = { 800U, 600U, 60U };
 		info.displayModes = { { 800U, 600U, 60U }, { 1280U, 720U, 60U } };
 		return info;
@@ -953,6 +956,7 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	PerfStats::addPostProcNs(99999U);
 	PerfStats::addSortingNs(111111U);
 	PerfStats::addUi2dNs(222222U);
+	PerfStats::addInstancedDraw(5U);
 	PerfStats::endFrame(16667U);
 	PerfStats::Snapshot disabledSnap = PerfStats::getCurrentWindowSnapshot();
 	EXPECT_EQ(disabledSnap.drawCalls, 0U);
@@ -976,6 +980,8 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	EXPECT_EQ(disabledSnap.postProcNs, 0U);
 	EXPECT_EQ(disabledSnap.sortingNs, 0U);
 	EXPECT_EQ(disabledSnap.ui2dNs, 0U);
+	EXPECT_EQ(disabledSnap.instancedDraws, 0U);
+	EXPECT_EQ(disabledSnap.instancedInstances, 0U);
 
 	const std::string csvPath =
 		(std::filesystem::temp_directory_path() / "generalsx_perfstats_unit_test.csv").string();
@@ -1022,8 +1028,121 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	EXPECT_NE(content.find("postproc_ms"), std::string::npos);
 	EXPECT_NE(content.find("sorting_ms"), std::string::npos);
 	EXPECT_NE(content.find("ui_2d_ms"), std::string::npos);
+	EXPECT_NE(content.find("instanced_draws"), std::string::npos);
+	EXPECT_NE(content.find("instanced_instances"), std::string::npos);
 	EXPECT_NE(content.find(",2,"), std::string::npos);
 
+	PerfStats::resetForTesting();
+}
+
+TEST(D3D8FrontendTest, GpuInstancingHookRoutesAndFallsBackCleanly)
+{
+	namespace PerfStats = GeneralsX::Diagnostics::PerfStats;
+	PerfStats::resetForTesting();
+	PerfStats::enable(nullptr);
+
+	// Disabled when backend does not advertise supportsGpuInstancing.
+	{
+		auto state = std::make_shared<MockState>();
+		state->supportsGpuFixedFunction = true;
+		state->supportsGpuInstancing = false;
+		IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+		ASSERT_NE(d3d8, nullptr);
+		D3DPRESENT_PARAMETERS pp = {};
+		pp.BackBufferWidth = 640;
+		pp.BackBufferHeight = 480;
+		pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+		pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+		pp.Windowed = TRUE;
+		IDirect3DDevice8 *device = nullptr;
+		ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+		EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(device));
+		EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(reinterpret_cast<void *>(0x1234)));
+		device->Release();
+		d3d8->Release();
+	}
+
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	state->supportsGpuInstancing = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	EXPECT_TRUE(GeneralsX::Graphics::supportsGpuInstancing(device));
+	EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(reinterpret_cast<void *>(0x1234)));
+
+	struct PosNormVertex { float x, y, z, nx, ny, nz; };
+	IDirect3DVertexBuffer8 *vb = nullptr;
+	ASSERT_EQ(device->CreateVertexBuffer(sizeof(PosNormVertex) * 4, D3DUSAGE_WRITEONLY, D3DFVF_XYZ | D3DFVF_NORMAL, D3DPOOL_MANAGED, &vb), D3D_OK);
+	BYTE *vbPtr = nullptr;
+	ASSERT_EQ(vb->Lock(0, 0, &vbPtr, 0), D3D_OK);
+	std::memset(vbPtr, 0, sizeof(PosNormVertex) * 4);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+
+	IDirect3DIndexBuffer8 *ib = nullptr;
+	ASSERT_EQ(device->CreateIndexBuffer(sizeof(uint16_t) * 6, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib), D3D_OK);
+	BYTE *ibPtr = nullptr;
+	ASSERT_EQ(ib->Lock(0, 0, &ibPtr, 0), D3D_OK);
+	const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
+	std::memcpy(ibPtr, indices, sizeof(indices));
+	ASSERT_EQ(ib->Unlock(), D3D_OK);
+
+	ASSERT_EQ(device->SetStreamSource(0, vb, sizeof(PosNormVertex)), D3D_OK);
+	ASSERT_EQ(device->SetIndices(ib, 0), D3D_OK);
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZ | D3DFVF_NORMAL), D3D_OK);
+
+	std::array<GeneralsX::Graphics::RigidInstanceMatrix, 3> instances = { {
+		{ { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } },
+		{ { 1, 0, 0, 5 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } },
+		{ { 1, 0, 0, 10 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } }
+	} };
+
+	EXPECT_TRUE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, instances.data(), static_cast<uint32_t>(instances.size())));
+	ASSERT_EQ(state->gpuDrawCalls.size(), 1U);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.instanceCount, 3U);
+	EXPECT_NE(state->gpuDrawCalls[0].desc.instanceData, nullptr);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.pipeline.topology, GfxPrimitiveTopology::TriangleList);
+
+	EXPECT_TRUE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLESTRIP, 0, 4, 0, 2, instances.data(), 2U));
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.instanceCount, 2U);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.pipeline.topology, GfxPrimitiveTopology::TriangleStrip);
+
+	const PerfStats::Snapshot snap = PerfStats::getCurrentWindowSnapshot();
+	EXPECT_EQ(snap.instancedDraws, 2U);
+	EXPECT_EQ(snap.instancedInstances, 5U);
+
+	// Custom programmable vertex shader must cleanly fall back (return false).
+	const DWORD decl[] = { D3DVSD_STREAM(0), D3DVSD_REG(D3DVSDE_POSITION, D3DVSDT_FLOAT3), D3DVSD_END() };
+	const DWORD vsCode[] = { 0xFFFE0101U, 0x0000FFFFU };
+	DWORD vsHandle = 0;
+	if (SUCCEEDED(device->CreateVertexShader(decl, vsCode, &vsHandle, 0)))
+	{
+		ASSERT_EQ(device->SetVertexShader(vsHandle), D3D_OK);
+		EXPECT_FALSE(GeneralsX::Graphics::drawIndexedInstanced(
+			device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, instances.data(), 2U));
+		ASSERT_EQ(device->DeleteVertexShader(vsHandle), D3D_OK);
+	}
+
+	ASSERT_EQ(device->SetStreamSource(0, nullptr, 0), D3D_OK);
+	ASSERT_EQ(device->SetIndices(nullptr, 0), D3D_OK);
+	ib->Release();
+	vb->Release();
+	EXPECT_EQ(device->Release(), 0U);
+	d3d8->Release();
+	EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(device));
+	PerfStats::disable();
 	PerfStats::resetForTesting();
 }
 

@@ -62,6 +62,9 @@
 #include "meshgeometry.h"
 
 #include <Utility/algorithm_adapter.h>
+#include <algorithm>
+#include <cstring>
+#include <vector>
 
 /*
 ** Global Instance of the DX8MeshRender
@@ -1735,6 +1738,259 @@ void DX8TextureCategoryClass::Render()
 
 	PolyRenderTaskClass * prt = render_task_head;
 	PolyRenderTaskClass * last_prt = nullptr;
+
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 opaque rigid mesh instancing fast path
+	const bool canTryInstancing =
+		Renderer::Supports_Gpu_Instancing() &&
+		!m_gForceMultiply &&
+		theShader.Get_Depth_Mask() == ShaderClass::DEPTH_WRITE_ENABLE &&
+		theShader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ZERO &&
+		!DX8RendererDebugger::Is_Enabled() &&
+#ifdef WWDEBUG
+		!WW3D::Expose_Prelit() &&
+#endif
+		prt != nullptr &&
+		prt->Get_Next_Visible() != nullptr;
+
+	if (canTryInstancing)
+	{
+		auto hashFloat = [](uint64_t &h, float v) {
+			if (v == 0.0f) v = 0.0f;
+			uint32_t bits = 0u;
+			std::memcpy(&bits, &v, sizeof(bits));
+			h ^= bits;
+			h *= 1099511628211ull;
+		};
+		auto hashVec3 = [&hashFloat](uint64_t &h, const Vector3 &v) {
+			hashFloat(h, v.X);
+			hashFloat(h, v.Y);
+			hashFloat(h, v.Z);
+		};
+		auto hashEffectiveLightEnv = [&hashFloat, &hashVec3](const LightEnvironmentClass *lenv) -> uint64_t {
+			if (!lenv) return 0ull;
+			uint64_t h = 14695981039346656037ull;
+			const int count = lenv->Get_Light_Count();
+			h ^= static_cast<uint64_t>(count);
+			h *= 1099511628211ull;
+			hashVec3(h, lenv->Get_Equivalent_Ambient());
+			for (int l = 0; l < count; ++l)
+			{
+				const bool isPt = lenv->isPointLight(l);
+				h ^= isPt ? 1ull : 0ull;
+				h *= 1099511628211ull;
+				if (isPt)
+				{
+					hashVec3(h, lenv->getPointDiffuse(l));
+					hashVec3(h, lenv->getPointAmbient(l));
+					hashVec3(h, lenv->getPointCenter(l));
+					hashFloat(h, lenv->getPointIrad(l));
+					hashFloat(h, lenv->getPointOrad(l));
+				}
+				else
+				{
+					hashVec3(h, lenv->Get_Light_Diffuse(l));
+					hashVec3(h, lenv->Get_Light_Direction(l));
+				}
+			}
+			return h;
+		};
+		auto equalVec3Exact = [](const Vector3 &a, const Vector3 &b) -> bool {
+			return a.X == b.X && a.Y == b.Y && a.Z == b.Z;
+		};
+		auto equalEffectiveLightEnv = [&equalVec3Exact](const LightEnvironmentClass *a, const LightEnvironmentClass *b) -> bool {
+			if (a == b) return true;
+			if (!a || !b) return false;
+			const int count = a->Get_Light_Count();
+			if (count != b->Get_Light_Count()) return false;
+			if (!equalVec3Exact(a->Get_Equivalent_Ambient(), b->Get_Equivalent_Ambient())) return false;
+			for (int l = 0; l < count; ++l)
+			{
+				const bool isPt = a->isPointLight(l);
+				if (isPt != b->isPointLight(l)) return false;
+				if (isPt)
+				{
+					if (!equalVec3Exact(a->getPointDiffuse(l), b->getPointDiffuse(l)) ||
+						!equalVec3Exact(a->getPointAmbient(l), b->getPointAmbient(l)) ||
+						!equalVec3Exact(a->getPointCenter(l), b->getPointCenter(l)) ||
+						a->getPointIrad(l) != b->getPointIrad(l) ||
+						a->getPointOrad(l) != b->getPointOrad(l))
+					{
+						return false;
+					}
+				}
+				else
+				{
+					if (!equalVec3Exact(a->Get_Light_Diffuse(l), b->Get_Light_Diffuse(l)) ||
+						!equalVec3Exact(a->Get_Light_Direction(l), b->Get_Light_Direction(l)))
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+
+		struct InstancedCandidate
+		{
+			PolyRenderTaskClass *task;
+			DX8PolygonRendererClass *renderer;
+			LightEnvironmentClass *lenv;
+			uint64_t lightHash;
+			bool normalizeNormals;
+			bool identity;
+			Matrix3D world;
+		};
+		static std::vector<InstancedCandidate> s_instCandidates;
+		static std::vector<Matrix3D> s_instMatrices;
+		s_instCandidates.clear();
+
+		// Partition eligible opaque rigid tasks out of render_task_head (keeping task alive until batch finishes).
+		while (prt)
+		{
+			PolyRenderTaskClass *next_prt = prt->Get_Next_Visible();
+			MeshClass *mesh = prt->Peek_Mesh();
+			const bool eligible =
+				mesh->Get_Base_Vertex_Offset() == 0 &&
+				!mesh->Peek_Model()->Get_Flag(MeshModelClass::SKIN) &&
+				!((!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) &&
+				mesh->Get_Alpha_Override() == 1.0f &&
+				!(mesh->Get_User_Data() && *(int *)mesh->Get_User_Data() == RenderObjClass::USER_DATA_MATERIAL_OVERRIDE);
+
+			if (!eligible)
+			{
+				last_prt = prt;
+				prt = next_prt;
+				continue;
+			}
+
+			if (last_prt == nullptr)
+			{
+				render_task_head = next_prt;
+			}
+			else
+			{
+				last_prt->Set_Next_Visible(next_prt);
+			}
+
+			InstancedCandidate cand;
+			cand.task = prt;
+			cand.renderer = prt->Peek_Polygon_Renderer();
+			cand.lenv = mesh->Get_Lighting_Environment();
+			cand.lightHash = hashEffectiveLightEnv(cand.lenv);
+			cand.normalizeNormals = (mesh->Get_ObjectScale() != 1.0f);
+			cand.identity = mesh->Is_Transform_Identity();
+
+			if (mesh->Peek_Model()->Get_Flag(MeshModelClass::ALIGNED))
+			{
+				Vector3 mesh_position;
+				Vector3 camera_z_vector;
+				TheDX8MeshRenderer.Peek_Camera()->Get_Transform().Get_Z_Vector(&camera_z_vector);
+				mesh->Get_Transform().Get_Translation(&mesh_position);
+				cand.world.Obj_Look_At(mesh_position, mesh_position + camera_z_vector, 0.0f);
+				cand.identity = false;
+			}
+			else if (mesh->Peek_Model()->Get_Flag(MeshModelClass::ORIENTED))
+			{
+				Vector3 mesh_position;
+				Vector3 camera_position;
+				TheDX8MeshRenderer.Peek_Camera()->Get_Transform().Get_Translation(&camera_position);
+				mesh->Get_Transform().Get_Translation(&mesh_position);
+				cand.world.Obj_Look_At(mesh_position, camera_position, 0.0f);
+				cand.identity = false;
+			}
+			else
+			{
+				cand.world = mesh->Get_Transform();
+			}
+
+			s_instCandidates.push_back(cand);
+			prt = next_prt;
+		}
+
+		if (s_instCandidates.size() > 1u)
+		{
+			std::sort(s_instCandidates.begin(), s_instCandidates.end(),
+				[](const InstancedCandidate &a, const InstancedCandidate &b) {
+					if (a.renderer != b.renderer) return a.renderer < b.renderer;
+					if (a.normalizeNormals != b.normalizeNormals) return a.normalizeNormals < b.normalizeNormals;
+					return a.lightHash < b.lightHash;
+				});
+		}
+
+		size_t idx = 0u;
+		while (idx < s_instCandidates.size())
+		{
+			size_t runEnd = idx + 1u;
+			const InstancedCandidate &head = s_instCandidates[idx];
+			while (runEnd < s_instCandidates.size())
+			{
+				const InstancedCandidate &c = s_instCandidates[runEnd];
+				if (c.renderer != head.renderer ||
+					c.normalizeNormals != head.normalizeNormals ||
+					c.lightHash != head.lightHash ||
+					!equalEffectiveLightEnv(c.lenv, head.lenv))
+				{
+					break;
+				}
+				++runEnd;
+			}
+
+			const size_t runCount = runEnd - idx;
+			if (head.lenv != nullptr)
+			{
+				Renderer::Set_Light_Environment(head.lenv);
+			}
+			if (head.normalizeNormals)
+			{
+				DX8Wrapper::Set_DX8_Render_State(D3DRS_NORMALIZENORMALS, TRUE);
+			}
+
+			bool drewInstanced = false;
+			if (runCount >= 2u)
+			{
+				s_instMatrices.resize(runCount);
+				for (size_t k = 0u; k < runCount; ++k)
+				{
+					s_instMatrices[k] = s_instCandidates[idx + k].world;
+				}
+				Renderer::Set_World_Identity();
+				drewInstanced = head.renderer->Render_Instanced(0, s_instMatrices.data(), static_cast<unsigned>(runCount));
+			}
+
+			if (!drewInstanced)
+			{
+				for (size_t k = idx; k < runEnd; ++k)
+				{
+					const InstancedCandidate &c = s_instCandidates[k];
+					if (c.identity)
+					{
+						Renderer::Set_World_Identity();
+					}
+					else
+					{
+						Renderer::Set_Transform(RenderTransform_World, c.world);
+					}
+					c.renderer->Render(0);
+				}
+			}
+
+			if (head.normalizeNormals)
+			{
+				DX8Wrapper::Set_DX8_Render_State(D3DRS_NORMALIZENORMALS, FALSE);
+			}
+
+			idx = runEnd;
+		}
+
+		for (const InstancedCandidate &c : s_instCandidates)
+		{
+			delete c.task;
+		}
+		s_instCandidates.clear();
+
+		prt = render_task_head;
+		last_prt = nullptr;
+	}
 
 	while (prt) {
 
