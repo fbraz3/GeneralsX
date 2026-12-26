@@ -21,10 +21,12 @@ flowchart LR
     W0["Wave 0: PerfStats & Tracy (Done)"] --> W1["Wave 1: RHI, Audio & DeepCRC (Done)"]
     W1 --> W2["Wave 2: Render Pipeline (Done)"]
     W2 --> W3["Wave 3 / 3.5: Metal Zero Pass-Breaks & CPU (Done)"]
-    W3 --> W4["Wave 4: Cross-Platform Engine, CPU & W3D"]
-    W3 --> W5["Wave 5: Linux / Windows / WASM Backends"]
-    W4 --> W6["Wave 6: Structural (GPU Skinning / Instancing)"]
+    W3 --> W4["Wave 4: Cross-Platform Engine, CPU & W3D (Done)"]
+    W3 --> W5["Wave 5: Linux / Windows / WASM Backends (Done)"]
+    W4 --> W6["Wave 6: GPU Visuals (Skinning / Instancing / Particles)"]
     W5 --> W6
+    W4 --> W7["Wave 7: Deterministic Late-Game CPU (Pathfinder / Partition / MT)"]
+    W5 --> W7
 ```
 
 ---
@@ -259,6 +261,35 @@ Higher architectural effort; prioritize based on heavy late-game replay profiles
 ### 6.2 Parallel Command Encoding on Metal
 - [ ] **Files**: `Core/GeneralsX/Drivers/Graphics/Metal/Source/MetalBackend.mm`
 - **Condition**: Evaluate `MTLParallelRenderCommandEncoder` or a dedicated submission worker thread **only if** heavy 4v4 / 8-player replays (>1,500 draws/frame) show CPU command encoding becoming a measurable bottleneck. On 2-player replays (~2.82 ms total render time), single-threaded encoding already keeps `pass_breaks = 0.0/s`.
+
+### 6.3 GPU-Offloaded Cosmetic Particles & Shader Shadow/Terrain Projection
+- [ ] **Files**: `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DParticleSys.cpp`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp`, `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DProjectedShadow.cpp`, `Core/GeneralsX/Drivers/Graphics/`
+- **Problem**: Wave 4.1 cached prop/tree shadow projections on CPU and Wave 4.8 cached particle template texture lookups, but heavy late-game battles still update thousands of purely cosmetic particles and project dynamic/prop shadows on the CPU.
+- **Proposed Fix**: Offload purely visual (`GameClient` / `WW3D2`, zero simulation CRC impact) particle updates/billboard expansion and dynamic shadow/decal terrain projection to GPU shaders/instancing via the modular RHI, retaining CPU fallbacks for `Null` and `d3d8to9`.
+- **Verification**: Heavy 6p/8p battle replays (`linux_6p_custom_map.rep`, `macos_6p_custom_map.rep`) across Metal, Vulkan, D3D11, and WebGPU with visual parity and **0 Out of Sync**.
+
+---
+
+## Wave 7 — Deterministic Late-Game CPU Simulation (`Pathfinder`, `PartitionManager` & Parallel CPU)
+
+> [!NOTE]
+> Simulation workloads (`Pathfinder`, `PhysicsUpdate`, `AIPlayer`/`AISkirmishPlayer`) stay on the CPU rather than GPU to preserve bit-exact lockstep CRC determinism across ARM64 ↔ x86_64 and GPU vendors, avoid SIMT branch-divergence penalties on A*/AI state machines, and avoid synchronous GPU → CPU readback stalls inside the 30 Hz logic tick.
+
+### 7.1 Heavy 6p/8p Late-Game Tracy Profiling Baseline
+- [ ] **Presets**: `win64-profile`, `linux64-profile`, `macos-profile` (`RTS_BUILD_OPTION_PROFILE_TRACY=ON`)
+- **Goal**: Capture Tracy traces on `linux_6p_custom_map.rep`, `macos_6p_custom_map.rep`, and 4v4/8p battles to quantify real `GameLogic` hotspots (`Pathfinder`, `PartitionManager`, `AIPlayer`/`AISkirmishPlayer`, `PhysicsUpdate`) before modifying simulation code.
+
+### 7.2 Cache-Friendly Data Structures in `Pathfinder` & `PartitionManager`
+- [ ] **Files**: `Core/GameEngine/Source/GameLogic/AI/AIPathfind.cpp`, `Generals{,MD}/Code/GameEngine/Source/GameLogic/Object/PartitionManager.cpp`
+- **Problem**: Pointer-chasing linked lists, per-query heap allocations, and fragmented open/closed sets degrade CPU cache locality in high-unit-count 4v4/8p matches.
+- **Proposed Fix**: Replace fragmented containers with contiguous flat arrays / reusable arena pools and compact spatial cell indices while strictly preserving tie-breaking, iteration order, and deterministic `WWMath` evaluation.
+- **Verification**: Bit-identical CRCs (**0 Out of Sync**) across `macos_2p_vanilla_map.rep`, `linux_2p_vanilla_map.rep`, `macos_6p_custom_map.rep`, and `linux_6p_custom_map.rep` on ARM64 ↔ x86_64, plus measurable `logic_ms` drop in Tracy.
+
+### 7.3 Deterministic Multi-Threaded CPU Simulation (Read-Only Parallel Passes)
+- [ ] **Files**: `Core/GameEngine/Source/GameLogic/AI/AIPathfind.cpp`, `Generals{,MD}/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp`
+- **Condition**: Implement **only** for subsystems proven by 7.1 Tracy traces to exceed `> 2 ms/frame` in heavy 6p/8p matches.
+- **Proposed Fix**: Fan out independent read-only queries (e.g., batched pathfinding queries against a frozen per-frame grid snapshot or read-only spatial/LOS queries) across worker threads protected by `ScopedFPUGuard`, then commit results sequentially on the main thread in canonical `ObjectID` order.
+- **Verification**: 1-thread vs N-thread identical CRC stress test and cross-platform ARM64 ↔ x86_64 replay verification (**0 Out of Sync**).
 
 ---
 
