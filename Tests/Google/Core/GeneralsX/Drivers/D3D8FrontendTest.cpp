@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -940,7 +941,8 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	EXPECT_EQ(disabledSnap.upDrawCalls, 0U);
 	EXPECT_EQ(disabledSnap.frames, 0U);
 
-	const std::string csvPath = "/tmp/generalsx_perfstats_unit_test.csv";
+	const std::string csvPath =
+		(std::filesystem::temp_directory_path() / "generalsx_perfstats_unit_test.csv").string();
 	std::remove(csvPath.c_str());
 	PerfStats::enable(csvPath.c_str());
 	PerfStats::incDrawCall();
