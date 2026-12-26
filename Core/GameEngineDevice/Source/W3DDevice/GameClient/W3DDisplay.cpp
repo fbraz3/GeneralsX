@@ -431,6 +431,9 @@ W3DDisplay::W3DDisplay()
 	m_batchMode = DRAW_IMAGE_ALPHA;
 	m_batchGrayscale = FALSE;
 	m_batchNeedsInit = FALSE;
+	m_batchTexCacheCount = 0;
+	for (i = 0; i < MAX_BATCH_TEXTURE_CACHE; ++i)
+		m_batchTexCache[i].texture = nullptr;
 
 	m_historyOffset = 0;
 	m_historyCount = 1;
@@ -476,6 +479,7 @@ W3DDisplay::~W3DDisplay()
 	TheDisplayStringManager->freeDisplayString(m_cinematicDisplayString);
 
 	// delete 2D renderer
+	clearBatchTextureCache();
 	if( m_2DRender )
 	{
 
@@ -652,12 +656,27 @@ void W3DDisplay::setHeight( UnsignedInt height )
 
 }
 
+void W3DDisplay::clearBatchTextureCache()
+{
+	for (Int i = 0; i < m_batchTexCacheCount; ++i)
+	{
+		if (m_batchTexCache[i].texture)
+		{
+			m_batchTexCache[i].texture->Release_Ref();
+			m_batchTexCache[i].texture = nullptr;
+		}
+		m_batchTexCache[i].filename.clear();
+	}
+	m_batchTexCacheCount = 0;
+}
+
 void W3DDisplay::onBeginBatch()
 {
 	m_batchTexture = nullptr;
 	m_batchMode = DRAW_IMAGE_ALPHA;
 	m_batchGrayscale = FALSE;
 	m_batchNeedsInit = TRUE;
+	clearBatchTextureCache();
 
 	if (m_2DRender)
 	{
@@ -668,6 +687,7 @@ void W3DDisplay::onBeginBatch()
 void W3DDisplay::onEndBatch()
 {
 	REF_PTR_RELEASE(m_batchTexture);
+	clearBatchTextureCache();
 }
 
 void W3DDisplay::onFlush()
@@ -3095,11 +3115,47 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 
 	const Region2D *uv = image->getUV();
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Cache UI texture lookups within a single 2D batch
 	TextureClass *tex = nullptr;
+	Bool releaseTexAfterDraw = FALSE;
 	if (BitIsSet(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE))
+	{
 		tex = (TextureClass *)(image->getRawTextureData());
+	}
+	else if (m_isBatching)
+	{
+		const AsciiString texFilename = image->getFilename();
+		for (Int i = 0; i < m_batchTexCacheCount; ++i)
+		{
+			if (m_batchTexCache[i].filename == texFilename)
+			{
+				tex = m_batchTexCache[i].texture;
+				break;
+			}
+		}
+		if (!tex)
+		{
+			tex = WW3DAssetManager::Get_Instance()->Get_Texture(texFilename.str(), MIP_LEVELS_1);
+			if (tex)
+			{
+				if (m_batchTexCacheCount < MAX_BATCH_TEXTURE_CACHE)
+				{
+					m_batchTexCache[m_batchTexCacheCount].filename = texFilename;
+					m_batchTexCache[m_batchTexCacheCount].texture = tex;
+					++m_batchTexCacheCount;
+				}
+				else
+				{
+					releaseTexAfterDraw = TRUE;
+				}
+			}
+		}
+	}
 	else
+	{
 		tex = WW3DAssetManager::Get_Instance()->Get_Texture(image->getFilename().str(), MIP_LEVELS_1);
+		releaseTexAfterDraw = (tex != nullptr);
+	}
 
 	Bool grayscale = (mode == DRAW_IMAGE_GRAYSCALE);
 	setup2DRenderState(tex, mode, grayscale);
@@ -3221,7 +3277,7 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 		}
 	}
 
-	if (tex != nullptr && !BitIsSet(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE))
+	if (releaseTexAfterDraw && tex != nullptr)
 	{
 		tex->Release_Ref();
 	}

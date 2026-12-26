@@ -1185,6 +1185,9 @@ InGameUI::InGameUI()
 	m_gameTimePosition.y = kHudAnchorY;
 	m_gameTimeColor = GameMakeColor( 255, 255, 255, 255 );
 	m_gameTimeDropColor = GameMakeColor( 0, 0, 0, 255 );
+	m_lastSystemTimeHMS = -1;
+	m_lastGameTimeSeconds = -1;
+	m_lastGameTimeSubFrame = -1;
 
 	m_playerInfoListFont = "Tahoma";
 	m_playerInfoListPointSize = TheGlobalData->m_playerInfoListFontSize;
@@ -2289,6 +2292,9 @@ void InGameUI::freeCustomUiResources()
 	m_gameTimeString = nullptr;
 	TheDisplayStringManager->freeDisplayString(m_gameTimeFrameString);
 	m_gameTimeFrameString = nullptr;
+	m_lastSystemTimeHMS = -1;
+	m_lastGameTimeSeconds = -1;
+	m_lastGameTimeSubFrame = -1;
 
 	m_playerInfoList.clear();
 }
@@ -6288,9 +6294,15 @@ void InGameUI::drawSystemTime(Int &x, Int &y)
 	SYSTEMTIME systemTime;
 	GetLocalTime( &systemTime );
 
-	UnicodeString TimeString;
-	TimeString.format(L"%2.2d:%2.2d:%2.2d", systemTime.wHour, systemTime.wMinute, systemTime.wSecond);
-	m_systemTimeString->setText(TimeString);
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Only format system clock when the second changes
+	const Int hms = systemTime.wHour * 3600 + systemTime.wMinute * 60 + systemTime.wSecond;
+	if (hms != m_lastSystemTimeHMS)
+	{
+		UnicodeString TimeString;
+		TimeString.format(L"%2.2d:%2.2d:%2.2d", systemTime.wHour, systemTime.wMinute, systemTime.wSecond);
+		m_systemTimeString->setText(TimeString);
+		m_lastSystemTimeHMS = hms;
+	}
 
 	// TheSuperHackers @info at the HUD anchor this draws inline and advances x otherwise uses configured position
 	if (isAtHudAnchorPos(m_systemTimePosition))
@@ -6313,13 +6325,22 @@ void InGameUI::drawGameTime()
 	Int seconds = gameSeconds % 60;
 	Int frame = currentFrame % 30;
 
-    UnicodeString gameTimeString;
-    gameTimeString.format(L"%2.2d:%2.2d:%2.2d", hours, minutes, seconds);
-    m_gameTimeString->setText(gameTimeString);
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Only format game clock strings when their values change
+	if (gameSeconds != m_lastGameTimeSeconds)
+	{
+		UnicodeString gameTimeString;
+		gameTimeString.format(L"%2.2d:%2.2d:%2.2d", hours, minutes, seconds);
+		m_gameTimeString->setText(gameTimeString);
+		m_lastGameTimeSeconds = gameSeconds;
+	}
 
-	UnicodeString gameTimeFrameString;
-    gameTimeFrameString.format(L".%2.2d", frame);
-    m_gameTimeFrameString->setText(gameTimeFrameString);
+	if (frame != m_lastGameTimeSubFrame)
+	{
+		UnicodeString gameTimeFrameString;
+		gameTimeFrameString.format(L".%2.2d", frame);
+		m_gameTimeFrameString->setText(gameTimeFrameString);
+		m_lastGameTimeSubFrame = frame;
+	}
 
 	// TheSuperHackers @info this implicitly offsets the game timer from the right instead of left of the screen
 	int horizontalTimerOffset = TheDisplay->getWidth() - (Int)m_gameTimePosition.x - m_gameTimeString->getWidth() - m_gameTimeFrameString->getWidth();
@@ -6419,11 +6440,16 @@ void InGameUI::drawPlayerInfoList()
 		labelX += labelWidths[column] + maxValueWidths[column] + columnGap;
 	}
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Batch all observer background bars before text draws
 	Int drawY = baseY - ((rowCount * lineH) / 2);
+	const Color bgColor = GameMakeColor(0, 0, 0, m_playerInfoListBackgroundAlpha);
 	for (Int row = 0; row < rowCount; ++row)
 	{
-		TheDisplay->drawFillRect(baseX, drawY, labelX - baseX + nameValueWidth[row], lineH, GameMakeColor(0, 0, 0, m_playerInfoListBackgroundAlpha));
+		TheDisplay->drawFillRect(baseX, drawY + row * lineH, labelX - baseX + nameValueWidth[row], lineH, bgColor);
+	}
 
+	for (Int row = 0; row < rowCount; ++row)
+	{
 		for (column = 0; column < PlayerInfoList::LabelType_Count; ++column)
 		{
 			if (column == PlayerInfoList::LabelType_MoneyPerMinute && !showMoneyPerMinute)

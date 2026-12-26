@@ -105,6 +105,10 @@ protected:
 	ICoord2D m_textPos;  ///< current text pos set in text renderer
 	Color m_currTextColor,  ///< current color used in text renderer
 				m_currDropColor;  ///< current color used for shadow in text
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Track drop offset and built state for position-only Move() fast path
+	Int m_currDropX;
+	Int m_currDropY;
+	Bool m_hasBuiltPolys;
 	ICoord2D m_size;				///< (width,height) size of rendered text
 	IRegion2D m_clipRegion; ///< the clipping region for text
 	UnsignedInt m_lastResourceFrame;  ///< last frame resources were used on

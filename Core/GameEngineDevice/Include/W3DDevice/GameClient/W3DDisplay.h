@@ -230,6 +230,16 @@ protected:
 	DrawImageMode m_batchMode;
 	Bool m_batchGrayscale;
 	Bool m_batchNeedsInit;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Cache UI texture lookups within a single 2D batch
+	enum { MAX_BATCH_TEXTURE_CACHE = 16 };
+	struct BatchTextureCacheEntry
+	{
+		AsciiString filename;
+		TextureClass *texture;
+	};
+	BatchTextureCacheEntry m_batchTexCache[MAX_BATCH_TEXTURE_CACHE];
+	Int m_batchTexCacheCount;
+	void clearBatchTextureCache();
 
 #if defined(RTS_DEBUG)
 	Int64 m_timerAtCumuFPSStart;

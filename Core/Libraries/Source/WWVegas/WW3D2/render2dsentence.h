@@ -212,6 +212,8 @@ public:
 
 	void	Set_Location( const Vector2 & loc );
 	void	Set_Base_Location( const Vector2 & loc );
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Translate existing sentence quads in place on position-only moves
+	void	Move( const Vector2 & delta );
 	bool	Set_Wrapping_Width (float width)					{ if(WrapWidth == width)
 																											return false;
 																										WrapWidth = width;
