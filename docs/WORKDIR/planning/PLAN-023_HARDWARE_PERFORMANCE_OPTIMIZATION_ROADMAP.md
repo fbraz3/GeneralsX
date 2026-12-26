@@ -262,10 +262,21 @@ Higher architectural effort; prioritize based on heavy late-game replay profiles
 ### 6.2 Parallel Command Encoding on Metal
 - [x] **Skipped (NO-GO gate)**: Verified on `macos_6p_custom_map.rep`, `linux_6p_custom_map.rep`, and the 7.5-minute 8P unit-packed savegame on Apple M1 (`r-p = 2.60–2.90 ms` avg, `< 1,500 draws/frame` average, well under the `> 4 ms` CPU encoding gate).
 
-### 6.4 Volumetric Shadow Dynamic Batching & `Render2DClass` Fast Copy *(Data-Driven from 8P Profiling)*
+### 6.4 Volumetric Shadow Unified Batching, Extrusion & `Render2DClass` Fast Copy *(Data-Driven from 8P Profiling)*
 - [x] **Files**: `Generals{,MD}/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DVolumetricShadow.h`, `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp`, `Generals{,MD}/Code/Libraries/Source/WWVegas/WW3D2/render2d.cpp`
-- **Problem**: 7.5-minute 8P savegame breakdown showed `vol_shadow_ms` (`0.626 ms` avg, `1.266 ms` peak) and `ui_2d_ms` (`0.427 ms` avg, `1.640 ms` peak) are the `#1` and `#2` real render costs — while `skin_render_ms` was only `0.009 ms` avg (`0.000–0.025 ms` on 2p/6p).
-- **Fix**: Increased dynamic shadow ring capacity (`4096/8192` → `32768/65536`), added coarse airborne AABB cull + per-frame cached `s_frameMinTerrainHeight` + CRT `std::fabsf`/`std::sqrtf` before `getGroundHeight()`, batched all non-`SV_DEBUG` dynamic shadow volumes into world-space VB/IB (1 upload + 1 draw per pass), hoisted `Render2DClass::Render()` FVF offsets/stride, and switched index copies to `std::memcpy`.
+- **Problem**: 7.5-minute 8P savegame breakdown showed `vol_shadow_ms` (`0.630 ms` avg, `1.27 ms` peak) and `ui_2d_ms` (`0.432 ms` avg, `1.64 ms` peak) are the top 2 real render costs — while `skin_render_ms` was only `0.009 ms` avg (`0.000–0.025 ms` on 2p/6p).
+- **Wave 6.4 fix**: Increased dynamic shadow ring capacity (`4096/8192` → `32768/65536`), added coarse airborne AABB cull + per-frame cached `s_frameMinTerrainHeight` + CRT `std::fabsf`/`std::sqrtf` before `getGroundHeight()`, batched all non-`SV_DEBUG` dynamic shadow volumes into world-space VB/IB (1 upload + 1 draw per pass), hoisted `Render2DClass::Render()` FVF offsets/stride, and switched index copies to `std::memcpy`.
+- **Wave 6.4b fix**: Unified static and dynamic/skinned volumetric shadows outside `SV_DEBUG` by building exact-sized static volumes in CPU memory in 1 pass and merging all visible shadow volumes into a single world-space dynamic VB/IB (`65532` verts / `196608` indices → **2 draw calls total** and 1 identity transform per frame). Added per-`Geometry` cached world-space vertices for stationary casters, `O(E)` generation-stamped silhouette edge chaining (`ShadowEdgeChainScratch`), unnormalized face cross products in `poseSkinMesh()`, identity inverse bypass for skins, hoisted silhouette neighbor/vertex/normal pointers, `std::fabsf`/`std::sqrtf` cleanup, and a 30-frame stationary ground-height cache.
+- **Verified Results (Apple M1 / Metal)**:
+  - **8P savegame** (matched `t=35..473s`, `n=433`): `vol_shadow_ms` `0.630 → 0.382 ms` (**−39.3%**, peak `1.27 → 0.85 ms`), `draws/f` `877.4 → 568.4` (**−35.2%**, `−309/f`, peak `−64%`), `vu_rebuilds/f` `609.2 → 319.8` (**−47.5%**, `−289/f`, peak `−62%`), `buf_uploads/f` `8.36 → 7.11` (**−15.0%**), `r-p` `2.779 → 2.521 ms` (**−9.3%**).
+  - **6P replay (`macos_6p_custom_map.rep`, matched `t=10..118s`, `dx8_draws/f` `293.5 vs 292.8`)**: `vol_shadow_ms` `0.951 → 0.724 ms` (**−23.9%**, peak `1.35 → 0.91 ms`), `draws/f` `444.7 → 301.8` (**−32.1%**), `vu_rebuilds/f` `230.6 → 120.8` (**−47.6%**), `buf_uploads/f` `4.77 → 3.03` (**−36.5%**), `pass_breaks` `0.40 → 0.10` (**−75.0%**), `r-p` `2.912 → 2.707 ms` (**−7.0%**), **`0` Out of Sync**.
+
+### 6.5 2D UI & Text Rendering Fast Paths *(Data-Driven from 8P Profiling)*
+- [x] **Files**: `Core/Libraries/Source/WWVegas/WW3D2/render2dsentence.{h,cpp}`, `Core/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DDisplayString.{h,cpp}`, `Core/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DDisplay.{h,cpp}`, `Generals{,MD}/Code/GameEngine/{Include,Source}/GameClient/InGameUI.{h,cpp}`
+- **Fix**: Added `Render2DSentenceClass::Move()` and an unclipped position-only translation fast path in `W3DDisplayString::draw()`, a 16-slot batch-scoped UI texture lookup cache in `W3DDisplay::drawImage()`, change-gated formatting in `InGameUI::drawSystemTime()` / `drawGameTime()`, and upfront background-bar batching in `InGameUI::drawPlayerInfoList()`.
+- **Verified Results (Apple M1 / Metal)**:
+  - **6P observer replay (`macos_6p_custom_map.rep`)**: `ui_2d_ms` `0.293 → 0.271 ms` (**−7.3%** vs `w72b`, **−10.4%** vs `w64`; peak `0.78 → 0.42 ms`, **−46%**).
+  - **8P savegame (active HUD)**: `ui_2d_ms` `0.450 → 0.435 ms` (**−3.3%** vs `w64`).
 
 ### 6.3 GPU-Offloaded Cosmetic Particles & Shader Shadow/Terrain Projection
 - [ ] **Files**: `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DParticleSys.cpp`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp`, `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DProjectedShadow.cpp`, `Core/GeneralsX/Drivers/Graphics/`
@@ -293,6 +304,9 @@ Higher architectural effort; prioritize based on heavy late-game replay profiles
   - `pathfind_ms`: `1.186 ms` avg (`2.705 ms` Top 20%) → **`0.908 ms` matched / `0.514 ms` full (`1.620 ms` Top 20%, `−40%`)**
   - `logic_ms`: `2.639 ms` avg (`5.368 ms` Top 20%) → **`2.151 ms` matched / `1.690 ms` full (`3.783 ms` Top 20%, `−30%`)**
   - FPS: `55.4` avg (`51.1` Top 20%) → **`56.3` matched / `57.0` full (`54.2` Top 20%)**
+- **Cross-Platform Determinism Verification**:
+  - macOS native `graphics_driver_test`: **`37/37 PASSED`**; dual-game `z_generals` + `g_generals` ThinLTO clean.
+  - WebAssembly WebGPU headless Node.js replay (`macos_2p_vanilla_map.rep`, full `24:39` match): **`REPLAY_CRC_CHECKPOINT frame=100 inGame=0x318EE459 replay=0x318EE459`**, **`REPLAY_CRC_VERIFIED comparisons=443` (`0` Out of Sync)** in `51.28 s` wall time (`42 s` sim).
 
 ### 7.3 Deterministic Multi-Threaded CPU Simulation (Read-Only Parallel Passes)
 - [x] **Skipped (NO-GO gate)**: After Wave 7.2b, even the Top 20% heaviest 8P logic windows have `pathfind_ms = 1.62 ms/f` (`0.51–0.91 ms/f` avg), below the `> 2 ms/frame` threshold justifying multi-threaded simulation complexity and desync risk.
