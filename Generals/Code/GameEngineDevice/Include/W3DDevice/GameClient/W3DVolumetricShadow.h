@@ -145,6 +145,8 @@ class W3DVolumetricShadow	: public Shadow
 
 		// rendering interface
 		void RenderVolume(Int meshIndex, Int lightIndex, W3DVolumetricShadowRenderTask *task = nullptr, Bool reuseDynamicBatch = FALSE);	///<renders a specifc volume from the model hierarchy
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Expose dynamic shadow geometry for world-space single-batch rendering
+		Bool getDynamicVolumeMeshData(Int meshIndex, Int lightIndex, const Vector3 *&outVerts, Int &outNumVerts, const UnsignedShort *&outIndices, Int &outNumPolys, const Matrix3D *&outWorldXform, Bool &outIsWorldSpace) const;
 		///render single mesh which could belong to a larger hierarchy (optimized for static meshes).
 		void RenderMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform);
 		///render single mesh which could belong to a larger hierarchy (optimized for animated meshes).

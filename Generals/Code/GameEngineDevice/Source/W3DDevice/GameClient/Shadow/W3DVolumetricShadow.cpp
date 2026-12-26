@@ -36,6 +36,8 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <assert.h>
+#include <cmath>
+#include <vector>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "GeneralsX/Diagnostics/PerfStats.h"
@@ -117,8 +119,9 @@ int nShadowStartBatchIndex=0;
 // GeneralsX @performance Mr. Meeseeks 24/12/2026 Track dynamic shadow buffer discard epochs for safe Pass 1 -> Pass 2 reuse.
 static UnsignedInt s_shadowVbDiscardEpoch=1;
 static UnsignedInt s_shadowIbDiscardEpoch=1;
-int SHADOW_VERTEX_SIZE=4096;
-int SHADOW_INDEX_SIZE=8192;
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Increase dynamic shadow batch capacity to eliminate mid-frame overflow/discard churn in 8P battles
+int SHADOW_VERTEX_SIZE=32768;
+int SHADOW_INDEX_SIZE=65536;
 
 //Rough bounding box around visible portion of the terrain
 //useful for quick culling
@@ -128,6 +131,7 @@ static Real bcZ;
 static Real beX;
 static Real beY;
 static Real beZ;
+static Real s_frameMinTerrainHeight = 0.0f;
 
 static LPDIRECT3DVERTEXBUFFER8 lastActiveVertexBuffer=nullptr;
 
@@ -1369,6 +1373,37 @@ void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex, W3DVolumet
 	}
 }
 
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Expose dynamic shadow geometry for world-space single-batch rendering
+Bool W3DVolumetricShadow::getDynamicVolumeMeshData(Int meshIndex, Int lightIndex, const Vector3 *&outVerts, Int &outNumVerts, const UnsignedShort *&outIndices, Int &outNumPolys, const Matrix3D *&outWorldXform, Bool &outIsWorldSpace) const
+{
+	if (!m_geometry || !m_robj)
+		return FALSE;
+
+	Geometry *geometry = m_shadowVolume[lightIndex][meshIndex];
+	if (!geometry || !(m_shadowVolume[0][meshIndex]->GetFlags() & SHADOW_DYNAMIC))
+		return FALSE;
+
+	const Int numVerts = geometry->GetNumActiveVertex();
+	const Int numPolys = geometry->GetNumActivePolygon();
+	if (numVerts <= 0 || numPolys <= 0)
+		return FALSE;
+
+	HLodClass *hlod = (HLodClass *)m_robj;
+	Int meshRobjIndex = m_geometry->getMesh(meshIndex)->m_meshRobjIndex;
+	MeshClass *mesh = (meshRobjIndex >= 0) ? (MeshClass *)hlod->Peek_Lod_Model(0, meshRobjIndex) : (MeshClass *)m_robj;
+	if (!mesh)
+		return FALSE;
+
+	outIsWorldSpace = m_geometry->getMesh(meshIndex)->isSkin();
+	outWorldXform = outIsWorldSpace ? nullptr : &mesh->Get_Transform();
+	outVerts = geometry->GetVertex(0);
+	short dummyPoly[3];
+	outIndices = geometry->GetPolygonIndex(0, dummyPoly, 3);
+	outNumVerts = numVerts;
+	outNumPolys = numPolys;
+	return (outVerts != nullptr && outIndices != nullptr);
+}
+
 void W3DVolumetricShadow::RenderMeshVolume(Int meshIndex, Int lightIndex, const Matrix3D *meshXform)
 {
 	Geometry *geometry;
@@ -1892,38 +1927,37 @@ void W3DVolumetricShadow::Update()
 		//buggies from being flagged as "flying".  We minimize the number of flying units because their shadow
 		//volumes are extruded longer to reach the lowest point on the map.  Regular shadows only extend far
 		//enough to reach the base of the model (presumes base is already touching the ground).
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Coarse off-screen cull before expensive getGroundHeight() queries
+		const Real maxAirborneExtent = MAX_SHADOW_LENGTH_EXTRA_AIRBORNE_SCALE_FACTOR * m_robjExtent;
+		if (std::fabsf(pos.X - bcX) > (beX + maxAirborneExtent) ||
+			std::fabsf(pos.Y - bcY) > (beY + maxAirborneExtent) ||
+			std::fabsf(pos.Z - bcZ) > (beZ + maxAirborneExtent))
+		{
+			if (!volumeShadowCanReachView(*shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), s_frameMinTerrainHeight))
+				return;
+		}
 		Real groundHeight;
 		if (TheTerrainLogic)
 			groundHeight=TheTerrainLogic->getGroundHeight(pos.X,pos.Y);	//logic knows about bridges so use if available.
 		else
 			groundHeight=TheTerrainRenderObject->getHeightMapHeight(pos.X,pos.Y, nullptr);
-   		if (fabs(pos.Z - groundHeight) >= AIRBORNE_UNIT_GROUND_DELTA)
-   		{
- 			Real extent = MAX_SHADOW_LENGTH_EXTRA_AIRBORNE_SCALE_FACTOR * m_robjExtent;
- 			if (WWMath::Fabsf_Legacy(pos.X - bcX) > (beX + extent) ||
- 				WWMath::Fabsf_Legacy(pos.Y - bcY) > (beY + extent) ||
- 				WWMath::Fabsf_Legacy(pos.Z - bcZ) > (beZ + extent))
-			{
-				// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Check if shadow volume can reach view frustum
-				if (!volumeShadowCanReachView( *shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), TheTerrainRenderObject->getMinHeight() ))
-					return;	//shadow can't be visible so no point in updating.
-			}
-
+		if (std::fabsf(pos.Z - groundHeight) >= AIRBORNE_UNIT_GROUND_DELTA)
+		{
 			//this unit is above ground, extend shadow volume to reach lowest point on the terrain plus extra bit to make
 			//sure shadow goes under ground.
-   			updateVolumes(fabs(pos.Z - TheTerrainRenderObject->getMinHeight()) + SHADOW_EXTRUSION_BUFFER);
-   		}
-   		else
- 		{
+			updateVolumes(std::fabsf(pos.Z - s_frameMinTerrainHeight) + SHADOW_EXTRUSION_BUFFER);
+		}
+		else
+		{
 			//normal object that is not floating above ground so we don't need to extend the shadow lower than the object's
 			//base since it should be sitting directly at ground level.
 
- 			if (WWMath::Fabsf_Legacy(pos.X - bcX) > (beX + m_robjExtent) ||
- 				WWMath::Fabsf_Legacy(pos.Y - bcY) > (beY + m_robjExtent) ||
- 				WWMath::Fabsf_Legacy(pos.Z - bcZ) > (beZ + m_robjExtent))
+			if (std::fabsf(pos.X - bcX) > (beX + m_robjExtent) ||
+				std::fabsf(pos.Y - bcY) > (beY + m_robjExtent) ||
+				std::fabsf(pos.Z - bcZ) > (beZ + m_robjExtent))
 			{
 				// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Check if shadow volume can reach view frustum
-				if (!volumeShadowCanReachView( *shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), TheTerrainRenderObject->getMinHeight() ))
+				if (!volumeShadowCanReachView( *shadowCameraFrustum, m_robj->Get_Bounding_Sphere(), s_frameMinTerrainHeight ))
 					return;	//shadow can't be visible so no point in updating.
 			}
 
@@ -2188,7 +2222,7 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 	if (m_shadowLengthScale)
 	{
 		//Find light's distance from origin in xy plane
-		Real lightXYDistance = sqrt(lightPosWorld.X*lightPosWorld.X + lightPosWorld.Y * lightPosWorld.Y);
+		Real lightXYDistance = std::sqrtf(lightPosWorld.X*lightPosWorld.X + lightPosWorld.Y * lightPosWorld.Y);
 		Real newZ=lightXYDistance*m_shadowLengthScale;
 
 		if (newZ > lightPosWorld.Z)
@@ -2210,13 +2244,13 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 		toPrevLight = objectCenter - m_lightPosHistory[ lightIndex ][meshIndex];
 		toPrevLight.Normalize();
 
-		Real cosAngle = fabs (Vector3::Dot_Product(toLight,toPrevLight));
+		Real cosAngle = std::fabsf(Vector3::Dot_Product(toLight,toPrevLight));
 		if (cosAngle < cosAngleToCare)	//less than 45 degree change
 			isLightMoving =true;
 	}
 	else
 	///@todo: Find a better way to deal with this - use maximum extrusion once!  Also avoid hit for units climbing hills.
-	if (fabs(objectCenter.Z - prevXForm->operator [](2).W) > SHADOW_EXTRUSION_BUFFER)
+	if (std::fabsf(objectCenter.Z - prevXForm->operator [](2).W) > SHADOW_EXTRUSION_BUFFER)
 		isLightMoving = true;	//treat model rising just like rotation since volume needs update for longer extrusion.
 
 	Vector3 currentMeshPos(0, 0, 0);
@@ -3751,6 +3785,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
  	beX = bbox.Extent.X;
  	beY = bbox.Extent.Y;
  	beZ = bbox.Extent.Z;
+	s_frameMinTerrainHeight = TheTerrainRenderObject->getMinHeight();
 
 	if (m_shadowList && TheGlobalData->m_useShadowVolumes)
 	{
@@ -3847,6 +3882,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		lastActiveVertexBuffer=nullptr;	//reset
 
 		m_dynamicShadowVolumesToRender=nullptr;	//clear list of pending dynamic shadows
+#ifdef SV_DEBUG
 		W3DVolumetricShadowRenderTask *shadowDynamicTasksStart,*shadowDynamicTask;
 
 		// step through each of our shadows and render
@@ -3872,6 +3908,156 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 				}
 			}
 		}
+#else
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Batch all dynamic shadow volumes into world-space VB/IB (1 upload + 1 draw per pass)
+		for (shadow = m_shadowList; shadow; shadow = shadow->m_next)
+		{
+			if (shadow->m_isEnabled && !shadow->m_isInvisibleEnabled)
+			{
+				shadow->Update();
+			}
+		}
+
+		static std::vector<SHADOW_DYNAMIC_VOLUME_VERTEX> s_dynBatchVerts;
+		static std::vector<UnsignedShort> s_dynBatchIndices;
+		static std::vector<W3DVolumetricShadowRenderTask *> s_dynFallbackTasks;
+		s_dynBatchVerts.clear();
+		s_dynBatchIndices.clear();
+		s_dynFallbackTasks.clear();
+
+		Bool multiChunk = FALSE;
+		Int singleChunkVerts = 0;
+		Int singleChunkPolys = 0;
+		const D3DMATRIX identityWorld = To_D3DMATRIX(Matrix3D(true));
+
+		auto uploadAndDrawDynamicChunk = [&](Bool drawBothPasses)
+		{
+			const Int numVerts = static_cast<Int>(s_dynBatchVerts.size());
+			const Int numIndices = static_cast<Int>(s_dynBatchIndices.size());
+			const Int numPolys = numIndices / 3;
+			if (numVerts <= 0 || numPolys <= 0)
+				return;
+
+			SHADOW_DYNAMIC_VOLUME_VERTEX *pvVertices = nullptr;
+			if (shadowVertexBufferD3D->Lock(0, numVerts * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX), (unsigned char **)&pvVertices, D3DLOCK_DISCARD) != D3D_OK)
+				return;
+			s_shadowVbDiscardEpoch++;
+			if (!s_shadowVbDiscardEpoch) s_shadowVbDiscardEpoch = 1;
+			memcpy(pvVertices, s_dynBatchVerts.data(), numVerts * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+			shadowVertexBufferD3D->Unlock();
+
+			UnsignedShort *pvIndices = nullptr;
+			if (shadowIndexBufferD3D->Lock(0, numIndices * sizeof(UnsignedShort), (unsigned char **)&pvIndices, D3DLOCK_DISCARD) != D3D_OK)
+				return;
+			s_shadowIbDiscardEpoch++;
+			if (!s_shadowIbDiscardEpoch) s_shadowIbDiscardEpoch = 1;
+			memcpy(pvIndices, s_dynBatchIndices.data(), numIndices * sizeof(UnsignedShort));
+			shadowIndexBufferD3D->Unlock();
+
+			m_pDev->SetTransform(D3DTS_WORLD, &identityWorld);
+			if (shadowVertexBufferD3D != lastActiveVertexBuffer)
+			{
+				m_pDev->SetStreamSource(0, shadowVertexBufferD3D, sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+				lastActiveVertexBuffer = shadowVertexBufferD3D;
+			}
+			m_pDev->SetIndices(shadowIndexBufferD3D, 0);
+
+			if (DX8Wrapper::_Is_Triangle_Draw_Enabled())
+			{
+				Debug_Statistics::Record_DX8_Polys_And_Vertices(numPolys, numVerts, ShaderClass::_PresetOpaqueShader);
+				m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, numVerts, 0, numPolys);
+				if (drawBothPasses)
+				{
+					m_pDev->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_DECRSAT);
+					m_pDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+					Debug_Statistics::Record_DX8_Polys_And_Vertices(numPolys, numVerts, ShaderClass::_PresetOpaqueShader);
+					m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, numVerts, 0, numPolys);
+					m_pDev->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_INCR);
+					m_pDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
+				}
+			}
+		};
+
+		W3DVolumetricShadowRenderTask *dynTask = m_dynamicShadowVolumesToRender;
+		while (dynTask)
+		{
+			const Vector3 *srcVerts = nullptr;
+			const UnsignedShort *srcIndices = nullptr;
+			const Matrix3D *worldXform = nullptr;
+			Int numVerts = 0;
+			Int numPolys = 0;
+			Bool isWorldSpace = FALSE;
+			if (dynTask->m_parentShadow->getDynamicVolumeMeshData(
+					dynTask->m_meshIndex, dynTask->m_lightIndex,
+					srcVerts, numVerts, srcIndices, numPolys, worldXform, isWorldSpace))
+			{
+				const Int numIndices = numPolys * 3;
+				if (numVerts > SHADOW_VERTEX_SIZE || numIndices > SHADOW_INDEX_SIZE)
+				{
+					dynTask->m_cachedVbEpoch = 0;
+					dynTask->m_cachedIbEpoch = 0;
+					dynTask->m_parentShadow->RenderVolume(dynTask->m_meshIndex, dynTask->m_lightIndex, dynTask, FALSE);
+					s_dynFallbackTasks.push_back(dynTask);
+					numRenderedShadows++;
+				}
+				else
+				{
+					if (static_cast<Int>(s_dynBatchVerts.size()) + numVerts > SHADOW_VERTEX_SIZE ||
+						static_cast<Int>(s_dynBatchIndices.size()) + numIndices > SHADOW_INDEX_SIZE)
+					{
+						uploadAndDrawDynamicChunk(TRUE);
+						s_dynBatchVerts.clear();
+						s_dynBatchIndices.clear();
+						multiChunk = TRUE;
+					}
+
+					const size_t baseVert = s_dynBatchVerts.size();
+					const size_t baseIdx = s_dynBatchIndices.size();
+					s_dynBatchVerts.resize(baseVert + static_cast<size_t>(numVerts));
+					SHADOW_DYNAMIC_VOLUME_VERTEX *dstVerts = s_dynBatchVerts.data() + baseVert;
+					if (isWorldSpace)
+					{
+						memcpy(dstVerts, srcVerts, static_cast<size_t>(numVerts) * sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+					}
+					else
+					{
+						Vector3 transformed;
+						for (Int v = 0; v < numVerts; ++v)
+						{
+							Matrix3D::Transform_Vector(*worldXform, srcVerts[v], &transformed);
+							dstVerts[v].x = transformed.X;
+							dstVerts[v].y = transformed.Y;
+							dstVerts[v].z = transformed.Z;
+						}
+					}
+
+					s_dynBatchIndices.resize(baseIdx + static_cast<size_t>(numIndices));
+					UnsignedShort *dstIndices = s_dynBatchIndices.data() + baseIdx;
+					const UnsignedShort baseVertU16 = static_cast<UnsignedShort>(baseVert);
+					for (Int k = 0; k < numIndices; ++k)
+					{
+						dstIndices[k] = static_cast<UnsignedShort>(srcIndices[k] + baseVertU16);
+					}
+					numRenderedShadows++;
+				}
+			}
+			dynTask = (W3DVolumetricShadowRenderTask *)dynTask->m_nextTask;
+		}
+
+		if (!s_dynBatchVerts.empty())
+		{
+			if (multiChunk)
+			{
+				uploadAndDrawDynamicChunk(TRUE);
+			}
+			else
+			{
+				singleChunkVerts = static_cast<Int>(s_dynBatchVerts.size());
+				singleChunkPolys = static_cast<Int>(s_dynBatchIndices.size()) / 3;
+				uploadAndDrawDynamicChunk(FALSE);
+			}
+		}
+#endif
 
 		// Set vertex format to that used by static shadow volumes
 		m_pDev->SetVertexShader(W3DBufferManager::getDX8Format(W3DBufferManager::VBM_FVF_XYZ));
@@ -3911,6 +4097,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		}
 
 		m_pDev->SetVertexShader(SHADOW_DYNAMIC_VOLUME_FVF);
+#ifdef SV_DEBUG
 		//flush any dynamic shadow volumes
 		shadowDynamicTask=m_dynamicShadowVolumesToRender;
 		while (shadowDynamicTask)
@@ -3920,6 +4107,24 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 			shadowDynamicTask->m_parentShadow->RenderVolume(shadowDynamicTask->m_meshIndex,shadowDynamicTask->m_lightIndex,shadowDynamicTask,TRUE);
 			shadowDynamicTask=(W3DVolumetricShadowRenderTask *)shadowDynamicTask->m_nextTask;
 		}
+#else
+		if (!multiChunk && singleChunkPolys > 0 && DX8Wrapper::_Is_Triangle_Draw_Enabled())
+		{
+			m_pDev->SetTransform(D3DTS_WORLD, &identityWorld);
+			if (shadowVertexBufferD3D != lastActiveVertexBuffer)
+			{
+				m_pDev->SetStreamSource(0, shadowVertexBufferD3D, sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX));
+				lastActiveVertexBuffer = shadowVertexBufferD3D;
+			}
+			m_pDev->SetIndices(shadowIndexBufferD3D, 0);
+			Debug_Statistics::Record_DX8_Polys_And_Vertices(singleChunkPolys, singleChunkVerts, ShaderClass::_PresetOpaqueShader);
+			m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, singleChunkVerts, 0, singleChunkPolys);
+		}
+		for (W3DVolumetricShadowRenderTask *fallbackTask : s_dynFallbackTasks)
+		{
+			fallbackTask->m_parentShadow->RenderVolume(fallbackTask->m_meshIndex, fallbackTask->m_lightIndex, fallbackTask, TRUE);
+		}
+#endif
 
 		//Reset all render tasks for next frame.
 		for (nextVb=TheW3DBufferManager->getNextVertexBuffer(nullptr,W3DBufferManager::VBM_FVF_XYZ);nextVb != nullptr; nextVb=TheW3DBufferManager->getNextVertexBuffer(nextVb,W3DBufferManager::VBM_FVF_XYZ))
