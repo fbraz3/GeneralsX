@@ -2128,6 +2128,26 @@ bool D3D11Backend::initializeAdapter()
 	IDXGIFactory6 *factory6 = nullptr;
 	if (SUCCEEDED(m_impl->factory->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void **>(&factory6))) && factory6)
 	{
+		// GeneralsX @bugfix Antigravity 25/12/2026 Disambiguate 2 GB discrete GPUs from APUs via DXGI 1.6 HIGH_PERFORMANCE vs MINIMUM_POWER LUID
+		LUID minPowerLuid = {};
+		bool hasMinPowerLuid = false;
+		IDXGIAdapter1 *minPowerAdapter = nullptr;
+		if (SUCCEEDED(factory6->EnumAdapterByGpuPreference(
+				0u,
+				DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+				__uuidof(IDXGIAdapter1),
+				reinterpret_cast<void **>(&minPowerAdapter))) && minPowerAdapter)
+		{
+			DXGI_ADAPTER_DESC1 minDesc = {};
+			if (SUCCEEDED(minPowerAdapter->GetDesc1(&minDesc)) &&
+				(minDesc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) == 0u)
+			{
+				minPowerLuid = minDesc.AdapterLuid;
+				hasMinPowerLuid = true;
+			}
+			minPowerAdapter->Release();
+		}
+
 		IDXGIAdapter1 *enumAdapter = nullptr;
 		for (UINT idx = 0u;
 			factory6->EnumAdapterByGpuPreference(
@@ -2140,8 +2160,15 @@ bool D3D11Backend::initializeAdapter()
 			DXGI_ADAPTER_DESC1 desc = {};
 			if (SUCCEEDED(enumAdapter->GetDesc1(&desc)))
 			{
+				const bool isHardware = (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) == 0u;
 				GpuCandidate candidate;
 				candidate.kind = classifyDxgiAdapter(desc);
+				if (idx == 0u && isHardware && hasMinPowerLuid &&
+					(desc.AdapterLuid.LowPart != minPowerLuid.LowPart ||
+					 desc.AdapterLuid.HighPart != minPowerLuid.HighPart))
+				{
+					candidate.kind = GpuDeviceKind::Discrete;
+				}
 				candidate.dedicatedVideoMemory = desc.DedicatedVideoMemory;
 				candidate.name = wideToUtf8(desc.Description);
 				adapters.push_back(enumAdapter);
