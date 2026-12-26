@@ -3,6 +3,7 @@
 > [!NOTE]
 > **Branch**: `hardware_performance_optimization_analysis`
 > **Goal**: Improve frame time, memory footprint, and frame pacing on older / low-end CPUs and GPUs across macOS, Linux, Windows, and WebAssembly while preserving 100% retail replay compatibility and cross-platform determinism (`ARM64` ↔ `x86_64`).
+> **Benchmark Report (Before & After)**: [PLAN-023_BENCHMARK_REPORT.md](../reports/PLAN-023_BENCHMARK_REPORT.md)
 
 ## Overview & Profiling Methodology
 
