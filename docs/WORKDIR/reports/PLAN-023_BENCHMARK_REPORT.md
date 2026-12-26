@@ -3,7 +3,7 @@
 > [!NOTE]
 > Release-ready benchmark summary for the `PLAN-023` hardware performance optimization cycle on branch `hardware_performance_optimization_analysis`.
 > **Parent Roadmap**: [PLAN-023_HARDWARE_PERFORMANCE_OPTIMIZATION_ROADMAP.md](../planning/PLAN-023_HARDWARE_PERFORMANCE_OPTIMIZATION_ROADMAP.md)
-> **Status**: macOS (`Metal`, `DXVK`), WebAssembly (`WebGPU`), and Linux (`Vulkan`, `OpenGL`, `DXVK` — Wave 5A) complete; Windows (`D3D11` / `d3d8to9`) placeholder ready for Wave 5B.
+> **Status**: All planned platform waves complete — macOS (`Metal`, `DXVK`), WebAssembly (`WebGPU`), Linux (`Vulkan`, `OpenGL`, `DXVK` — Wave 5A), and Windows x64 (`D3D11`, `d3d8to9` — Wave 5B, iGPU + dGPU).
 
 ## Executive Summary
 
@@ -20,7 +20,10 @@
 - **WebAssembly + WebGPU (Browser on Apple M1)**:
   - Locked **`60.0 FPS`** across menu (`2.5–3.3 ms`), gameplay (`4.5–7.2 ms` up to `1,040 draws/frame`), and `ScoreScreen.wnd` (`4.23 ms` at `1,327 draws/frame`), with **`0` pass breaks**.
   - Full `24:39` retail replay simulated headlessly in Node.js in **`43.69 s` (~34× real-time)** with **`443/443` CRC checks verified**.
-- **Cross-Platform Determinism**: **`0` Out of Sync** across every verified macOS Metal/DXVK, WebGPU/WebGL2, and Linux `linux_2p_vanilla_map.rep` replay run. `graphics_driver_test`: **`37/37 PASSED`** (macOS) / **`40/40 PASSED`** (Linux).
+- **Windows x64 Native D3D11 & `d3d8to9` (Wave 5B)**:
+  - **D3D11** (AMD Radeon Vega 8 iGPU): locked **`59.9–60.0 FPS`**, steady `r-p` **`1.016 ms` → `0.958 ms` avg (`0.934 ms` med, `5.08 µs/draw`, −6.4%)**, **`0.00/s` pass breaks**, **`3.2×` faster per draw** than `d3d8to9` (`16.33 µs/draw`).
+  - **D3D11** (Radeon 540X Series dGPU, auto-selected after DXGI 1.6 LUID fix): locked **`60.0 FPS`**, steady `r-p` **`1.391 ms` avg (`7.34 µs/draw`)** on `linux_2p_vanilla_map.rep` and **`1.635 ms` avg (`7.15 µs/draw`)** on `macos_2p_vanilla_map.rep`, **`2.1×–2.2×` faster per draw** than `d3d8to9` (`15.00–16.08 µs/draw`), **`0.00/s` pass breaks**.
+- **Cross-Platform Determinism**: **`0` Out of Sync** across every verified macOS Metal/DXVK, WebGPU/WebGL2, Linux `linux_2p_vanilla_map.rep`, and Windows `linux_2p_vanilla_map.rep` / `macos_2p_vanilla_map.rep` replay run. `graphics_driver_test`: **`37/37 PASSED`** (macOS) / **`40/40 PASSED`** (Linux) / **`46/46 PASSED`** (Windows).
 
 ---
 
@@ -122,7 +125,7 @@
 | **`D3D8Frontend`** | Unfiltered state calls, full uniform rebuilds, heap alloc per UP draw | State dedup, 9-bit incremental dirty mask, `XYZRHW` fast path, pre-pass dirty texture queue, UP ring, lazy dynamic CPU mirrors | Fewer backend calls, lower RAM, zero mid-pass texture flushes on UMA |
 | **Rendering (`W3D*` / `WW3D2`)** | Unconditional shroud uploads, UP quads in post-process & stencil shadows, per-frame tree shadow projection, `WWMath` software calls in visuals | Dirty-rect shroud, static post-process & stencil quad VBs, cached model shadows, pre-pass radar overlay, CRT `<cmath>` in 11 visual `.cpp` files | Lower CPU + GPU memory churn on all platforms |
 | **Build & Tooling** | `-O2` in `RelWithDebInfo`, no LTO, no release FPS HUD | `-O3` / `/Ob2`, ThinLTO (`RTS_BUILD_OPTION_LTO=ON`, deterministic `-ffp-contract=off` / `/fp:precise`), Release FPS overlay + Low-End Hardware Preset | Faster binaries + built-in telemetry & older-GPU preset |
-| **Automated Tests** | — | `graphics_driver_test` | **`37/37 PASSED`** |
+| **Automated Tests** | — | `graphics_driver_test` | **`37/37` (macOS) / `40/40` (Linux) / `46/46` (Windows)** |
 
 ---
 
@@ -139,6 +142,9 @@ GeneralsX received a major rendering, audio, memory, and build-time optimization
 - **Linux Native Vulkan 1.1+ & OpenGL 3.3 Core** (`linux_2p_vanilla_map.rep`, 1× speed):
   - **Vulkan** (Radeon 540X dGPU): `w1` load **`1980.03 ms` → `585.32 ms`** (**-70.4%** warm cache), `w2` spike **`46.19 ms` → `4.20 ms`** (**-90.9%**), steady **`2.35 ms` avg (`7.4 µs/draw`, `59.8 FPS`)**, `pass_breaks` **`22.60/s` → `0.28/s`** (**-98.8%**), and **`2,092` sub-allocations packed into `18` `vkAllocateMemory` calls** (**-99.1%**).
   - **OpenGL 3.3 Core** (Vega 8 iGPU, persistent-coherent mapped rings): `w1` load **`838.16 ms` → `519.52 ms`** (**-38.0%**) and per-draw CPU cost **`11.7 µs/draw` → `8.8 µs/draw`** (**-25%**), **`0.00/s` pass breaks**.
+- **Windows x64 Native D3D11 & `d3d8to9`** (Vega 8 iGPU & Radeon 540X dGPU, 1× speed / 60 FPS cap):
+  - **D3D11** (Vega 8 iGPU): locked **`59.9–60.0 FPS`**, steady **`0.958 ms` avg (`5.08 µs/draw`, −6.4% vs baseline)**, **`0.00/s` pass breaks**, **`3.2×` faster per draw** than `d3d8to9`.
+  - **D3D11** (Radeon 540X dGPU, auto-selected via DXGI 1.6 LUID fix): locked **`60.0 FPS`**, steady **`1.391–1.635 ms` avg (`7.15–7.34 µs/draw`)**, **`2.1×–2.2×` faster per draw** than `d3d8to9`, **`0.00/s` pass breaks**, **0 Out of Sync** on both Linux and macOS replays.
 - **WebAssembly + WebGPU**: locked **`60.0 FPS`** in the browser up to `1,000+` draws/frame (`4.5–7.2 ms`, `0` pass breaks), with `-O3` + deterministic `-msimd128` simulating a full `24:39` match headlessly in **`43.69 s` (~34× real-time)**.
 - **Memory & Audio**: lazy `DeepCRC` allocation removes **72 MB** upfront RAM in solo/replay sessions; a new **64 MB LRU PCM cache** in MiniAudio reaches **`89%–95%` hit rate** (median `0.013–0.021 ms`).
 - **New User-Facing Features**: Release-build **FPS / frame-time overlay** (`ShowFPS`), one-click **Low-End Hardware Preset** in the GeneralsX menu, and runtime `-perfStats [csv]` profiling telemetry.
@@ -151,26 +157,49 @@ GeneralsX received a major rendering, audio, memory, and build-time optimization
 > Runbook: [PLAN-023_WAVE5A_LINUX_RUNBOOK.md](../planning/PLAN-023_WAVE5A_LINUX_RUNBOOK.md)
 > Captured in `generalsx/linux-builder:latest` (ThinLTO), `linux_2p_vanilla_map.rep`, `1×` speed, 45s window. Host `graphics_driver_test`: **`40/40 PASSED`** (`1.59 s` vs `6.22 s` baseline).
 
-| Backend (GPU) | Phase | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | Per-draw | `pass_breaks` | `present_ms` | OOS |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| **Vulkan** (Radeon 540X dGPU) | Before (`125.5` d/f) | `1980.03 ms` (`pb=19`) | `46.19 ms` (`pb=98`) | `48.64 ms` avg (`48.86` med) | — *(wait mixed in)* | `22.60/s` (max `25`) | `0.22 ms` | `0` |
-| **Vulkan** (Radeon 540X dGPU) | After Cold (`315.3` d/f, `59.8 FPS`) | `642.71 ms` (`pb=0`) | `4.31 ms` (`pb=2`) | **`2.43 ms` avg (`2.39` med)** | **`7.7 µs/draw`** | **`0.30/s`** | `13.08 ms` | `0` |
-| **Vulkan** (Radeon 540X dGPU) | After Warm (`316.0` d/f, `59.8 FPS`) | **`585.32 ms`** (`pb=0`, `−70.4%`) | **`4.20 ms`** (`pb=2`, `−90.9%`) | **`2.35 ms` avg (`2.16` med)** | **`7.4 µs/draw`** | **`0.28/s`** (`−98.8%`) | `13.57 ms` | `0` |
-| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | Before (`127.7` d/f, `423 FPS`) | `838.16 ms` | `3.00 ms` | `1.50 ms` avg (`1.53` med) | `11.7 µs/draw` | `0.00/s` | `0.41 ms` | `0` |
-| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | After (`317.6` d/f, `59.4 FPS`) | **`519.52 ms`** (`−38.0%`) | `6.17 ms` | **`2.78 ms` avg (`2.82` med)** | **`8.8 µs/draw`** (`−25%`) | **`0.00/s`** | `13.21 ms` | `0` |
-| **DXVK** (Radeon 540X dGPU) | Before (`118.5` d/f, `20 FPS`) | `70.44 ms` | `8.12 ms` | `1.40 ms` avg (`1.42` med) | `11.8 µs/draw` | `0.00/s` | `47.29 ms` | `0` |
+| Backend (GPU) | Phase | FPS | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | Per-draw | `pass_breaks` | `present_ms` | OOS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Vulkan** (Radeon 540X dGPU) | Before (`125.5` d/f) | — *(wait mixed in)* | `1980.03 ms` (`pb=19`) | `46.19 ms` (`pb=98`) | `48.64 ms` avg (`48.86` med) | — *(wait mixed in)* | `22.60/s` (max `25`) | `0.22 ms` | `0` |
+| **Vulkan** (Radeon 540X dGPU) | After Cold (`315.3` d/f) | **`59.8`** | `642.71 ms` (`pb=0`) | `4.31 ms` (`pb=2`) | **`2.43 ms` avg (`2.39` med)** | **`7.7 µs/draw`** | **`0.30/s`** | `13.08 ms` | `0` |
+| **Vulkan** (Radeon 540X dGPU) | After Warm (`316.0` d/f) | **`59.8`** | **`585.32 ms`** (`pb=0`, `−70.4%`) | **`4.20 ms`** (`pb=2`, `−90.9%`) | **`2.35 ms` avg (`2.16` med)** | **`7.4 µs/draw`** | **`0.28/s`** (`−98.8%`) | `13.57 ms` | `0` |
+| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | Before (`127.7` d/f) | `423` *(uncapped)* | `838.16 ms` | `3.00 ms` | `1.50 ms` avg (`1.53` med) | `11.7 µs/draw` | `0.00/s` | `0.41 ms` | `0` |
+| **OpenGL** (Vega 8 iGPU, `PersistentRings: yes`) | After (`317.6` d/f) | **`59.4`** | **`519.52 ms`** (`−38.0%`) | `6.17 ms` | **`2.78 ms` avg (`2.82` med)** | **`8.8 µs/draw`** (`−25%`) | **`0.00/s`** | `13.21 ms` | `0` |
+| **DXVK** (Radeon 540X dGPU) | Before (`118.5` d/f) | `20` | `70.44 ms` | `8.12 ms` | `1.40 ms` avg (`1.42` med) | `11.8 µs/draw` | `0.00/s` | `47.29 ms` | `0` |
 
 - **Vulkan Memory Sub-Allocator**: **`2,092`** sub-allocations packed into **`18` `vkAllocateMemory` calls** (**-99.1%**). `VkPipelineCache` on disk: `vk_pipeline_cache_1002_6987_06802004.bin` (`111K`).
 - **Determinism Note**: `macos_2p_vanilla_map.rep` hit a pre-existing baseline CRC mismatch at frame 100 on Linux (tracked separately outside Wave 5A); `linux_2p_vanilla_map.rep` ran with **`0` Out of Sync** across all drivers.
 
 ---
 
-## Pending Platform Benchmarks (Placeholders)
-
-### Windows x64 (`win64` — Wave 5B)
+## Verified Windows x64 Results (`win64` — Wave 5B)
 > Runbook: [PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md](../planning/PLAN-023_WAVE5B_WINDOWS_RUNBOOK.md)
+> Captured on native Windows 11 (`win64` RelWithDebInfo, MSVC `14.44.35207`, ThinLTO `/LTCG` + `/Ob2` + `/fp:precise`), `1×` speed (VSync / 60 FPS cap, no fast-forward), 55s window. Host `graphics_driver_test.exe`: **`46/46 PASSED`** (`5.97 s` / `4.84 s`).
 
-| Hardware / Driver | Backend | Before (`render - present`) | After (`render - present`) | `pass_breaks` | OOS |
-|---|---|---:|---:|---:|---:|
-| *TBD* | **D3D11** | *TBD* | *TBD* | *TBD* | *TBD* |
-| *TBD* | **`d3d8to9`** | *TBD* | *TBD* | *TBD* | *TBD* |
+### Test Hardware & Software Environment (Windows x64)
+
+| Component | Specification |
+|---|---|
+| **CPU** | AMD Ryzen 5 3500U with Radeon Vega Mobile Gfx (4 cores / 8 threads) |
+| **iGPU** | AMD Radeon(TM) Vega 8 Graphics (`VEN_1002&DEV_15D8`, 2,033 MB dedicated / 5,089 MB shared, driver `31.0.21925.1001`) |
+| **dGPU** | Radeon 540X Series (`VEN_1002&DEV_6987`, 2,029 MB dedicated / 5,089 MB shared, driver `31.0.21925.1001`) |
+| **Operating System** | Microsoft Windows 11 Pro `10.0.26200` (Build `26200`) |
+| **Compiler / Build** | MSVC `14.44.35207` (`Ninja Multi-Config`, `win64` `RelWithDebInfo`, `/Ob2`, ThinLTO `RTS_BUILD_OPTION_LTO=ON`, `/fp:precise`) |
+| **Workloads** | `linux_2p_vanilla_map.rep` and `macos_2p_vanilla_map.rep` (`1×` speed, VSync / 60 FPS cap, `-perfStats` CSV telemetry) |
+
+### Benchmark Table (Vega 8 iGPU & Radeon 540X dGPU, VSync / 60 FPS Cap)
+
+| Replay | Backend (GPU) | Phase | FPS | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | `p95` | Per-draw | `pass_breaks` | `present_ms` | `logic_ms` | OOS |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `linux_2p_vanilla_map.rep` | **D3D11** (Vega 8 iGPU) | Before (`187.2` d/f) | **`60.0`** | `509.00 ms` | `2.88 ms` | `1.016 ms` avg (`0.998` med) | `1.129 ms` | `5.43 µs/draw` | `0.00/s` | `15.08 ms` | `0.17 ms` | `0` |
+| `linux_2p_vanilla_map.rep` | **D3D11** (Vega 8 iGPU) | **After** (`188.4` d/f) | **`59.9`** | `530.86 ms` | `4.01 ms` | **`0.958 ms` avg (`0.934` med)** | **`1.082 ms`** | **`5.08 µs/draw`** (`−6.4%`) | **`0.00/s`** | `15.14 ms` | `0.18 ms` | `0` |
+| `linux_2p_vanilla_map.rep` | **`d3d8to9`** (Vega 8 iGPU) | Baseline (`187.8` dx8 d/f) | **`60.0`** | `114.94 ms` | `4.97 ms` | `3.068 ms` avg (`3.583` med) | `3.738 ms` | `16.33 µs/draw` | `0.00/s` | `12.98 ms` | `0.20 ms` | `0` |
+| `macos_2p_vanilla_map.rep` | **D3D11** (Vega 8 iGPU) | **After** (`227.8` d/f) | **`59.9`** | `486.12 ms` | `3.31 ms` | **`1.218 ms` avg (`1.147` med)** | `1.659 ms` | **`5.35 µs/draw`** | **`0.00/s`** | `14.30 ms` | `0.62 ms` | `0` |
+| `macos_2p_vanilla_map.rep` | **`d3d8to9`** (Vega 8 iGPU) | Baseline (`224.4` dx8 d/f) | **`59.7`** | `95.99 ms` | `6.12 ms` | `3.277 ms` avg (`3.358` med) | `4.126 ms` | `14.61 µs/draw` | `0.00/s` | `12.21 ms` | `0.65 ms` | `0` |
+| `linux_2p_vanilla_map.rep` | **D3D11** (Radeon 540X dGPU) | **After** (`189.4` d/f) | **`60.0`** | `555.23 ms` | `3.47 ms` | **`1.391 ms` avg (`1.401` med)** | `1.694 ms` | **`7.34 µs/draw`** | **`0.00/s`** | `14.34 ms` | `0.26 ms` | `0` |
+| `macos_2p_vanilla_map.rep` | **D3D11** (Radeon 540X dGPU) | **After** (`228.5` d/f) | **`60.0`** | `481.94 ms` | `4.12 ms` | **`1.635 ms` avg (`1.573` med)** | `2.112 ms` | **`7.15 µs/draw`** | **`0.00/s`** | `13.60 ms` | `0.80 ms` | `0` |
+| `linux_2p_vanilla_map.rep` | **`d3d8to9`** (Radeon 540X dGPU) | Baseline (`188.0` dx8 d/f) | **`60.0`** | `126.09 ms` | `4.59 ms` | `3.023 ms` avg (`3.538` med) | `3.831 ms` | `16.08 µs/draw` | `0.00/s` | `12.97 ms` | `0.17 ms` | `0` |
+| `macos_2p_vanilla_map.rep` | **`d3d8to9`** (Radeon 540X dGPU) | Baseline (`225.3` dx8 d/f) | **`59.9`** | `101.72 ms` | `5.83 ms` | `3.378 ms` avg (`3.413` med) | `5.024 ms` | `15.00 µs/draw` | `0.00/s` | `12.12 ms` | `0.64 ms` | `0` |
+
+- **Hybrid-GPU Adapter Selection Fix (`D3D11Backend::initializeAdapter()`)**: On dual-AMD laptops where both the APU (`Vega 8`, `2,033 MB` carved-out UMA) and dGPU (`Radeon 540X`, `2,029 MB`) matched the `<= 2048 MB && shared > 2×vram` heuristic, `D3D11Backend` previously chose the iGPU by a 4 MB tie-breaker. Comparing `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE` index 0 against `DXGI_GPU_PREFERENCE_MINIMUM_POWER` index 0 LUID now automatically promotes the discrete GPU (`Radeon 540X Series`) with zero registry overrides.
+- **Why Vega 8 iGPU shows lower `render - present` than Radeon 540X dGPU**: Both lock cleanly at **`60.0 FPS`** with **`0` pass breaks**, and `d3d11` stays **`2.1×–3.2×` faster per draw** than `d3d8to9` on both GPUs. The `~0.4 ms` higher `r-p` on the discrete 540X reflects PowerXpress / PCIe cross-adapter frame handoff overhead to the iGPU-connected display on this light 2-player workload.
+- **Telemetry & Determinism**: System32 DLLs (`d3d11.dll`, `dxgi.dll`, `d3d9.dll`) verified; `D3D11Backend::present()` does not double-count `present_ms`; `ShowFPS` and Low-End Hardware Preset symbols confirmed in both `GeneralsXZH.exe` and `GeneralsX.exe`; **`0` Out of Sync** on both Linux and macOS replays across every driver and GPU.

@@ -207,19 +207,24 @@ Requires target hardware outside the macOS dev environment.
   - **A7**: Replaced full 3,800-entry `trimStateCache()` wipe with incremental `evictOldestHalfStateCache()` (LRU tick via `std::nth_element`) strictly preserving currently bound state objects.
 - [x] **`d3d8to9`**: Validated `PerfStats` telemetry (`present_ms`, `dx8_draws`, `frame_ms`), 60 FPS pacing, and **0 Out of Sync** parity on both `linux_2p_vanilla_map.rep` and `macos_2p_vanilla_map.rep`.
 - [x] **Unit test & dual-game build fixes**: Added `PacksVertexUniformBlockIntoSkipsUnusedFieldsAndPreservesRequired` in `Tests/Google/Core/GeneralsX/Drivers/D3D11DriverTest.cpp` and switched `D3D8FrontendTest.PerfStatsDisabledNoOpAndCsvOutput` from hardcoded `/tmp/...` to `std::filesystem::temp_directory_path()`.
-- **Verified Windows Results (AMD Radeon Vega 8 iGPU, `win64` RelWithDebInfo + ThinLTO, 1x speed, 55s capture)**:
+- [x] **Hybrid-GPU adapter selection fix (`D3D11Backend::initializeAdapter()`)**: Disambiguated 2 GB discrete GPUs (`Radeon 540X Series`) from 2 GB carved-out APUs (`Vega 8`) via DXGI 1.6 `HIGH_PERFORMANCE` vs `MINIMUM_POWER` LUID comparison so the dGPU is auto-selected without registry overrides.
+- **Verified Windows Results (AMD Radeon Vega 8 iGPU & Radeon 540X dGPU, `win64` RelWithDebInfo + ThinLTO, 1× speed / VSync 60 FPS cap, 55s capture)**:
 
-  | Replay | Backend | Phase | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | `p95` | Per-draw | `pass_breaks` | `present_ms` | `logic_ms` | OOS |
-  |---|---|---|---|---|---|---|---|---|---|---|---|
-  | `linux_2p_vanilla_map.rep` | **D3D11** | Before (`187.2` d/f, `60.0 FPS`) | `509.00 ms` | `2.88 ms` | `1.016 ms` avg (`0.998` med) | `1.129 ms` | `5.43 µs/draw` | `0.00/s` | `15.08 ms` | `0.17 ms` | `0` |
-  | `linux_2p_vanilla_map.rep` | **D3D11** | **After** (`188.4` d/f, `59.9 FPS`) | `530.86 ms` | `4.01 ms` | **`0.958 ms` avg (`0.934` med)** | **`1.082 ms`** | **`5.08 µs/draw`** (`−6.4%`) | **`0.00/s`** | `15.14 ms` | `0.18 ms` | `0` |
-  | `linux_2p_vanilla_map.rep` | **d3d8to9** | Baseline (`187.8` dx8 d/f, `60.0 FPS`) | `114.94 ms` | `4.97 ms` | `3.068 ms` avg (`3.583` med) | `3.738 ms` | `16.33 µs/draw` | `0.00/s` | `12.98 ms` | `0.20 ms` | `0` |
-  | `macos_2p_vanilla_map.rep` | **D3D11** | **After** (`227.8` d/f, `59.9 FPS`) | `486.12 ms` | `3.31 ms` | **`1.218 ms` avg (`1.147` med)** | `1.659 ms` | **`5.35 µs/draw`** | **`0.00/s`** | `14.30 ms` | `0.62 ms` | `0` |
-  | `macos_2p_vanilla_map.rep` | **d3d8to9** | Baseline (`224.4` dx8 d/f, `59.7 FPS`) | `95.99 ms` | `6.12 ms` | `3.277 ms` avg (`3.358` med) | `4.126 ms` | `14.61 µs/draw` | `0.00/s` | `12.21 ms` | `0.65 ms` | `0` |
+  | Replay | Backend (GPU) | Phase | FPS | `w1` load `r-p` | `w2` spike `r-p` | Steady `r-p` (`w≥4`) | `p95` | Per-draw | `pass_breaks` | `present_ms` | `logic_ms` | OOS |
+  |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `linux_2p_vanilla_map.rep` | **D3D11** (Vega 8 iGPU) | Before (`187.2` d/f) | **`60.0`** | `509.00 ms` | `2.88 ms` | `1.016 ms` avg (`0.998` med) | `1.129 ms` | `5.43 µs/draw` | `0.00/s` | `15.08 ms` | `0.17 ms` | `0` |
+  | `linux_2p_vanilla_map.rep` | **D3D11** (Vega 8 iGPU) | **After** (`188.4` d/f) | **`59.9`** | `530.86 ms` | `4.01 ms` | **`0.958 ms` avg (`0.934` med)** | **`1.082 ms`** | **`5.08 µs/draw`** (`−6.4%`) | **`0.00/s`** | `15.14 ms` | `0.18 ms` | `0` |
+  | `linux_2p_vanilla_map.rep` | **d3d8to9** (Vega 8 iGPU) | Baseline (`187.8` dx8 d/f) | **`60.0`** | `114.94 ms` | `4.97 ms` | `3.068 ms` avg (`3.583` med) | `3.738 ms` | `16.33 µs/draw` | `0.00/s` | `12.98 ms` | `0.20 ms` | `0` |
+  | `macos_2p_vanilla_map.rep` | **D3D11** (Vega 8 iGPU) | **After** (`227.8` d/f) | **`59.9`** | `486.12 ms` | `3.31 ms` | **`1.218 ms` avg (`1.147` med)** | `1.659 ms` | **`5.35 µs/draw`** | **`0.00/s`** | `14.30 ms` | `0.62 ms` | `0` |
+  | `macos_2p_vanilla_map.rep` | **d3d8to9** (Vega 8 iGPU) | Baseline (`224.4` dx8 d/f) | **`59.7`** | `95.99 ms` | `6.12 ms` | `3.277 ms` avg (`3.358` med) | `4.126 ms` | `14.61 µs/draw` | `0.00/s` | `12.21 ms` | `0.65 ms` | `0` |
+  | `linux_2p_vanilla_map.rep` | **D3D11** (Radeon 540X dGPU) | **After** (`189.4` d/f) | **`60.0`** | `555.23 ms` | `3.47 ms` | **`1.391 ms` avg (`1.401` med)** | `1.694 ms` | **`7.34 µs/draw`** | **`0.00/s`** | `14.34 ms` | `0.26 ms` | `0` |
+  | `macos_2p_vanilla_map.rep` | **D3D11** (Radeon 540X dGPU) | **After** (`228.5` d/f) | **`60.0`** | `481.94 ms` | `4.12 ms` | **`1.635 ms` avg (`1.573` med)** | `2.112 ms` | **`7.15 µs/draw`** | **`0.00/s`** | `13.60 ms` | `0.80 ms` | `0` |
+  | `linux_2p_vanilla_map.rep` | **d3d8to9** (Radeon 540X dGPU) | Baseline (`188.0` dx8 d/f) | **`60.0`** | `126.09 ms` | `4.59 ms` | `3.023 ms` avg (`3.538` med) | `3.831 ms` | `16.08 µs/draw` | `0.00/s` | `12.97 ms` | `0.17 ms` | `0` |
+  | `macos_2p_vanilla_map.rep` | **d3d8to9** (Radeon 540X dGPU) | Baseline (`225.3` dx8 d/f) | **`59.9`** | `101.72 ms` | `5.83 ms` | `3.378 ms` avg (`3.413` med) | `5.024 ms` | `15.00 µs/draw` | `0.00/s` | `12.12 ms` | `0.64 ms` | `0` |
 
-  - Host `graphics_driver_test.exe`: **`46/46 PASSED`** (5.97 s).
+  - Host `graphics_driver_test.exe`: **`46/46 PASSED`** (`5.97 s` / `4.84 s`).
   - Dual-game ThinLTO build: `z_generals` (`GeneralsXZH.exe`) and `g_generals` (`GeneralsX.exe`) built cleanly under `win64` RelWithDebInfo.
-  - Native `d3d11` steady-state per-draw cost is **`3.2×` faster** than `d3d8to9` on `linux_2p_vanilla_map.rep` (`5.08` vs `16.33 µs/draw`) and **`2.7×` faster** on `macos_2p_vanilla_map.rep` (`5.35` vs `14.61 µs/draw`).
+  - Native `d3d11` steady-state per-draw cost is **`3.2×` faster** than `d3d8to9` on Vega 8 (`linux`: `5.08` vs `16.33 µs/draw`) and **`2.1×–2.2×` faster** on Radeon 540X dGPU (`linux`: `7.34` vs `16.08 µs/draw`, `macos`: `7.15` vs `15.00 µs/draw`).
 
 ### 5C. WebAssembly (`webgpu`, `webgl2`)
 - [x] **Emscripten build flags (`cmake/emscripten.cmake`, `Generals{,MD}/Code/Libraries/Source/WWVegas/WW3D2/CMakeLists.txt`)**: Enabled deterministic `-msimd128` (no `relaxed-simd`, keeping `-ffp-contract=off`) and `-O3` for `Release`/`RelWithDebInfo`. Isolated `aabtreebuilder.cpp` with `-mno-simd128` on Emscripten to avoid an LLVM 24.0.0git (`clang-24`) `LowerBUILD_VECTOR` ICE under `-msimd128`. Kept `-sINITIAL_MEMORY=2147483648` and `-sASYNCIFY=1` untouched.
