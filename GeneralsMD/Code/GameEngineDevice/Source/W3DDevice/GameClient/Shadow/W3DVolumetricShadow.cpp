@@ -3281,15 +3281,10 @@ void W3DVolumetricShadow::constructVolumeVB( Vector3 *lightPosObject,Real shadow
 {
 	Geometry *shadowVolume;
 	Vector3 extrude2;  // the polypoints extruded from edge and light
-	Vector3 edgeVertex2;  // second edge of silhouette
-	Int i,k;
 	Int vertexCount;
 	Int polygonCount;
 	Int indicesPerMesh;
 	W3DShadowGeometryMesh *geomMesh;
-
-	W3DBufferManager::W3DVertexBufferSlot *vbSlot;
-	W3DBufferManager::W3DIndexBufferSlot *ibSlot;
 
 	// sanity
 	if( volumeIndex < 0 ||
@@ -3449,6 +3444,10 @@ void W3DVolumetricShadow::constructVolumeVB( Vector3 *lightPosObject,Real shadow
 	}
 	return;
 #else
+	Vector3 edgeVertex2;  // second edge of silhouette
+	Int i,k;
+	W3DBufferManager::W3DVertexBufferSlot *vbSlot;
+	W3DBufferManager::W3DIndexBufferSlot *ibSlot;
 
 	//*****************************************************************************************/
 	//Do an initial pass through silhouette data to determine the actual vertex/polygon counts.
