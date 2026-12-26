@@ -947,6 +947,12 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	PerfStats::incPathfindCall();
 	PerfStats::addPartitionQueryNs(55555U);
 	PerfStats::incPartitionQueryCall();
+	PerfStats::addVolShadowNs(66666U);
+	PerfStats::addTerrainNs(77777U);
+	PerfStats::addWaterNs(88888U);
+	PerfStats::addPostProcNs(99999U);
+	PerfStats::addSortingNs(111111U);
+	PerfStats::addUi2dNs(222222U);
 	PerfStats::endFrame(16667U);
 	PerfStats::Snapshot disabledSnap = PerfStats::getCurrentWindowSnapshot();
 	EXPECT_EQ(disabledSnap.drawCalls, 0U);
@@ -964,6 +970,12 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	EXPECT_EQ(disabledSnap.pathfindCalls, 0U);
 	EXPECT_EQ(disabledSnap.partitionQueryNs, 0U);
 	EXPECT_EQ(disabledSnap.partitionQueryCalls, 0U);
+	EXPECT_EQ(disabledSnap.volShadowNs, 0U);
+	EXPECT_EQ(disabledSnap.terrainNs, 0U);
+	EXPECT_EQ(disabledSnap.waterNs, 0U);
+	EXPECT_EQ(disabledSnap.postProcNs, 0U);
+	EXPECT_EQ(disabledSnap.sortingNs, 0U);
+	EXPECT_EQ(disabledSnap.ui2dNs, 0U);
 
 	const std::string csvPath =
 		(std::filesystem::temp_directory_path() / "generalsx_perfstats_unit_test.csv").string();
@@ -1004,6 +1016,12 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	EXPECT_NE(content.find("pathfind_calls"), std::string::npos);
 	EXPECT_NE(content.find("part_query_ms"), std::string::npos);
 	EXPECT_NE(content.find("part_query_calls"), std::string::npos);
+	EXPECT_NE(content.find("vol_shadow_ms"), std::string::npos);
+	EXPECT_NE(content.find("terrain_ms"), std::string::npos);
+	EXPECT_NE(content.find("water_ms"), std::string::npos);
+	EXPECT_NE(content.find("postproc_ms"), std::string::npos);
+	EXPECT_NE(content.find("sorting_ms"), std::string::npos);
+	EXPECT_NE(content.find("ui_2d_ms"), std::string::npos);
 	EXPECT_NE(content.find(",2,"), std::string::npos);
 
 	PerfStats::resetForTesting();

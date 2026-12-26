@@ -37,6 +37,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "sortingrenderer.h"
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "dx8vertexbuffer.h"
 #include "dx8indexbuffer.h"
 #include "dx8wrapper.h"
@@ -612,6 +613,8 @@ void SortingRendererClass::Flush_Sorting_Pool()
 void SortingRendererClass::Flush()
 {
 	WWPROFILE("SortingRenderer::Flush");
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Sorting renderer flush timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addSortingNs);
 	Matrix4x4 old_view;
 	Matrix4x4 old_world;
 	Renderer::Get_Transform(RenderTransform_View,old_view);

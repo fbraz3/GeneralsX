@@ -38,6 +38,7 @@
 #include <assert.h>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "WWLib/always.h"
 #include "Lib/Profile.h"
 #include "GameClient/View.h"
@@ -3731,6 +3732,8 @@ void W3DVolumetricShadowManager::renderStencilShadows()
 void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 {
 	PROFILER_SECTION_NAME("W3DVolumetricShadowManager::renderShadows");
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Volumetric shadow render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addVolShadowNs);
 	W3DVolumetricShadow *shadow;
 	Int numRenderedShadows = 0;
 

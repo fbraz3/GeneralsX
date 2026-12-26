@@ -71,6 +71,13 @@ struct Snapshot
 	uint64_t pathfindCalls = 0u;
 	uint64_t partitionQueryNs = 0u;
 	uint64_t partitionQueryCalls = 0u;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Additional render sub-phase timers for other_rp breakdown
+	uint64_t volShadowNs = 0u;
+	uint64_t terrainNs = 0u;
+	uint64_t waterNs = 0u;
+	uint64_t postProcNs = 0u;
+	uint64_t sortingNs = 0u;
+	uint64_t ui2dNs = 0u;
 	double avgFrameMs = 0.0;
 	double p95FrameMs = 0.0;
 	double maxFrameMs = 0.0;
@@ -132,6 +139,13 @@ void addPathfindNs(uint64_t ns);
 void incPathfindCall();
 void addPartitionQueryNs(uint64_t ns);
 void incPartitionQueryCall();
+
+void addVolShadowNs(uint64_t ns);
+void addTerrainNs(uint64_t ns);
+void addWaterNs(uint64_t ns);
+void addPostProcNs(uint64_t ns);
+void addSortingNs(uint64_t ns);
+void addUi2dNs(uint64_t ns);
 
 void endFrame(uint64_t frameDurationUs);
 Snapshot getCurrentWindowSnapshot();

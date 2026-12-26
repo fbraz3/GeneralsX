@@ -2229,7 +2229,10 @@ AGAIN:
 
 			// GeneralsX @feature fbraz3 08/10/2026 Update water render target for all water types (Reforged pattern)
 			if (TheWaterRenderObj)
+			{
+				GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfWaterTimer(&GeneralsX::Diagnostics::PerfStats::addWaterNs);
 				TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
+			}
 
 			//Can't render into textures while rendering to screen so these textures need to be updated
 			//before we enter main rendering loop.
@@ -2293,6 +2296,7 @@ AGAIN:
 				// GeneralsX @feature fbraz3 08/10/2026 Apply bloom, HDR tone curve, and FXAA before UI drawing
 				if (TheW3DPostProcess)
 				{
+					GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfPpTimer(&GeneralsX::Diagnostics::PerfStats::addPostProcNs);
 					TheW3DPostProcess->endSceneAndApply();
 				}
 
@@ -2319,13 +2323,16 @@ AGAIN:
 				}
 
 				// draw the user interface
-				TheInGameUI->DRAW();
+				{
+					GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfUiTimer(&GeneralsX::Diagnostics::PerfStats::addUi2dNs);
+					TheInGameUI->DRAW();
 
-				// end of video example code
+					// end of video example code
 
-				// draw the mouse
-				if( TheMouse )
-					TheMouse->DRAW();
+					// draw the mouse
+					if( TheMouse )
+						TheMouse->DRAW();
+				}
 
 				if ( m_videoStream && m_videoBuffer )
 				{

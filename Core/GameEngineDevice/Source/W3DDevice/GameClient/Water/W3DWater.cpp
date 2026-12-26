@@ -32,6 +32,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "W3DDevice/GameClient/W3DWater.h"
 #include <cmath>
 #include "W3DDevice/GameClient/HeightMap.h"
@@ -1382,6 +1383,8 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 	//USE_PERF_TIMER(Water)
 	if (TheTerrainRenderObject && !TheTerrainRenderObject->getMap())
 		return;	//no map has been loaded yet.
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Water render pass timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addWaterNs);
 
 	if (((RTS3DScene *)rinfo.Camera.Get_User_Data())->getCustomPassMode() == SCENE_PASS_ALPHA_MASK ||
 		((SceneClass *)rinfo.Camera.Get_User_Data())->Get_Extra_Pass_Polygon_Mode() == SceneClass::EXTRA_PASS_CLEAR_LINE)

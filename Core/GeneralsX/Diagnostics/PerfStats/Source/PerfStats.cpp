@@ -81,6 +81,12 @@ struct Counters
 	std::atomic<uint64_t> pathfindCalls{ 0u };
 	std::atomic<uint64_t> partitionQueryNs{ 0u };
 	std::atomic<uint64_t> partitionQueryCalls{ 0u };
+	std::atomic<uint64_t> volShadowNs{ 0u };
+	std::atomic<uint64_t> terrainNs{ 0u };
+	std::atomic<uint64_t> waterNs{ 0u };
+	std::atomic<uint64_t> postProcNs{ 0u };
+	std::atomic<uint64_t> sortingNs{ 0u };
+	std::atomic<uint64_t> ui2dNs{ 0u };
 
 	void reset() noexcept
 	{
@@ -114,6 +120,12 @@ struct Counters
 		pathfindCalls.store(0u, std::memory_order_relaxed);
 		partitionQueryNs.store(0u, std::memory_order_relaxed);
 		partitionQueryCalls.store(0u, std::memory_order_relaxed);
+		volShadowNs.store(0u, std::memory_order_relaxed);
+		terrainNs.store(0u, std::memory_order_relaxed);
+		waterNs.store(0u, std::memory_order_relaxed);
+		postProcNs.store(0u, std::memory_order_relaxed);
+		sortingNs.store(0u, std::memory_order_relaxed);
+		ui2dNs.store(0u, std::memory_order_relaxed);
 	}
 };
 
@@ -233,6 +245,12 @@ Snapshot buildSnapshotLocked(State &s, bool resetCounters, double elapsedSec)
 		snap.pathfindCalls = s.counters.pathfindCalls.exchange(0u, std::memory_order_relaxed);
 		snap.partitionQueryNs = s.counters.partitionQueryNs.exchange(0u, std::memory_order_relaxed);
 		snap.partitionQueryCalls = s.counters.partitionQueryCalls.exchange(0u, std::memory_order_relaxed);
+		snap.volShadowNs = s.counters.volShadowNs.exchange(0u, std::memory_order_relaxed);
+		snap.terrainNs = s.counters.terrainNs.exchange(0u, std::memory_order_relaxed);
+		snap.waterNs = s.counters.waterNs.exchange(0u, std::memory_order_relaxed);
+		snap.postProcNs = s.counters.postProcNs.exchange(0u, std::memory_order_relaxed);
+		snap.sortingNs = s.counters.sortingNs.exchange(0u, std::memory_order_relaxed);
+		snap.ui2dNs = s.counters.ui2dNs.exchange(0u, std::memory_order_relaxed);
 	}
 	else
 	{
@@ -266,6 +284,12 @@ Snapshot buildSnapshotLocked(State &s, bool resetCounters, double elapsedSec)
 		snap.pathfindCalls = s.counters.pathfindCalls.load(std::memory_order_relaxed);
 		snap.partitionQueryNs = s.counters.partitionQueryNs.load(std::memory_order_relaxed);
 		snap.partitionQueryCalls = s.counters.partitionQueryCalls.load(std::memory_order_relaxed);
+		snap.volShadowNs = s.counters.volShadowNs.load(std::memory_order_relaxed);
+		snap.terrainNs = s.counters.terrainNs.load(std::memory_order_relaxed);
+		snap.waterNs = s.counters.waterNs.load(std::memory_order_relaxed);
+		snap.postProcNs = s.counters.postProcNs.load(std::memory_order_relaxed);
+		snap.sortingNs = s.counters.sortingNs.load(std::memory_order_relaxed);
+		snap.ui2dNs = s.counters.ui2dNs.load(std::memory_order_relaxed);
 	}
 
 	if (!s.frameSamplesUs.empty())
@@ -316,8 +340,15 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 	const double partitionUpdateMs = (static_cast<double>(snap.partitionUpdateNs) / 1.0e6) * invFrames;
 	const double pathfindMs = (static_cast<double>(snap.pathfindNs) / 1.0e6) * invFrames;
 	const double partitionQueryMs = (static_cast<double>(snap.partitionQueryNs) / 1.0e6) * invFrames;
+	const double volShadowMs = (static_cast<double>(snap.volShadowNs) / 1.0e6) * invFrames;
+	const double terrainMs = (static_cast<double>(snap.terrainNs) / 1.0e6) * invFrames;
+	const double waterMs = (static_cast<double>(snap.waterNs) / 1.0e6) * invFrames;
+	const double postProcMs = (static_cast<double>(snap.postProcNs) / 1.0e6) * invFrames;
+	const double sortingMs = (static_cast<double>(snap.sortingNs) / 1.0e6) * invFrames;
+	const double ui2dMs = (static_cast<double>(snap.ui2dNs) / 1.0e6) * invFrames;
 	const bool hasSubPhases =
 		(snap.skinRenderNs | snap.rigidRenderNs | snap.particlesNs | snap.treeShadowNs | snap.projShadowNs |
+		 snap.volShadowNs | snap.terrainNs | snap.waterNs | snap.postProcNs | snap.sortingNs | snap.ui2dNs |
 		 snap.sleepyUpdatesNs | snap.aiUpdateNs | snap.partitionUpdateNs |
 		 snap.pathfindNs | snap.pathfindCalls | snap.partitionQueryNs | snap.partitionQueryCalls) != 0u;
 	const double drawsPerFrame = static_cast<double>(snap.drawCalls > 0u ? snap.drawCalls : snap.dx8DrawCalls) * invFrames;
@@ -360,13 +391,19 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 	{
 		std::fprintf(
 			stderr,
-			"[PerfStats:Sub] w6(ms): skin=%.2f rigid=%.2f part=%.2f treeSh=%.2f projSh=%.2f | "
+			"[PerfStats:Sub] w6(ms): skin=%.2f rigid=%.2f part=%.2f treeSh=%.2f projSh=%.2f volSh=%.2f terr=%.2f water=%.2f pp=%.2f sort=%.2f ui=%.2f | "
 			"w7(ms): sleepy=%.2f ai=%.2f partUpd=%.2f pf=%.2f(%llu) pq=%.2f(%llu)\n",
 			skinRenderMs,
 			rigidRenderMs,
 			particlesMs,
 			treeShadowMs,
 			projShadowMs,
+			volShadowMs,
+			terrainMs,
+			waterMs,
+			postProcMs,
+			sortingMs,
+			ui2dMs,
 			sleepyUpdatesMs,
 			aiUpdateMs,
 			partitionUpdateMs,
@@ -388,14 +425,16 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 				"draws_total,dx8_draws_total,up_draws_total,vu_rebuilds_total,rs_calls_total,rs_skipped_total,"
 				"tex_uploads,buf_uploads,pass_breaks,audio_decodes,audio_cache_hits,crc_calls,"
 				"skin_render_ms,rigid_render_ms,particles_ms,tree_shadow_ms,proj_shadow_ms,"
-				"sleepy_updates_ms,ai_update_ms,partition_update_ms,pathfind_ms,pathfind_calls,part_query_ms,part_query_calls\n");
+				"sleepy_updates_ms,ai_update_ms,partition_update_ms,pathfind_ms,pathfind_calls,part_query_ms,part_query_calls,"
+				"vol_shadow_ms,terrain_ms,water_ms,postproc_ms,sorting_ms,ui_2d_ms\n");
 			s.csvHeaderWritten = true;
 		}
 		std::fprintf(
 			s.csvFile,
 			"%llu,%.3f,%llu,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
 			"%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
-			"%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%llu,%.4f,%llu\n",
+			"%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%llu,%.4f,%llu,"
+			"%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
 			static_cast<unsigned long long>(s.windowIndex++),
 			sessionSec,
 			static_cast<unsigned long long>(snap.frames),
@@ -432,7 +471,13 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 			pathfindMs,
 			static_cast<unsigned long long>(snap.pathfindCalls),
 			partitionQueryMs,
-			static_cast<unsigned long long>(snap.partitionQueryCalls));
+			static_cast<unsigned long long>(snap.partitionQueryCalls),
+			volShadowMs,
+			terrainMs,
+			waterMs,
+			postProcMs,
+			sortingMs,
+			ui2dMs);
 		std::fflush(s.csvFile);
 	}
 
@@ -568,6 +613,13 @@ void addPathfindNs(uint64_t ns) { if (isEnabled()) state().counters.pathfindNs.f
 void incPathfindCall() { if (isEnabled()) state().counters.pathfindCalls.fetch_add(1u, std::memory_order_relaxed); }
 void addPartitionQueryNs(uint64_t ns) { if (isEnabled()) state().counters.partitionQueryNs.fetch_add(ns, std::memory_order_relaxed); }
 void incPartitionQueryCall() { if (isEnabled()) state().counters.partitionQueryCalls.fetch_add(1u, std::memory_order_relaxed); }
+
+void addVolShadowNs(uint64_t ns) { if (isEnabled()) state().counters.volShadowNs.fetch_add(ns, std::memory_order_relaxed); }
+void addTerrainNs(uint64_t ns) { if (isEnabled()) state().counters.terrainNs.fetch_add(ns, std::memory_order_relaxed); }
+void addWaterNs(uint64_t ns) { if (isEnabled()) state().counters.waterNs.fetch_add(ns, std::memory_order_relaxed); }
+void addPostProcNs(uint64_t ns) { if (isEnabled()) state().counters.postProcNs.fetch_add(ns, std::memory_order_relaxed); }
+void addSortingNs(uint64_t ns) { if (isEnabled()) state().counters.sortingNs.fetch_add(ns, std::memory_order_relaxed); }
+void addUi2dNs(uint64_t ns) { if (isEnabled()) state().counters.ui2dNs.fetch_add(ns, std::memory_order_relaxed); }
 
 void endFrame(uint64_t frameDurationUs)
 {

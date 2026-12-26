@@ -45,6 +45,7 @@
 //-----------------------------------------------------------------------------
 //         Includes
 //-----------------------------------------------------------------------------
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 
 #include <Utility/algorithm_adapter.h>
@@ -1895,6 +1896,8 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 {
 	//USE_PERF_TIMER(Terrain_Render)
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Terrain render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addTerrainNs);
 
 	Int i,j,devicePasses;
 	W3DShaderManager::ShaderTypes st;
