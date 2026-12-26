@@ -249,6 +249,7 @@ Requires target hardware outside the macOS dev environment.
 ---
 
 ## Wave 6 — Long-Term Structural Optimizations (Late-Game / 4v4–8p)
+> **Execution Runbook**: [PLAN-023_WAVE6_GPU_VISUALS_RUNBOOK.md](PLAN-023_WAVE6_GPU_VISUALS_RUNBOOK.md) (heavy 6p/8p profiling, verified line anchors, GPU skinning/instancing, conditional Metal parallel encoding, and GPU cosmetic particles/shadow projection).
 
 Higher architectural effort; prioritize based on heavy late-game replay profiles rather than light 2-player maps.
 
@@ -271,6 +272,7 @@ Higher architectural effort; prioritize based on heavy late-game replay profiles
 ---
 
 ## Wave 7 — Deterministic Late-Game CPU Simulation (`Pathfinder`, `PartitionManager` & Parallel CPU)
+> **Execution Runbook**: [PLAN-023_WAVE7_DETERMINISTIC_CPU_RUNBOOK.md](PLAN-023_WAVE7_DETERMINISTIC_CPU_RUNBOOK.md) (Tracy hotspot baseline, verified `AIPathfind`/`PartitionManager` anchors, flat min-heap open list, contiguous COI storage, conditional deterministic MT, and replay parity matrix).
 
 > [!NOTE]
 > Simulation workloads (`Pathfinder`, `PhysicsUpdate`, `AIPlayer`/`AISkirmishPlayer`) stay on the CPU rather than GPU to preserve bit-exact lockstep CRC determinism across ARM64 ↔ x86_64 and GPU vendors, avoid SIMT branch-divergence penalties on A*/AI state machines, and avoid synchronous GPU → CPU readback stalls inside the 30 Hz logic tick.
