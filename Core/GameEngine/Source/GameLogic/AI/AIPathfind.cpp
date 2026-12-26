@@ -26,6 +26,7 @@
 // AI pathfinding system
 // Author: Michael S. Booth, October 2001
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GeneralsX/Diagnostics/PerfStats.h"
 
 #include "WWMath/wwmath.h"
 #include "GameLogic/AIPathfind.h"
@@ -2671,6 +2672,10 @@ Path *Pathfinder::findPath( Object *obj, const LocomotorSet& locomotorSet, const
 Path *Pathfinder::internalFindPath( Object *obj, const LocomotorSet& locomotorSet, const Coord3D *from,
 													 const Coord3D *rawTo)
 {
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 pathfinding timer
+	GeneralsX::Diagnostics::PerfStats::incPathfindCall();
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addPathfindNs);
+
 	//CRCDEBUG_LOG(("Pathfinder::findPath()"));
 #ifdef INTENSE_DEBUG
 	DEBUG_LOG(("internal find path..."));

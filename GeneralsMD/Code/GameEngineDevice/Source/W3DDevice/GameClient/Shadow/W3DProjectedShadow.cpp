@@ -32,6 +32,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "WWLib/always.h"
 #include "Lib/Profile.h"
 #include "GameClient/View.h"
@@ -1501,6 +1502,10 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 
 	if (!m_shadowList && !m_decalList)
 		return	projectionCount;	//there are no shadows to render.
+
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6 projected shadow render timer
+	PROFILER_SECTION_NAME("W3DProjectedShadowManager::renderShadows");
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addProjShadowNs);
 
 	W3DProjectedShadow *shadow;
 	static AABoxClass aaBox;

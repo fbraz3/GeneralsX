@@ -69,6 +69,18 @@ struct Counters
 	std::atomic<uint64_t> audioDecodes{ 0u };
 	std::atomic<uint64_t> audioCacheHits{ 0u };
 	std::atomic<uint64_t> deepCrcCalls{ 0u };
+	std::atomic<uint64_t> skinRenderNs{ 0u };
+	std::atomic<uint64_t> rigidRenderNs{ 0u };
+	std::atomic<uint64_t> particlesNs{ 0u };
+	std::atomic<uint64_t> treeShadowNs{ 0u };
+	std::atomic<uint64_t> projShadowNs{ 0u };
+	std::atomic<uint64_t> sleepyUpdatesNs{ 0u };
+	std::atomic<uint64_t> aiUpdateNs{ 0u };
+	std::atomic<uint64_t> partitionUpdateNs{ 0u };
+	std::atomic<uint64_t> pathfindNs{ 0u };
+	std::atomic<uint64_t> pathfindCalls{ 0u };
+	std::atomic<uint64_t> partitionQueryNs{ 0u };
+	std::atomic<uint64_t> partitionQueryCalls{ 0u };
 
 	void reset() noexcept
 	{
@@ -90,6 +102,18 @@ struct Counters
 		audioDecodes.store(0u, std::memory_order_relaxed);
 		audioCacheHits.store(0u, std::memory_order_relaxed);
 		deepCrcCalls.store(0u, std::memory_order_relaxed);
+		skinRenderNs.store(0u, std::memory_order_relaxed);
+		rigidRenderNs.store(0u, std::memory_order_relaxed);
+		particlesNs.store(0u, std::memory_order_relaxed);
+		treeShadowNs.store(0u, std::memory_order_relaxed);
+		projShadowNs.store(0u, std::memory_order_relaxed);
+		sleepyUpdatesNs.store(0u, std::memory_order_relaxed);
+		aiUpdateNs.store(0u, std::memory_order_relaxed);
+		partitionUpdateNs.store(0u, std::memory_order_relaxed);
+		pathfindNs.store(0u, std::memory_order_relaxed);
+		pathfindCalls.store(0u, std::memory_order_relaxed);
+		partitionQueryNs.store(0u, std::memory_order_relaxed);
+		partitionQueryCalls.store(0u, std::memory_order_relaxed);
 	}
 };
 
@@ -197,6 +221,18 @@ Snapshot buildSnapshotLocked(State &s, bool resetCounters, double elapsedSec)
 		snap.audioDecodes = s.counters.audioDecodes.exchange(0u, std::memory_order_relaxed);
 		snap.audioCacheHits = s.counters.audioCacheHits.exchange(0u, std::memory_order_relaxed);
 		snap.deepCrcCalls = s.counters.deepCrcCalls.exchange(0u, std::memory_order_relaxed);
+		snap.skinRenderNs = s.counters.skinRenderNs.exchange(0u, std::memory_order_relaxed);
+		snap.rigidRenderNs = s.counters.rigidRenderNs.exchange(0u, std::memory_order_relaxed);
+		snap.particlesNs = s.counters.particlesNs.exchange(0u, std::memory_order_relaxed);
+		snap.treeShadowNs = s.counters.treeShadowNs.exchange(0u, std::memory_order_relaxed);
+		snap.projShadowNs = s.counters.projShadowNs.exchange(0u, std::memory_order_relaxed);
+		snap.sleepyUpdatesNs = s.counters.sleepyUpdatesNs.exchange(0u, std::memory_order_relaxed);
+		snap.aiUpdateNs = s.counters.aiUpdateNs.exchange(0u, std::memory_order_relaxed);
+		snap.partitionUpdateNs = s.counters.partitionUpdateNs.exchange(0u, std::memory_order_relaxed);
+		snap.pathfindNs = s.counters.pathfindNs.exchange(0u, std::memory_order_relaxed);
+		snap.pathfindCalls = s.counters.pathfindCalls.exchange(0u, std::memory_order_relaxed);
+		snap.partitionQueryNs = s.counters.partitionQueryNs.exchange(0u, std::memory_order_relaxed);
+		snap.partitionQueryCalls = s.counters.partitionQueryCalls.exchange(0u, std::memory_order_relaxed);
 	}
 	else
 	{
@@ -218,6 +254,18 @@ Snapshot buildSnapshotLocked(State &s, bool resetCounters, double elapsedSec)
 		snap.audioDecodes = s.counters.audioDecodes.load(std::memory_order_relaxed);
 		snap.audioCacheHits = s.counters.audioCacheHits.load(std::memory_order_relaxed);
 		snap.deepCrcCalls = s.counters.deepCrcCalls.load(std::memory_order_relaxed);
+		snap.skinRenderNs = s.counters.skinRenderNs.load(std::memory_order_relaxed);
+		snap.rigidRenderNs = s.counters.rigidRenderNs.load(std::memory_order_relaxed);
+		snap.particlesNs = s.counters.particlesNs.load(std::memory_order_relaxed);
+		snap.treeShadowNs = s.counters.treeShadowNs.load(std::memory_order_relaxed);
+		snap.projShadowNs = s.counters.projShadowNs.load(std::memory_order_relaxed);
+		snap.sleepyUpdatesNs = s.counters.sleepyUpdatesNs.load(std::memory_order_relaxed);
+		snap.aiUpdateNs = s.counters.aiUpdateNs.load(std::memory_order_relaxed);
+		snap.partitionUpdateNs = s.counters.partitionUpdateNs.load(std::memory_order_relaxed);
+		snap.pathfindNs = s.counters.pathfindNs.load(std::memory_order_relaxed);
+		snap.pathfindCalls = s.counters.pathfindCalls.load(std::memory_order_relaxed);
+		snap.partitionQueryNs = s.counters.partitionQueryNs.load(std::memory_order_relaxed);
+		snap.partitionQueryCalls = s.counters.partitionQueryCalls.load(std::memory_order_relaxed);
 	}
 
 	if (!s.frameSamplesUs.empty())
@@ -258,6 +306,20 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 	const double audioMs = (static_cast<double>(snap.audioUs) / 1000.0) * invFrames;
 	const double presentMs = (static_cast<double>(snap.presentUs) / 1000.0) * invFrames;
 	const double deepCrcMs = (static_cast<double>(snap.deepCrcUs) / 1000.0) * invFrames;
+	const double skinRenderMs = (static_cast<double>(snap.skinRenderNs) / 1.0e6) * invFrames;
+	const double rigidRenderMs = (static_cast<double>(snap.rigidRenderNs) / 1.0e6) * invFrames;
+	const double particlesMs = (static_cast<double>(snap.particlesNs) / 1.0e6) * invFrames;
+	const double treeShadowMs = (static_cast<double>(snap.treeShadowNs) / 1.0e6) * invFrames;
+	const double projShadowMs = (static_cast<double>(snap.projShadowNs) / 1.0e6) * invFrames;
+	const double sleepyUpdatesMs = (static_cast<double>(snap.sleepyUpdatesNs) / 1.0e6) * invFrames;
+	const double aiUpdateMs = (static_cast<double>(snap.aiUpdateNs) / 1.0e6) * invFrames;
+	const double partitionUpdateMs = (static_cast<double>(snap.partitionUpdateNs) / 1.0e6) * invFrames;
+	const double pathfindMs = (static_cast<double>(snap.pathfindNs) / 1.0e6) * invFrames;
+	const double partitionQueryMs = (static_cast<double>(snap.partitionQueryNs) / 1.0e6) * invFrames;
+	const bool hasSubPhases =
+		(snap.skinRenderNs | snap.rigidRenderNs | snap.particlesNs | snap.treeShadowNs | snap.projShadowNs |
+		 snap.sleepyUpdatesNs | snap.aiUpdateNs | snap.partitionUpdateNs |
+		 snap.pathfindNs | snap.pathfindCalls | snap.partitionQueryNs | snap.partitionQueryCalls) != 0u;
 	const double drawsPerFrame = static_cast<double>(snap.drawCalls > 0u ? snap.drawCalls : snap.dx8DrawCalls) * invFrames;
 	const double upPerFrame = static_cast<double>(snap.upDrawCalls) * invFrames;
 	const double vuRebuildsPerFrame = static_cast<double>(snap.vertexUniformRebuilds) * invFrames;
@@ -294,6 +356,25 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 		static_cast<unsigned long long>(snap.audioDecodes),
 		static_cast<unsigned long long>(snap.audioCacheHits),
 		static_cast<unsigned long long>(snap.deepCrcCalls));
+	if (hasSubPhases)
+	{
+		std::fprintf(
+			stderr,
+			"[PerfStats:Sub] w6(ms): skin=%.2f rigid=%.2f part=%.2f treeSh=%.2f projSh=%.2f | "
+			"w7(ms): sleepy=%.2f ai=%.2f partUpd=%.2f pf=%.2f(%llu) pq=%.2f(%llu)\n",
+			skinRenderMs,
+			rigidRenderMs,
+			particlesMs,
+			treeShadowMs,
+			projShadowMs,
+			sleepyUpdatesMs,
+			aiUpdateMs,
+			partitionUpdateMs,
+			pathfindMs,
+			static_cast<unsigned long long>(snap.pathfindCalls),
+			partitionQueryMs,
+			static_cast<unsigned long long>(snap.partitionQueryCalls));
+	}
 	std::fflush(stderr);
 
 	if (s.csvFile)
@@ -305,13 +386,16 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 				"window,time_s,frames,fps,avg_ms,p95_ms,max_ms,"
 				"logic_ms,client_ms,render_ms,audio_ms,present_ms,crc_ms,"
 				"draws_total,dx8_draws_total,up_draws_total,vu_rebuilds_total,rs_calls_total,rs_skipped_total,"
-				"tex_uploads,buf_uploads,pass_breaks,audio_decodes,audio_cache_hits,crc_calls\n");
+				"tex_uploads,buf_uploads,pass_breaks,audio_decodes,audio_cache_hits,crc_calls,"
+				"skin_render_ms,rigid_render_ms,particles_ms,tree_shadow_ms,proj_shadow_ms,"
+				"sleepy_updates_ms,ai_update_ms,partition_update_ms,pathfind_ms,pathfind_calls,part_query_ms,part_query_calls\n");
 			s.csvHeaderWritten = true;
 		}
 		std::fprintf(
 			s.csvFile,
 			"%llu,%.3f,%llu,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
-			"%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+			"%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
+			"%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%llu,%.4f,%llu\n",
 			static_cast<unsigned long long>(s.windowIndex++),
 			sessionSec,
 			static_cast<unsigned long long>(snap.frames),
@@ -336,7 +420,19 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 			static_cast<unsigned long long>(snap.passBreaks),
 			static_cast<unsigned long long>(snap.audioDecodes),
 			static_cast<unsigned long long>(snap.audioCacheHits),
-			static_cast<unsigned long long>(snap.deepCrcCalls));
+			static_cast<unsigned long long>(snap.deepCrcCalls),
+			skinRenderMs,
+			rigidRenderMs,
+			particlesMs,
+			treeShadowMs,
+			projShadowMs,
+			sleepyUpdatesMs,
+			aiUpdateMs,
+			partitionUpdateMs,
+			pathfindMs,
+			static_cast<unsigned long long>(snap.pathfindCalls),
+			partitionQueryMs,
+			static_cast<unsigned long long>(snap.partitionQueryCalls));
 		std::fflush(s.csvFile);
 	}
 
@@ -458,6 +554,20 @@ void incPassBreak() { if (isEnabled()) state().counters.passBreaks.fetch_add(1u,
 void incAudioDecode() { if (isEnabled()) state().counters.audioDecodes.fetch_add(1u, std::memory_order_relaxed); }
 void incAudioCacheHit() { if (isEnabled()) state().counters.audioCacheHits.fetch_add(1u, std::memory_order_relaxed); }
 void incDeepCrcCall() { if (isEnabled()) state().counters.deepCrcCalls.fetch_add(1u, std::memory_order_relaxed); }
+
+void addSkinRenderNs(uint64_t ns) { if (isEnabled()) state().counters.skinRenderNs.fetch_add(ns, std::memory_order_relaxed); }
+void addRigidRenderNs(uint64_t ns) { if (isEnabled()) state().counters.rigidRenderNs.fetch_add(ns, std::memory_order_relaxed); }
+void addParticlesNs(uint64_t ns) { if (isEnabled()) state().counters.particlesNs.fetch_add(ns, std::memory_order_relaxed); }
+void addTreeShadowNs(uint64_t ns) { if (isEnabled()) state().counters.treeShadowNs.fetch_add(ns, std::memory_order_relaxed); }
+void addProjShadowNs(uint64_t ns) { if (isEnabled()) state().counters.projShadowNs.fetch_add(ns, std::memory_order_relaxed); }
+
+void addSleepyUpdatesNs(uint64_t ns) { if (isEnabled()) state().counters.sleepyUpdatesNs.fetch_add(ns, std::memory_order_relaxed); }
+void addAiUpdateNs(uint64_t ns) { if (isEnabled()) state().counters.aiUpdateNs.fetch_add(ns, std::memory_order_relaxed); }
+void addPartitionUpdateNs(uint64_t ns) { if (isEnabled()) state().counters.partitionUpdateNs.fetch_add(ns, std::memory_order_relaxed); }
+void addPathfindNs(uint64_t ns) { if (isEnabled()) state().counters.pathfindNs.fetch_add(ns, std::memory_order_relaxed); }
+void incPathfindCall() { if (isEnabled()) state().counters.pathfindCalls.fetch_add(1u, std::memory_order_relaxed); }
+void addPartitionQueryNs(uint64_t ns) { if (isEnabled()) state().counters.partitionQueryNs.fetch_add(ns, std::memory_order_relaxed); }
+void incPartitionQueryCall() { if (isEnabled()) state().counters.partitionQueryCalls.fetch_add(1u, std::memory_order_relaxed); }
 
 void endFrame(uint64_t frameDurationUs)
 {

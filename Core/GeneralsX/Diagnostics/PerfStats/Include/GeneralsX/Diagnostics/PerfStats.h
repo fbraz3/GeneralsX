@@ -58,6 +58,19 @@ struct Snapshot
 	uint64_t audioDecodes = 0u;
 	uint64_t audioCacheHits = 0u;
 	uint64_t deepCrcCalls = 0u;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6 & Wave 7 nanosecond sub-phase timers
+	uint64_t skinRenderNs = 0u;
+	uint64_t rigidRenderNs = 0u;
+	uint64_t particlesNs = 0u;
+	uint64_t treeShadowNs = 0u;
+	uint64_t projShadowNs = 0u;
+	uint64_t sleepyUpdatesNs = 0u;
+	uint64_t aiUpdateNs = 0u;
+	uint64_t partitionUpdateNs = 0u;
+	uint64_t pathfindNs = 0u;
+	uint64_t pathfindCalls = 0u;
+	uint64_t partitionQueryNs = 0u;
+	uint64_t partitionQueryCalls = 0u;
 	double avgFrameMs = 0.0;
 	double p95FrameMs = 0.0;
 	double maxFrameMs = 0.0;
@@ -106,6 +119,20 @@ void incAudioDecode();
 void incAudioCacheHit();
 void incDeepCrcCall();
 
+void addSkinRenderNs(uint64_t ns);
+void addRigidRenderNs(uint64_t ns);
+void addParticlesNs(uint64_t ns);
+void addTreeShadowNs(uint64_t ns);
+void addProjShadowNs(uint64_t ns);
+
+void addSleepyUpdatesNs(uint64_t ns);
+void addAiUpdateNs(uint64_t ns);
+void addPartitionUpdateNs(uint64_t ns);
+void addPathfindNs(uint64_t ns);
+void incPathfindCall();
+void addPartitionQueryNs(uint64_t ns);
+void incPartitionQueryCall();
+
 void endFrame(uint64_t frameDurationUs);
 Snapshot getCurrentWindowSnapshot();
 
@@ -138,6 +165,43 @@ public:
 
 	ScopedTimer(const ScopedTimer &) = delete;
 	ScopedTimer &operator=(const ScopedTimer &) = delete;
+
+private:
+	SinkFn m_sink;
+	bool m_active;
+	std::chrono::steady_clock::time_point m_start;
+};
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Nanosecond scoped timer to avoid truncation on fast sub-phases
+class ScopedNsTimer
+{
+public:
+	using SinkFn = void (*)(uint64_t);
+
+	explicit ScopedNsTimer(SinkFn sink) noexcept
+		: m_sink(sink), m_active(isEnabled() && sink != nullptr)
+	{
+		if (m_active)
+		{
+			m_start = std::chrono::steady_clock::now();
+		}
+	}
+
+	~ScopedNsTimer() noexcept
+	{
+		if (m_active)
+		{
+			const auto elapsed = std::chrono::steady_clock::now() - m_start;
+			const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+			if (ns > 0)
+			{
+				m_sink(static_cast<uint64_t>(ns));
+			}
+		}
+	}
+
+	ScopedNsTimer(const ScopedNsTimer &) = delete;
+	ScopedNsTimer &operator=(const ScopedNsTimer &) = delete;
 
 private:
 	SinkFn m_sink;

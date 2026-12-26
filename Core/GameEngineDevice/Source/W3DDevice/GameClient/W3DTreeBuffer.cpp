@@ -55,6 +55,7 @@ enum
 //         Includes
 //-----------------------------------------------------------------------------
 
+#include "GeneralsX/Diagnostics/PerfStats.h"
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
 
 #include <cmath>
@@ -2453,6 +2454,8 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 	if (m_numModelShadows == 0 || m_numShadowTextures == 0) {
 		return;
 	}
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6 tree shadow render timer
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addTreeShadowNs);
 
 	Int i, t;
 	Int numVisible = 0;

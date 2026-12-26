@@ -48,6 +48,7 @@
 //         Includes
 //-----------------------------------------------------------------------------
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GeneralsX/Diagnostics/PerfStats.h"
 
 #include "Common/ActionManager.h"
 #include "Common/DiscreteCircle.h"
@@ -3280,6 +3281,9 @@ Object *PartitionManager::getClosestObjects(
 )
 {
 	//USE_PERF_TIMER(getClosestObjects)
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 PartitionManager query timer
+	GeneralsX::Diagnostics::PerfStats::incPartitionQueryCall();
+	GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addPartitionQueryNs);
 
 #ifdef DUMP_PERF_STATS
 	if (TheGameLogic->getFrame() != s_gcoPerfFrame)

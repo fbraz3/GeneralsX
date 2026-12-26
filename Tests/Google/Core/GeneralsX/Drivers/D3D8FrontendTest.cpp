@@ -935,11 +935,35 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 
 	PerfStats::incDrawCall();
 	PerfStats::incUpDrawCall();
+	PerfStats::addSkinRenderNs(12345U);
+	PerfStats::addRigidRenderNs(23456U);
+	PerfStats::addParticlesNs(34567U);
+	PerfStats::addTreeShadowNs(45678U);
+	PerfStats::addProjShadowNs(56789U);
+	PerfStats::addSleepyUpdatesNs(11111U);
+	PerfStats::addAiUpdateNs(22222U);
+	PerfStats::addPartitionUpdateNs(33333U);
+	PerfStats::addPathfindNs(44444U);
+	PerfStats::incPathfindCall();
+	PerfStats::addPartitionQueryNs(55555U);
+	PerfStats::incPartitionQueryCall();
 	PerfStats::endFrame(16667U);
 	PerfStats::Snapshot disabledSnap = PerfStats::getCurrentWindowSnapshot();
 	EXPECT_EQ(disabledSnap.drawCalls, 0U);
 	EXPECT_EQ(disabledSnap.upDrawCalls, 0U);
 	EXPECT_EQ(disabledSnap.frames, 0U);
+	EXPECT_EQ(disabledSnap.skinRenderNs, 0U);
+	EXPECT_EQ(disabledSnap.rigidRenderNs, 0U);
+	EXPECT_EQ(disabledSnap.particlesNs, 0U);
+	EXPECT_EQ(disabledSnap.treeShadowNs, 0U);
+	EXPECT_EQ(disabledSnap.projShadowNs, 0U);
+	EXPECT_EQ(disabledSnap.sleepyUpdatesNs, 0U);
+	EXPECT_EQ(disabledSnap.aiUpdateNs, 0U);
+	EXPECT_EQ(disabledSnap.partitionUpdateNs, 0U);
+	EXPECT_EQ(disabledSnap.pathfindNs, 0U);
+	EXPECT_EQ(disabledSnap.pathfindCalls, 0U);
+	EXPECT_EQ(disabledSnap.partitionQueryNs, 0U);
+	EXPECT_EQ(disabledSnap.partitionQueryCalls, 0U);
 
 	const std::string csvPath =
 		(std::filesystem::temp_directory_path() / "generalsx_perfstats_unit_test.csv").string();
@@ -949,6 +973,18 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	PerfStats::incDrawCall();
 	PerfStats::incAudioCacheHit();
 	PerfStats::incAudioDecode();
+	PerfStats::addSkinRenderNs(2000000U);
+	PerfStats::addPathfindNs(4000000U);
+	PerfStats::incPathfindCall();
+	PerfStats::addPartitionQueryNs(1000000U);
+	PerfStats::incPartitionQueryCall();
+	PerfStats::incPartitionQueryCall();
+	const PerfStats::Snapshot enabledSnap = PerfStats::getCurrentWindowSnapshot();
+	EXPECT_EQ(enabledSnap.skinRenderNs, 2000000U);
+	EXPECT_EQ(enabledSnap.pathfindNs, 4000000U);
+	EXPECT_EQ(enabledSnap.pathfindCalls, 1U);
+	EXPECT_EQ(enabledSnap.partitionQueryNs, 1000000U);
+	EXPECT_EQ(enabledSnap.partitionQueryCalls, 2U);
 	PerfStats::endFrame(10000U);
 	PerfStats::endFrame(20000U);
 	PerfStats::flushNow();
@@ -956,13 +992,18 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 
 	FILE *fp = std::fopen(csvPath.c_str(), "r");
 	ASSERT_NE(fp, nullptr);
-	char buf[512] = {};
+	char buf[2048] = {};
 	const size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
 	std::fclose(fp);
 	std::remove(csvPath.c_str());
 	ASSERT_GT(n, 0U);
 	const std::string content(buf, n);
 	EXPECT_NE(content.find("draws_total"), std::string::npos);
+	EXPECT_NE(content.find("skin_render_ms"), std::string::npos);
+	EXPECT_NE(content.find("pathfind_ms"), std::string::npos);
+	EXPECT_NE(content.find("pathfind_calls"), std::string::npos);
+	EXPECT_NE(content.find("part_query_ms"), std::string::npos);
+	EXPECT_NE(content.find("part_query_calls"), std::string::npos);
 	EXPECT_NE(content.find(",2,"), std::string::npos);
 
 	PerfStats::resetForTesting();

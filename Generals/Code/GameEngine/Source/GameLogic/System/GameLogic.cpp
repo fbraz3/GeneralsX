@@ -3537,6 +3537,8 @@ void GameLogic::update()
 #endif
 
 	{
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 sleepy updates timer
+		GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addSleepyUpdatesNs);
 		while (!m_sleepyUpdates.empty())
 		{
 			UpdateModulePtr u = peekSleepyUpdate();
@@ -3591,6 +3593,9 @@ void GameLogic::update()
 
 	// update the Artificial Intelligence system
 	{
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 AI update timer
+		PROFILER_SECTION_NAME("TheAI::UPDATE");
+		GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addAiUpdateNs);
 		TheAI->UPDATE();
 	}
 
@@ -3601,6 +3606,9 @@ void GameLogic::update()
 
 	// update partition info
 	{
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7 PartitionManager update timer
+		PROFILER_SECTION_NAME("ThePartitionManager::UPDATE");
+		GeneralsX::Diagnostics::PerfStats::ScopedNsTimer perfTimer(&GeneralsX::Diagnostics::PerfStats::addPartitionUpdateNs);
 		ThePartitionManager->UPDATE();
 	}
 
