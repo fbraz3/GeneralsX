@@ -841,6 +841,11 @@ Int parseFile(char *args[], int num)
 	{
 		TheWritableGlobalData->m_initialFile = args[1];
 		ConvertShortMapPathToLongMapPath(TheWritableGlobalData->m_initialFile);
+
+		// GeneralsX @bugfix fadi-labib 24/12/2026 Skip the movies here, because the Intro
+		// reads these flags when GameClient is created, before GameEngine::init handles the map.
+		TheWritableGlobalData->m_playIntro = FALSE;
+		TheWritableGlobalData->m_playSizzle = FALSE;
 	}
 	return 2;
 }
