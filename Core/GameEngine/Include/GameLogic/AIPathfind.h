@@ -28,6 +28,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <vector>
+
 #include "Common/GameType.h"
 #include "Common/Snapshot.h"
 //#include "GameLogic/Locomotor.h"	// no, do not include this, unless you like long recompiles
@@ -360,6 +363,47 @@ private:
 
 	PathfindOpenList m_openList;									///< Cells ready to be explored
 	PathfindCellList m_closedList;								///< Cells already explored
+
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 per-search generation-stamped checkForMovement & unit caches
+	struct CachedUnitCheck
+	{
+		Object *unit;
+		ObjectID id;
+		uint32_t gen;
+		uint8_t flags;         // bit0: relKnown, bit1: isAlly, bit2: infKnown, bit3: isInfantry, bit4: aiKnown, bit5: hasAI, bit6: isIdle
+		uint8_t canCrushState; // 0: unknown, 1: false, 2: true
+	};
+	static constexpr size_t kUnitCheckCacheSize = 64u;
+	static constexpr size_t kUnitCheckCacheMask = kUnitCheckCacheSize - 1u;
+
+	struct ScopedSearchCache
+	{
+		Pathfinder *pf;
+		Bool owned;
+		ScopedSearchCache(Pathfinder *pathfinder, const Object *obj, Int radius, Bool centerInCell)
+			: pf(pathfinder), owned(pathfinder->beginSearchCheckCache(obj, radius, centerInCell)) {}
+		~ScopedSearchCache()
+		{
+			if (owned)
+				pf->endSearchCheckCache();
+		}
+	};
+
+	Bool beginSearchCheckCache(const Object *obj, Int radius, Bool centerInCell);
+	void endSearchCheckCache();
+
+	Int m_mapStrideY;
+	std::vector<uint32_t> m_searchCheckGen;
+	std::vector<uint8_t> m_searchCheckFlags;
+	CachedUnitCheck m_unitCheckCache[kUnitCheckCacheSize];
+	uint32_t m_currentSearchGen;
+	Bool m_searchCheckCacheActive;
+	const Object *m_cachedSearchObj;
+	ObjectID m_cachedSearchObjId;
+	ObjectID m_cachedSearchIgnoreId;
+	Bool m_cachedSearchObjIsInfantry;
+	Int m_cachedSearchRadius;
+	Bool m_cachedSearchCenterInCell;
 
 	Bool m_isMapReady;														///< True if all cells of map have been classified
 	Bool m_isTunneling;														///< True if path started in an obstacle

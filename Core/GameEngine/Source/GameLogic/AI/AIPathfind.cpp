@@ -149,9 +149,20 @@ void Pathfinder::forceCleanCells()
 
 //----------------------- Pathfinder ---------------------------------------
 
-Pathfinder::Pathfinder() :m_map(nullptr)
+Pathfinder::Pathfinder()
+	: m_map(nullptr)
+	, m_mapStrideY(0)
+	, m_currentSearchGen(0u)
+	, m_searchCheckCacheActive(false)
+	, m_cachedSearchObj(nullptr)
+	, m_cachedSearchObjId(INVALID_ID)
+	, m_cachedSearchIgnoreId(INVALID_ID)
+	, m_cachedSearchObjIsInfantry(false)
+	, m_cachedSearchRadius(0)
+	, m_cachedSearchCenterInCell(true)
 {
 	debugPath = nullptr;
+	std::memset(m_unitCheckCache, 0, sizeof(m_unitCheckCache));
 	PathfindCellInfo::allocateCellInfos();
 	reset();
 }
@@ -180,6 +191,18 @@ void Pathfinder::reset()
 	// reset the pathfind grid
 	m_extent.lo.x=m_extent.lo.y=m_extent.hi.x=m_extent.hi.y=0;
 	m_logicalExtent.lo.x=m_logicalExtent.lo.y=m_logicalExtent.hi.x=m_logicalExtent.hi.y=0;
+	m_mapStrideY = 0;
+	m_searchCheckGen.clear();
+	m_searchCheckFlags.clear();
+	std::memset(m_unitCheckCache, 0, sizeof(m_unitCheckCache));
+	m_currentSearchGen = 0u;
+	m_searchCheckCacheActive = false;
+	m_cachedSearchObj = nullptr;
+	m_cachedSearchObjId = INVALID_ID;
+	m_cachedSearchIgnoreId = INVALID_ID;
+	m_cachedSearchObjIsInfantry = false;
+	m_cachedSearchRadius = 0;
+	m_cachedSearchCenterInCell = true;
 	m_openList.reset();
 	m_closedList.reset();
 
@@ -872,12 +895,19 @@ void Pathfinder::newMap()
 		DEBUG_ASSERTCRASH(m_map == nullptr, ("Can't reallocate pathfind cells."));
  		m_zoneManager.allocateBlocks(m_extent);
 		// Allocate cells.
-		m_blockOfMapCells = MSGNEW("PathfindMapCells") PathfindCell[(bounds.hi.x+1)*(bounds.hi.y+1)];
+		const Int strideY = bounds.hi.y + 1;
+		const size_t totalCells = static_cast<size_t>(bounds.hi.x + 1) * static_cast<size_t>(strideY);
+		m_blockOfMapCells = MSGNEW("PathfindMapCells") PathfindCell[totalCells];
 		m_map = MSGNEW("PathfindMapCells") PathfindCellP[bounds.hi.x+1];
 		Int i;
 		for (i=0; i<=bounds.hi.x; i++) {
-			m_map[i] = &m_blockOfMapCells[i*(bounds.hi.y+1)];
+			m_map[i] = &m_blockOfMapCells[i*strideY];
 		}
+		m_mapStrideY = strideY;
+		m_searchCheckGen.assign(totalCells, 0u);
+		m_searchCheckFlags.assign(totalCells, 0u);
+		m_currentSearchGen = 0u;
+		std::memset(m_unitCheckCache, 0, sizeof(m_unitCheckCache));
 		for (i=0; i<LAYER_LAST; i++) {
 			if (!m_layers[i].isUnused()) {
 				m_layers[i].allocateCells(&m_extent);
@@ -1264,6 +1294,37 @@ Bool Pathfinder::checkDestination(const Object *obj, Int cellX, Int cellY, Pathf
  * Returns false if there are other units already there.
  * Assumes your locomotor already said you can go there.
  */
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 7.2 per-search generation-stamped checkForMovement & unit caches
+Bool Pathfinder::beginSearchCheckCache(const Object *obj, Int radius, Bool centerInCell)
+{
+	if (m_searchCheckCacheActive || !obj || m_mapStrideY <= 0 || m_searchCheckGen.empty())
+	{
+		return false;
+	}
+	++m_currentSearchGen;
+	if (m_currentSearchGen == 0u)
+	{
+		std::fill(m_searchCheckGen.begin(), m_searchCheckGen.end(), 0u);
+		std::memset(m_unitCheckCache, 0, sizeof(m_unitCheckCache));
+		m_currentSearchGen = 1u;
+	}
+	m_cachedSearchObj = obj;
+	m_cachedSearchObjId = obj->getID();
+	const AIUpdateInterface *ai = obj->getAIUpdateInterface();
+	m_cachedSearchIgnoreId = ai ? ai->getIgnoredObstacleID() : INVALID_ID;
+	m_cachedSearchObjIsInfantry = obj->isKindOf(KINDOF_INFANTRY);
+	m_cachedSearchRadius = radius;
+	m_cachedSearchCenterInCell = centerInCell;
+	m_searchCheckCacheActive = true;
+	return true;
+}
+
+void Pathfinder::endSearchCheckCache()
+{
+	m_searchCheckCacheActive = false;
+	m_cachedSearchObj = nullptr;
+}
+
 Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 {
 	info.allyFixedCount = 0;
@@ -1271,28 +1332,65 @@ Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 	info.allyGoal = false;
 	info.enemyFixed = false;
 
-	const Int		maxAlly = 5;
-	ObjectID		allies[maxAlly];
-	Int					numAlly = 0;
-
 	if (!obj) {
 		return true; // not object can move there.
 	}
 
-	ObjectID ignoreId = INVALID_ID;
-	if (obj->getAIUpdateInterface()) {
-		ignoreId =  obj->getAIUpdateInterface()->getIgnoredObstacleID();
+	const Bool cacheEligible = m_searchCheckCacheActive
+		&& !info.considerTransient
+		&& info.layer == LAYER_GROUND
+		&& obj == m_cachedSearchObj
+		&& info.radius == m_cachedSearchRadius
+		&& info.centerInCell == m_cachedSearchCenterInCell
+		&& info.cell.x >= m_extent.lo.x && info.cell.x <= m_extent.hi.x
+		&& info.cell.y >= m_extent.lo.y && info.cell.y <= m_extent.hi.y
+		&& m_mapStrideY > 0;
+
+	size_t cellCacheIdx = 0u;
+	if (cacheEligible)
+	{
+		cellCacheIdx = static_cast<size_t>(info.cell.x) * static_cast<size_t>(m_mapStrideY)
+			+ static_cast<size_t>(info.cell.y);
+		if (m_searchCheckGen[cellCacheIdx] == m_currentSearchGen)
+		{
+			const uint8_t packed = m_searchCheckFlags[cellCacheIdx];
+			info.allyMoving = (packed & 0x02u) != 0u;
+			info.allyGoal = (packed & 0x04u) != 0u;
+			info.enemyFixed = (packed & 0x08u) != 0u;
+			info.allyFixedCount = static_cast<Int>(packed >> 4);
+			return (packed & 0x01u) != 0u;
+		}
 	}
 
-	Int numCellsAbove = info.radius;
-	if (info.centerInCell) numCellsAbove++;
-	Int i, j;
-//	Bool isInfantry = obj->isKindOf(KINDOF_INFANTRY);
-	for (i=info.cell.x-info.radius; i<info.cell.x+numCellsAbove; i++) {
-		for (j=info.cell.y-info.radius; j<info.cell.y+numCellsAbove; j++) {
-			PathfindCell	*cell = getCell(info.layer,i, j);
+	const Int		maxAlly = 5;
+	ObjectID		allies[maxAlly];
+	Int					numAlly = 0;
+
+	const ObjectID objId = cacheEligible ? m_cachedSearchObjId : obj->getID();
+	const ObjectID ignoreId = cacheEligible
+		? m_cachedSearchIgnoreId
+		: (obj->getAIUpdateInterface() ? obj->getAIUpdateInterface()->getIgnoredObstacleID() : INVALID_ID);
+#ifdef INFANTRY_MOVES_THROUGH_INFANTRY
+	const Bool objIsInfantry = cacheEligible ? m_cachedSearchObjIsInfantry : obj->isKindOf(KINDOF_INFANTRY);
+#endif
+
+	const Int minI = info.cell.x - info.radius;
+	const Int minJ = info.cell.y - info.radius;
+	const Int numCellsAbove = info.radius + (info.centerInCell ? 1 : 0);
+	const Int maxI = info.cell.x + numCellsAbove;
+	const Int maxJ = info.cell.y + numCellsAbove;
+	const Bool groundInBounds = (info.layer == LAYER_GROUND)
+		&& minI >= m_extent.lo.x && (maxI - 1) <= m_extent.hi.x
+		&& minJ >= m_extent.lo.y && (maxJ - 1) <= m_extent.hi.y;
+
+	Bool result = true;
+	for (Int i = minI; i < maxI; i++) {
+		PathfindCell *colPtr = groundInBounds ? m_map[i] : nullptr;
+		for (Int j = minJ; j < maxJ; j++) {
+			PathfindCell *cell = groundInBounds ? &colPtr[j] : getCell(info.layer, i, j);
 			if (!cell) {
-				return false; // off the map, so can't move here.
+				result = false; // off the map, so can't move here.
+				goto store_and_return;
 			}
 
 			PathfindCell::CellFlags flags = cell->getFlags();
@@ -1303,20 +1401,52 @@ Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 			}
 
 			ObjectID posUnit = cell->getPosUnit();
-			if (posUnit == obj->getID()) {
+			if (posUnit == objId) {
 				continue; // we got it.
 			}
 
 			if (posUnit == ignoreId) {
-				continue; // we are ignoring this one.
+				continue; // we are ignoring it.
 			}
+
+			CachedUnitCheck *cachedUnit = nullptr;
+			auto getUnit = [&]() -> Object * {
+				if (cacheEligible) {
+					CachedUnitCheck &entry = m_unitCheckCache[static_cast<size_t>(posUnit) & kUnitCheckCacheMask];
+					if (entry.gen == m_currentSearchGen && entry.id == posUnit) {
+						cachedUnit = &entry;
+						return entry.unit;
+					}
+					Object *found = TheGameLogic->findObjectByID(posUnit);
+					entry.id = posUnit;
+					entry.gen = m_currentSearchGen;
+					entry.unit = found;
+					entry.flags = 0u;
+					entry.canCrushState = 0u;
+					cachedUnit = &entry;
+					return found;
+				}
+				return TheGameLogic->findObjectByID(posUnit);
+			};
+
+			auto isUnitAlly = [&](Object *unit) -> Bool {
+				if (cachedUnit) {
+					if ((cachedUnit->flags & 0x01u) == 0u) {
+						cachedUnit->flags |= 0x01u;
+						if (obj->getRelationship(unit) == ALLIES)
+							cachedUnit->flags |= 0x02u;
+					}
+					return (cachedUnit->flags & 0x02u) != 0u;
+				}
+				return obj->getRelationship(unit) == ALLIES;
+			};
 
 			Bool check = false;
 			Object *unit = nullptr;
 			if (flags == PathfindCell::UNIT_PRESENT_MOVING || flags == PathfindCell::UNIT_GOAL_OTHER_MOVING) {
-				unit = TheGameLogic->findObjectByID(posUnit);
+				unit = getUnit();
 				// order matters: we want to know if I consider it to be an ally, not vice versa
-				if (unit && obj->getRelationship(unit) == ALLIES) {
+				if (unit && isUnitAlly(unit)) {
 					info.allyMoving = true;
 				}
 				if (info.considerTransient) {
@@ -1325,58 +1455,113 @@ Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 			}
 			if (flags == PathfindCell::UNIT_PRESENT_FIXED) {
 				check = true;
-				unit = TheGameLogic->findObjectByID(posUnit);
-			}
-			if (check && unit!=nullptr) {
-				if (obj->getAIUpdateInterface() && obj->getAIUpdateInterface()->getIgnoredObstacleID()==unit->getID()) {
-					// Don't check if it's the ignored obstacle.
-					check = false;
-				}
+				unit = getUnit();
 			}
 			if (!check || !unit) {
 				continue;
 			}
 
 #ifdef INFANTRY_MOVES_THROUGH_INFANTRY
-			if (obj->isKindOf(KINDOF_INFANTRY) && unit->isKindOf(KINDOF_INFANTRY)) {
-				// Infantry can run through infantry.
-				continue; //
+			if (objIsInfantry) {
+				Bool unitIsInfantry;
+				if (cachedUnit) {
+					if ((cachedUnit->flags & 0x04u) == 0u) {
+						cachedUnit->flags |= 0x04u;
+						if (unit->isKindOf(KINDOF_INFANTRY))
+							cachedUnit->flags |= 0x08u;
+					}
+					unitIsInfantry = (cachedUnit->flags & 0x08u) != 0u;
+				} else {
+					unitIsInfantry = unit->isKindOf(KINDOF_INFANTRY);
+				}
+				if (unitIsInfantry) {
+					// Infantry can run through infantry.
+					continue;
+				}
 			}
 #endif
 			// See if it is an ally.
 			// order matters: we want to know if I consider it to be an ally, not vice versa
-			if (obj->getRelationship(unit) == ALLIES) {
-				if (!unit->getAIUpdateInterface()) {
-					return false; // can't path through not-idle units.
+			if (isUnitAlly(unit)) {
+				Bool hasAI;
+#if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
+				Bool isIdle = false;
+#endif
+				if (cachedUnit) {
+					if ((cachedUnit->flags & 0x10u) == 0u) {
+						cachedUnit->flags |= 0x10u;
+						const AIUpdateInterface *unitAI = unit->getAIUpdateInterface();
+						if (unitAI) {
+							cachedUnit->flags |= 0x20u;
+#if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
+							if (unitAI->isIdle())
+								cachedUnit->flags |= 0x40u;
+#endif
+						}
+					}
+					hasAI = (cachedUnit->flags & 0x20u) != 0u;
+#if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
+					isIdle = (cachedUnit->flags & 0x40u) != 0u;
+#endif
+				} else {
+					const AIUpdateInterface *unitAI = unit->getAIUpdateInterface();
+					hasAI = (unitAI != nullptr);
+#if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
+					isIdle = hasAI && unitAI->isIdle();
+#endif
+				}
+				if (!hasAI) {
+					result = false; // can't path through not-idle units.
+					goto store_and_return;
 				}
 #if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
-				if (!unit->getAIUpdateInterface()->isIdle()) {
-					return false; // can't path through not-idle units.
+				if (!isIdle) {
+					result = false; // can't path through not-idle units.
+					goto store_and_return;
 				}
 #endif
 				Bool found = false;
-				Int k;
-				for (k=0; k<numAlly; k++) {
-					if (allies[k] == unit->getID()) {
+				for (Int k = 0; k < numAlly; k++) {
+					if (allies[k] == posUnit) {
 						found = true;
 					}
 				}
 				if (!found) {
 					info.allyFixedCount++;
 					if (numAlly < maxAlly) {
-						allies[numAlly] = unit->getID();
+						allies[numAlly] = posUnit;
 						numAlly++;
 					}
 				}
 			} else {
-				Bool canCrush = obj->canCrushOrSquish( unit, TEST_CRUSH_OR_SQUISH );
+				Bool canCrush;
+				if (cachedUnit) {
+					if (cachedUnit->canCrushState == 0u) {
+						cachedUnit->canCrushState = obj->canCrushOrSquish(unit, TEST_CRUSH_OR_SQUISH) ? 2u : 1u;
+					}
+					canCrush = (cachedUnit->canCrushState == 2u);
+				} else {
+					canCrush = obj->canCrushOrSquish(unit, TEST_CRUSH_OR_SQUISH);
+				}
 				if (!canCrush) {
 					info.enemyFixed = true;
 				}
 			}
 		}
 	}
-	return true;
+
+store_and_return:
+	if (cacheEligible && info.allyFixedCount <= 14)
+	{
+		const uint8_t packed = (result ? 0x01u : 0x00u)
+			| (info.allyMoving ? 0x02u : 0x00u)
+			| (info.allyGoal ? 0x04u : 0x00u)
+			| (info.enemyFixed ? 0x08u : 0x00u)
+			| static_cast<uint8_t>(info.allyFixedCount << 4);
+		m_searchCheckFlags[cellCacheIdx] = packed;
+		m_searchCheckGen[cellCacheIdx] = m_currentSearchGen;
+	}
+	return result;
 }
 
 /**
@@ -2324,6 +2509,9 @@ struct ExamineCellsStruct
 				if (to_x > pathfinder->m_logicalExtent.hi.x) return 1; // abort
 				if (to_y > pathfinder->m_logicalExtent.hi.y) return 1; // abort
 			}
+			if (to->getType() == PathfindCell::CELL_CLIFF ) {
+				return 1;
+			}
 			TCheckMovementInfo info;
 			info.cell.x = to_x;
 			info.cell.y = to_y;
@@ -2344,10 +2532,6 @@ struct ExamineCellsStruct
 				return 1; //abort.
 			}
 
-			if (to->getType() == PathfindCell::CELL_CLIFF ) {
-				return 1;
-			}
-
 			ICoord2D newCellCoord;
 			newCellCoord.x = to_x;
 			newCellCoord.y = to_y;
@@ -2358,7 +2542,7 @@ struct ExamineCellsStruct
 			}
 			to->setBlockedByAlly(false);
 
-			UnsignedInt newCostSoFar = from->getCostSoFar() + 0.5f*COST_ORTHOGONAL;
+			UnsignedInt newCostSoFar = from->getCostSoFar() + (COST_ORTHOGONAL / 2);
 			// check if this neighbor cell is already on the open (waiting to be tried)
 			// or closed (already tried) lists
 			if ( to->hasInfo() && (to->getOpen() || to->getClosed()) )
@@ -2832,6 +3016,7 @@ Path *Pathfinder::internalFindPath( Object *obj, const LocomotorSet& locomotorSe
 	// Continue search until "open" list is empty, or
 	// until goal is found.
 	//
+	ScopedSearchCache searchCache(this, obj, radius, centerInCell);
 	while( !m_openList.empty() )
 	{
 		// take head cell off of open list - it has lowest estimated total path cost
@@ -5054,6 +5239,7 @@ Path *Pathfinder::findClosestPath( Object *obj, const LocomotorSet& locomotorSet
 	// until goal is found.
 	//
 	Bool foundGoal = false;
+	ScopedSearchCache searchCache(this, obj, radius, centerInCell);
 	while( !m_openList.empty() )
 	{
 		Real dx;
@@ -5481,10 +5667,16 @@ Int Pathfinder::iterateCellsAlongLine( const ICoord2D &start, const ICoord2D &en
 		numpixels = delta_y;							// There are more y-values than x-values
 	}
 
+	const Bool groundLineInBounds = (layer == LAYER_GROUND)
+		&& start.x >= m_extent.lo.x && start.x <= m_extent.hi.x
+		&& start.y >= m_extent.lo.y && start.y <= m_extent.hi.y
+		&& end.x >= m_extent.lo.x && end.x <= m_extent.hi.x
+		&& end.y >= m_extent.lo.y && end.y <= m_extent.hi.y;
+
 	PathfindCell* from = nullptr;
 	for (Int curpixel = 0; curpixel <= numpixels; curpixel++)
 	{
-		PathfindCell* to = getCell( layer, x, y );
+		PathfindCell* to = groundLineInBounds ? &m_map[x][y] : getCell( layer, x, y );
 		if (to==nullptr) return 0;
 
 		Int ret = (*proc)(this, from, to, x, y, userData);
@@ -5498,7 +5690,7 @@ Int Pathfinder::iterateCellsAlongLine( const ICoord2D &start, const ICoord2D &en
 			x += xinc1;											// Change the x as appropriate
 			y += yinc1;											// Change the y as appropriate
 			from = to;
-			to = getCell( layer, x, y );
+			to = groundLineInBounds ? &m_map[x][y] : getCell( layer, x, y );
 			if (to==nullptr) return 0;
 			Int ret = (*proc)(this, from, to, x, y, userData);
 			if (ret != 0)
@@ -6633,6 +6825,7 @@ Path *Pathfinder::getMoveAwayFromPath(Object* obj, Object *otherObj,
 	boxHalfWidth += otherRadius*PATHFIND_CELL_SIZE_F;
 	if (otherCenter) boxHalfWidth+=PATHFIND_CELL_SIZE_F/2;
 
+	ScopedSearchCache searchCache(this, obj, radius, centerInCell);
 	while( !m_openList.empty() )
 	{
 		// take head cell off of open list - it has lowest estimated total path cost
@@ -6866,6 +7059,7 @@ Path *Pathfinder::patchPath( const Object *obj, const LocomotorSet& locomotorSet
 		return nullptr;
 	}
 
+	ScopedSearchCache searchCache(this, obj, radius, centerInCell);
 	while( !m_openList.empty() )
 	{
 		// take head cell off of open list - it has lowest estimated total path cost
@@ -7099,6 +7293,7 @@ Path *Pathfinder::findAttackPath( const Object *obj, const LocomotorSet& locomot
 		checkLOS = true;
 	}
 
+	ScopedSearchCache searchCache(this, obj, radius, centerInCell);
 	while( !m_openList.empty() )
 	{
 		// take head cell off of open list - it has lowest estimated total path cost
@@ -7376,6 +7571,7 @@ Path *Pathfinder::findSafePath( const Object *obj, const LocomotorSet& locomotor
 
 	Real farthestDistanceSqr = 0;
 
+	ScopedSearchCache searchCache(this, obj, radius, centerInCell);
 	while( !m_openList.empty() )
 	{
 		// take head cell off of open list - it has lowest estimated total path cost
