@@ -53,8 +53,11 @@ class LobbyTransport : public Transport
 {
 public:
 	LANMessage packets[LANMessage::MSG_REQUEST_JOIN_60HZ + 1]{};
+	// GeneralsX @bugfix Captain97r 27/12/2026 Check outgoing room identities independently of the test host's routes.
+	UnsignedInt sources[LANMessage::MSG_REQUEST_JOIN_60HZ + 1]{};
+	UnsignedInt announcementTarget = 0;
 	Bool update() override { return true; }
-	Bool queueSend(UnsignedInt, UnsignedShort, const UnsignedByte *data, Int length) override
+	Bool queueSendFrom(UnsignedInt sourceIP, UnsignedInt targetIP, UnsignedShort, const UnsignedByte *data, Int length) override
 	{
 		if (length != LANMessage::legacySize() && length != sizeof(LANMessage))
 			return false;
@@ -62,6 +65,9 @@ public:
 		std::memcpy(&message, data, length);
 		EXPECT_EQ(length, message.wireSize());
 		packets[message.messageType] = message;
+		sources[message.messageType] = sourceIP;
+		if (message.messageType == LANMessage::MSG_GAME_ANNOUNCE)
+			announcementTarget = targetIP;
 		return true;
 	}
 };
@@ -110,11 +116,14 @@ public:
 			m_currentGame->getLANSlot(1)->setState(SLOT_PLAYER, m_name, guestIP);
 	}
 	void requestJoin() { RequestGameJoin(m_games, hostIP); }
+	UnsignedInt announcementTarget() const { return static_cast<LobbyTransport *>(m_transport)->announcementTarget; }
+	UnsignedInt source(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->sources[type]; }
 	LANMessage sent(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->packets[type]; }
 	void OnGameJoin(ReturnType ret, LANGameInfo *) override { result = ret; }
 	void OnPlayerJoin(Int, UnicodeString) override {}
 	void OnGameOptions(UnsignedInt, Int, AsciiString) override { ++optionUpdates; }
 	void OnAccept(UnsignedInt, Bool status) override { ready = status; }
+	void OnGameStartTimer(Int) override {} // The real callback needs the localization service.
 	void OnGameStart() override { ++starts; }
 	void checkMOTD() override {}
 	void receive(const LANMessage &message, UnsignedInt from)
@@ -134,6 +143,43 @@ public:
 		EXPECT_EQ(0, incoming.length);
 	}
 };
+
+// GeneralsX @bugfix Captain97r 27/12/2026 A Direct Connect reply is specific to the requesting client.
+TEST_F(LANSimulationRate, DirectConnectRepliesOnlyToTheRequestingGuest)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	host.GetMyGame()->allowFallback(true);
+	host.GetMyGame()->setIsDirectConnect(true);
+	guest.RequestGameJoinDirectConnect(hostIP);
+	const LANMessage request = guest.sent(LANMessage::MSG_REQUEST_GAME_INFO);
+	ASSERT_EQ(LANMessage::MSG_REQUEST_GAME_INFO, request.messageType);
+	host.receive(request, guestIP);
+	EXPECT_EQ(guestIP, host.announcementTarget());
+	const LANMessage reply = host.sent(LANMessage::MSG_GAME_ANNOUNCE);
+	EXPECT_EQ(60, reply.advertisedSimulationRate(reply.wireSize()));
+}
+
+TEST_F(LANSimulationRate, RoomControlsUseSlotAddressesWhileDiscoveryAndJoinFollowTheRoute)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	guest.RequestLocations();
+	ASSERT_EQ(LANMessage::MSG_REQUEST_LOCATIONS, guest.sent(LANMessage::MSG_REQUEST_LOCATIONS).messageType);
+	EXPECT_EQ(0u, guest.source(LANMessage::MSG_REQUEST_LOCATIONS));
+	guest.requestJoin();
+	host.receive(guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ), guestIP);
+	ASSERT_EQ(guestIP, host.GetMyGame()->getIP(1));
+	EXPECT_EQ(0u, guest.source(LANMessage::MSG_REQUEST_JOIN_60HZ));
+
+	TheLAN = &guest;
+	guest.enterRoom();
+	guest.RequestAccept();
+	EXPECT_EQ(guestIP, guest.source(LANMessage::MSG_SET_ACCEPT));
+	TheLAN = &host;
+	host.RequestGameStartTimer(3);
+	EXPECT_EQ(hostIP, host.source(LANMessage::MSG_GAME_START_TIMER));
+	host.RequestGameStart();
+	EXPECT_EQ(hostIP, host.source(LANMessage::MSG_GAME_START));
+}
 
 TEST_F(LANSimulationRate, JoinReadyAndStartUseTheRoomRate)
 {
@@ -245,6 +291,7 @@ TEST_F(LANSimulationRate, ExistingGuestFollowsOnlyAValidatedHostDowngrade)
 
 	const LANMessage options = host.sent(LANMessage::MSG_GAME_OPTIONS);
 	ASSERT_EQ(LANMessage::MSG_GAME_OPTIONS, options.messageType);
+	EXPECT_EQ(hostIP, host.source(LANMessage::MSG_GAME_OPTIONS));
 	guest.receive(options, legacyIP);
 	LANMessage invalid = options;
 	++invalid.GameOptions.roomSeed;

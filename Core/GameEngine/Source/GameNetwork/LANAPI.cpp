@@ -226,18 +226,42 @@ Int LANMessage::advertisedSimulationRate(Int length) const
 	return BaseFps;
 }
 
-void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, Bool fixed60)
+void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, Bool fixed60, UnsignedInt replyFrom)
 {
 	if (msg->messageType == LANMessage::MSG_GAME_ANNOUNCE && !fixed60 && m_currentGame && m_currentGame->canFallBack())
 		msg->offerFallback();
 
+	// GeneralsX @bugfix Captain97r 27/12/2026 Room controls must come from the address recorded in the player's slot.
+	// Keep discovery and join traffic routable over all interfaces.
+	const Bool roomControl = m_currentGame && !m_inLobby && (
+		msg->messageType == LANMessage::MSG_GAME_OPTIONS
+		|| msg->messageType == LANMessage::MSG_GAME_START
+		|| msg->messageType == LANMessage::MSG_GAME_START_TIMER
+		|| msg->messageType == LANMessage::MSG_REQUEST_GAME_LEAVE
+		|| msg->messageType == LANMessage::MSG_SET_ACCEPT
+		|| msg->messageType == LANMessage::MSG_MAP_AVAILABILITY
+		|| msg->messageType == LANMessage::MSG_CHAT
+		|| msg->messageType == LANMessage::MSG_INACTIVE);
+	const UnsignedInt sourceIP = roomControl ? m_localIP : 0;
+
 	if (ip != 0)
 	{
 		// GeneralsX @build GitHubCopilot 11/04/2026 Instrument direct LAN sends for cross-platform diagnostics.
-		Bool queued = m_transport->queueSend(ip, lobbyPort, (unsigned char *)msg, msg->wireSize());
+		Bool queued = m_transport->queueSendFrom(sourceIP, ip, lobbyPort, (unsigned char *)msg, msg->wireSize());
 		DEBUG_LOG(("LANAPI::sendMessage - direct type=%s dst=%d.%d.%d.%d:%d queued=%d",
 			GetMessageTypeString(msg->messageType).str(), PRINTF_IP_AS_4_INTS(ip), lobbyPort, queued));
 		(void)queued;
+		// GeneralsX @bugfix Captain97r 27/12/2026 Direct Connect only accepts a reply from the address the guest entered.
+		// A wildcard socket can pick a different source. Keep that reply for guests using the alternate interface.
+		if (replyFrom)
+		{
+#ifndef _WIN32
+			UnsignedInt addresses[2];
+			if (LANInterfaceDevice::getLocalHostAddresses(addresses, ARRAY_SIZE(addresses)) > 1)
+				m_transport->queueSendFrom(replyFrom, ip, lobbyPort, reinterpret_cast<const UnsignedByte *>(msg), msg->wireSize());
+#endif
+			return;
+		}
 		// GeneralsX @bugfix Captain97r 12/12/2026 A reply tailored to a specific browser must not overwrite other listings.
 		if (fixed60 && msg->messageType == LANMessage::MSG_GAME_ANNOUNCE)
 			return;
@@ -245,17 +269,7 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, Bool fixed60)
 			msg->messageType, PRINTF_IP_AS_4_INTS(ip), lobbyPort, queued); */
 	}
 	// GeneralsX @bugfix GitHubCopilot 12/04/2026 Prefer directed fan-out for in-game state/control packets to avoid cross-platform broadcast loss.
-	const Bool shouldUseDirectedFanout = (m_currentGame != nullptr)
-		&& ((m_currentGame->getIsDirectConnect())
-			|| (!m_inLobby && msg != nullptr && (
-				msg->messageType == LANMessage::MSG_GAME_OPTIONS
-				|| msg->messageType == LANMessage::MSG_GAME_START
-				|| msg->messageType == LANMessage::MSG_GAME_START_TIMER
-				|| msg->messageType == LANMessage::MSG_REQUEST_GAME_LEAVE
-				|| msg->messageType == LANMessage::MSG_SET_ACCEPT
-				|| msg->messageType == LANMessage::MSG_MAP_AVAILABILITY
-				|| msg->messageType == LANMessage::MSG_CHAT
-				|| msg->messageType == LANMessage::MSG_INACTIVE)));
+	const Bool shouldUseDirectedFanout = roomControl || (m_currentGame && m_currentGame->getIsDirectConnect());
 
 	if (shouldUseDirectedFanout)
 	{
@@ -267,7 +281,7 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, Bool fixed60)
 				GameSlot *slot = m_currentGame->getSlot(i);
 				if ((slot != nullptr) && (slot->isHuman())) {
 					// GeneralsX @build GitHubCopilot 11/04/2026 Instrument direct-connect fan-out sends.
-					Bool queued = m_transport->queueSend(slot->getIP(), lobbyPort, (unsigned char *)msg, msg->wireSize());
+					Bool queued = m_transport->queueSendFrom(sourceIP, slot->getIP(), lobbyPort, (unsigned char *)msg, msg->wireSize());
 					sentAny = TRUE;
 					(void)queued;
 					/* 					fprintf(stderr, "[LAN86] send directed-fanout type=%s dst=%d.%d.%d.%d:%d queued=%d\n",

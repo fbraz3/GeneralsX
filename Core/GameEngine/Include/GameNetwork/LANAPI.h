@@ -433,7 +433,8 @@ protected:
 	UnsignedInt					m_lastPeerProbeTime;	///< When we last asked the discovery peers for their location, in ms
 
 protected:
-	void sendMessage(LANMessage *msg, UnsignedInt ip = 0, Bool fixed60 = false); // Convenience function
+	// GeneralsX @bugfix Captain97r 27/12/2026 Direct Connect can also need a reply from the address shown by the host.
+	void sendMessage(LANMessage *msg, UnsignedInt ip = 0, Bool fixed60 = false, UnsignedInt replyFrom = 0);
 	// GeneralsX @feature sam27697 20/12/2026 Unicast delivery of lobby traffic to the configured discovery peers (issue #432).
 	void loadDiscoveryPeers();																	///< Read the discovery peer list from the user options
 	void sendToDiscoveryPeers(LANMessage *msg, UnsignedInt skipIP);	///< Send msg to every discovery peer except skipIP and ourselves

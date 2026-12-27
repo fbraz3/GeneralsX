@@ -290,7 +290,7 @@ void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP, Int r
 			reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
 			// GeneralsX @feature Captain97r 12/12/2026 An older fixed 60 Hz Direct Connect caller needs the full profile.
-			sendMessage(&reply, senderIP, requesterRate == 60);
+			sendMessage(&reply, senderIP, requesterRate == 60, m_localIP);
 		}
 	}
 }
@@ -622,6 +622,8 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simula
 			}
 
 			m_currentGame = room;
+			// GeneralsX @bugfix Captain97r 27/12/2026 The recorder looks up our slot by the room's copy of the accepted IP.
+			m_currentGame->setLocalIP(m_localIP);
 			m_currentGame->allowFallback(true);
 			m_inLobby = false;
 			AsciiString options = GameInfoToAsciiString(m_currentGame);
