@@ -578,8 +578,17 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
 			Renderer::Set_Transform(RenderTransform_View, view);
 			return;
 		}
-		if (DX8Wrapper::Draw_Billboards_Instanced(dst, static_cast<unsigned>(PointCount)))
+		const unsigned int totalBillboards = static_cast<unsigned int>(PointCount);
+		const unsigned int submitted = DX8Wrapper::Draw_Billboards_Instanced(dst, totalBillboards);
+		if (submitted == totalBillboards)
 		{
+			Renderer::Set_Transform(RenderTransform_View, view);
+			return;
+		}
+		if (submitted > 0u)
+		{
+			// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Fallback only for the unsubmitted suffix to prevent double-drawing.
+			DX8Wrapper::Draw_Billboards_Fallback(dst + submitted, totalBillboards - submitted);
 			Renderer::Set_Transform(RenderTransform_View, view);
 			return;
 		}
@@ -617,7 +626,7 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
 	int vnum, pnum;
 
 	Update_Arrays(current_loc, current_diffuse, current_size, current_orient, current_frame,
-		PointCount, PointLoc->Get_Count(), vnum, pnum);
+		PointCount, PointLoc->Get_Count(), vnum, pnum, (TextureUVRects != nullptr && PointMode == QUADS));
 
 	// TheSuperHackers @performance stephanmeesters 21/11/2026 Add support for texture atlas rendering.
 	// Each point's UV rect marks where its texture sits in the atlas.
@@ -763,7 +772,8 @@ void PointGroupClass::Update_Arrays(
 	int active_points,
 	int total_points,
 	int &vnum,
-	int &pnum)
+	int &pnum,
+	bool skip_uv_init)
 {
 	int verts_per_point = (PointMode == QUADS) ? 4 : 3;
 	int polys_per_point = (PointMode == QUADS) ? 2 : 1;
@@ -1108,7 +1118,8 @@ void PointGroupClass::Update_Arrays(
 	*/
 
 	unsigned int frame_mask = ~(0xFFFFFFFF << (FrameRowColumnCountLog2 + FrameRowColumnCountLog2));// To ensure frames in range
-	if (TextureUVRects && PointMode == QUADS) {
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Only skip UV init when caller guarantees atlas rects overwrite VertexUV.
+	if (skip_uv_init) {
 		// Final atlas UVs are written directly in Render().
 	} else if (point_frame) {
 

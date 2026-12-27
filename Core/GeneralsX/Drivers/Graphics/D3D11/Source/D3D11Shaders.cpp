@@ -578,12 +578,20 @@ VSOutput main(VSInput input)
         float3 cf0 = cross(r1, r2);
         float3 cf1 = cross(r2, r0);
         float3 cf2 = cross(r0, r1);
+        // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Match D3D8Frontend singular normal-matrix threshold and identity fallback.
         float det = dot(r0, cf0);
-        float invDet = (abs(det) > 1.0e-12) ? (1.0 / det) : 1.0;
-        camNormal = float3(
-            dot(cf0, input.normal),
-            dot(cf1, input.normal),
-            dot(cf2, input.normal)) * invDet;
+        if (abs(det) > 1.0e-20)
+        {
+            float invDet = 1.0 / det;
+            camNormal = float3(
+                dot(cf0, input.normal),
+                dot(cf1, input.normal),
+                dot(cf2, input.normal)) * invDet;
+        }
+        else
+        {
+            camNormal = input.normal;
+        }
         if (u_lightFlags.z != 0u)
         {
             float nLen = length(camNormal);

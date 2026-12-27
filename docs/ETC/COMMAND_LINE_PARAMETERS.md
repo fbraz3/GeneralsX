@@ -87,6 +87,15 @@ Shows the lobby players and hosted games at `10.8.0.2` and `10.8.0.3` in the LAN
 - List only players who are not on the same local network. A peer that also receives the broadcasts gets every lobby packet twice and sees lobby chat lines twice.
 - The tunnel has to pass UDP port 8086 (lobby) and the game ports between the players, as for Direct Connect.
 
+## Rendering Diagnostic Environment Variables
+
+These environment variables disable specific GPU fast paths at startup for troubleshooting and A/B comparisons. They are cached when the graphics device initializes and are not live runtime toggles:
+
+| Environment variable | Value | Description |
+|----------------------|-------|-------------|
+| `GENERALSX_DISABLE_INSTANCING` | `1` | Disables the hardware rigid-mesh instancing fast path (`drawIndexedInstanced()`), falling back to per-object fixed-function draws. |
+| `GENERALSX_DISABLE_GPU_PARTICLES` | `1` | Disables the GPU billboard particle expansion fast path (`drawBillboardsInstanced()`), falling back to CPU quad generation. |
+
 ## Platform-Specific Notes
 
 ### Windows

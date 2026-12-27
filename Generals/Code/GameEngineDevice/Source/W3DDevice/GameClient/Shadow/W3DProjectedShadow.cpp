@@ -1092,9 +1092,9 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 			{
 				const Real projectedX = uVector.X - toSun.X * fullDown;
 				const Real projectedY = uVector.Y - toSun.Y * fullDown;
-				const Real ratio = std::sqrtf(projectedX * projectedX + projectedY * projectedY) / axisLength;
+				const Real ratio = std::sqrt(projectedX * projectedX + projectedY * projectedY) / axisLength;
 				//never narrower than the decal is wide, unless it was that already
-				const Real minStretch = WWMath::Min(1.0f, std::fabsf(shadow->m_decalSizeY) / shadow->m_decalSizeX);
+				const Real minStretch = WWMath::Min(1.0f, std::fabs(shadow->m_decalSizeY) / shadow->m_decalSizeX);
 				const Real capped = WWMath::Max(WWMath::Min(ratio, DECAL_MAX_STRETCH), minStretch);
 				stretch = 1.0f + lift * (capped - 1.0f);
 				const Real centreDown = (ratio > DECAL_MAX_STRETCH && ratio > 0.0001f) ? down * DECAL_MAX_STRETCH / ratio : down;

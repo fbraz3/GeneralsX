@@ -45,6 +45,17 @@ void TextureAtlasClass::Reset()
 	++Generation;
 }
 
+void TextureAtlasClass::Process_Pending_Eviction()
+{
+	// If an earlier texture did not fit because all pages were full, the atlas was marked out of space.
+	// Evict the oldest page to make room, but only in a later frame: locations returned in the frame
+	// that ran out of space must stay valid until that frame ends.
+	if (OutOfSpace && OutOfSpaceFrame != WW3D::Get_Frame_Count() && !Pages.empty())
+	{
+		Evict_Oldest_Page();
+	}
+}
+
 TextureAtlasClass::TextureLocation TextureAtlasClass::Find_Or_Insert(TextureClass& source, const bool premultiplyAlpha)
 {
 	// Skip textures without name as it is required for indexing.
@@ -53,13 +64,7 @@ TextureAtlasClass::TextureLocation TextureAtlasClass::Find_Or_Insert(TextureClas
 		return TextureLocation::Create_Invalid();
 	}
 
-	// If an earlier texture did not fit because all pages were full, the atlas was marked out of space.
-	// Evict the oldest page to make room, but only in a later frame: locations returned in the frame
-	// that ran out of space must stay valid until that frame ends.
-	if (OutOfSpace && OutOfSpaceFrame != WW3D::Get_Frame_Count() && !Pages.empty())
-	{
-		Evict_Oldest_Page();
-	}
+	Process_Pending_Eviction();
 
 	TextureLocationMap& locations = TextureLocations[premultiplyAlpha ? PREMULTIPLY_ON : PREMULTIPLY_OFF];
 	TextureLocationMap::iterator it = locations.find(source.Get_Texture_Name());

@@ -340,7 +340,11 @@ void SortingRendererClass::Insert_Billboards(
 	}
 	if (!WW3D::Is_Sorting_Enabled())
 	{
-		DX8Wrapper::Draw_Billboards_Instanced(billboards, count);
+		const unsigned int submitted = DX8Wrapper::Draw_Billboards_Instanced(billboards, count);
+		if (submitted < count)
+		{
+			DX8Wrapper::Draw_Billboards_Fallback(billboards + submitted, count - submitted);
+		}
 		return;
 	}
 
@@ -391,7 +395,6 @@ static unsigned overlapping_vertex_count;
 static unsigned overlapping_billboard_count;
 static const unsigned MAX_OVERLAPPING_NODES=4096;
 static SortingNodeStruct* overlapping_nodes[MAX_OVERLAPPING_NODES];
-static uint16_t overlapping_node_groups[MAX_OVERLAPPING_NODES];
 
 // ----------------------------------------------------------------------------
 
@@ -543,29 +546,6 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	sort_entries.clear();
 	sort_entries.reserve(totalEntries);
 
-	// Assign equivalence group IDs so consecutive sorted items with matching render state batch in O(1).
-	uint16_t nextGroupId = 0u;
-	for (unsigned node_id = 0u; node_id < overlapping_node_count; ++node_id)
-	{
-		SortingNodeStruct *cur = overlapping_nodes[node_id];
-		uint16_t assigned = nextGroupId;
-		for (unsigned prev_id = 0u; prev_id < node_id; ++prev_id)
-		{
-			SortingNodeStruct *prev = overlapping_nodes[prev_id];
-			if (prev->is_billboard == cur->is_billboard &&
-				Same_Render_State(prev->sorting_state, cur->sorting_state))
-			{
-				assigned = overlapping_node_groups[prev_id];
-				break;
-			}
-		}
-		overlapping_node_groups[node_id] = assigned;
-		if (assigned == nextGroupId)
-		{
-			++nextGroupId;
-		}
-	}
-
 	TempIndexStruct *tis = nullptr;
 	DynamicVBAccessClass *dyn_vb_access = nullptr;
 	if (overlapping_polygon_count > 0u)
@@ -696,29 +676,43 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	const size_t entryCount = sort_entries.size();
 	while (start < entryCount)
 	{
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Form sorted runs in O(N) with O(1) same-node fast path (removes O(N^2) prepass).
 		const SortEntry &first = sort_entries[start];
-		const uint16_t startGroup = overlapping_node_groups[first.nodeId];
+		SortingNodeStruct *start_node = overlapping_nodes[first.nodeId];
 		size_t end = start + 1u;
-		while (end < entryCount &&
-			sort_entries[end].kind == first.kind &&
-			overlapping_node_groups[sort_entries[end].nodeId] == startGroup)
+		uint16_t lastMatchedNodeId = first.nodeId;
+		while (end < entryCount && sort_entries[end].kind == first.kind)
 		{
+			const uint16_t nextNodeId = sort_entries[end].nodeId;
+			if (nextNodeId != lastMatchedNodeId)
+			{
+				SortingNodeStruct *next_node = overlapping_nodes[nextNodeId];
+				if (!Same_Render_State(start_node->sorting_state, next_node->sorting_state))
+				{
+					break;
+				}
+				lastMatchedNodeId = nextNodeId;
+			}
 			++end;
 		}
 
-		SortingNodeStruct *start_node = overlapping_nodes[first.nodeId];
 		Apply_Render_State(start_node->sorting_state);
 
 		if (first.kind == 1u)
 		{
-			const size_t runCount = end - start;
+			const unsigned int runCount = static_cast<unsigned int>(end - start);
 			sorted_billboard_scratch.clear();
 			sorted_billboard_scratch.reserve(runCount);
 			for (size_t i = start; i < end; ++i)
 			{
 				sorted_billboard_scratch.push_back(sorting_billboard_pool[sort_entries[i].itemIndex]);
 			}
-			DX8Wrapper::Draw_Billboards_Instanced(sorted_billboard_scratch.data(), static_cast<unsigned>(runCount));
+			const unsigned int submitted = DX8Wrapper::Draw_Billboards_Instanced(sorted_billboard_scratch.data(), runCount);
+			if (submitted < runCount)
+			{
+				// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Recover any rejected billboard suffix via DrawPrimitiveUP fallback.
+				DX8Wrapper::Draw_Billboards_Fallback(sorted_billboard_scratch.data() + submitted, runCount - submitted);
+			}
 		}
 		else
 		{

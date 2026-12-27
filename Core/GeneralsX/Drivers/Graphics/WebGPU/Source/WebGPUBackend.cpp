@@ -1061,12 +1061,16 @@ fn vertex_ffp_instanced_main(input: FfpInstancedVertexInput) -> VertexOutput {
         let cf0 = cross(r1, r2);
         let cf1 = cross(r2, r0);
         let cf2 = cross(r0, r1);
+        // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Match D3D8Frontend singular normal-matrix threshold and identity fallback (avoid select evaluating 1.0/det).
         let det = dot(r0, cf0);
-        let invDet = select(1.0, 1.0 / det, abs(det) > 1.0e-12);
-        let transformedNormal = vec3<f32>(
-            dot(cf0, input.a_normal),
-            dot(cf1, input.a_normal),
-            dot(cf2, input.a_normal)) * invDet;
+        var transformedNormal = input.a_normal;
+        if (abs(det) > 1.0e-20) {
+            let invDet = 1.0 / det;
+            transformedNormal = vec3<f32>(
+                dot(cf0, input.a_normal),
+                dot(cf1, input.a_normal),
+                dot(cf2, input.a_normal)) * invDet;
+        }
         camNormal = select(transformedNormal, safe_normalize(transformedNormal), u_vs.lightFlags.z != 0u);
     }
 

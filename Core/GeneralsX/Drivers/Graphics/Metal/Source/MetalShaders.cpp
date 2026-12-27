@@ -597,12 +597,20 @@ vertex VertexOut ffp_instanced_vs(
         float3 cf0 = cross(r1, r2);
         float3 cf1 = cross(r2, r0);
         float3 cf2 = cross(r0, r1);
+        // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Match D3D8Frontend singular normal-matrix threshold and identity fallback.
         float det = dot(r0, cf0);
-        float invDet = (abs(det) > 1.0e-12f) ? (1.0f / det) : 1.0f;
-        camNormal = float3(
-            dot(cf0, in.normal),
-            dot(cf1, in.normal),
-            dot(cf2, in.normal)) * invDet;
+        if (abs(det) > 1.0e-20f)
+        {
+            float invDet = 1.0f / det;
+            camNormal = float3(
+                dot(cf0, in.normal),
+                dot(cf1, in.normal),
+                dot(cf2, in.normal)) * invDet;
+        }
+        else
+        {
+            camNormal = in.normal;
+        }
         if (u_vs.lightFlags.z != 0u ||
             (u_vs.texCoordIndex.x & 0xffff0000u) != 0u ||
             (u_vs.texCoordIndex.y & 0xffff0000u) != 0u ||

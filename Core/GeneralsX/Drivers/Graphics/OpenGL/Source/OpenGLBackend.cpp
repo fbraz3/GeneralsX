@@ -708,8 +708,9 @@ bool OpenGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_canonicalVBOSize = kInitialCanonicalVerts * sizeof(RHI::GfxCanonicalVertex);
 	m_canonicalIBOSize = kInitialCanonicalIndices * sizeof(uint32_t);
 	m_instanceVBOSize = 1024u * 1024u;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Gate rigid and billboard instancing capabilities on optional shader program availability.
 	m_cachedAdapterInfo.supportsGpuInstancing =
-		(m_gl.VertexAttribDivisor != nullptr && m_gl.DrawElementsInstancedBaseVertex != nullptr);
+		(m_shaders.ffpInstancedProgram != 0u && m_gl.VertexAttribDivisor != nullptr && m_gl.DrawElementsInstancedBaseVertex != nullptr);
 	m_cachedAdapterInfo.supportsGpuBillboardInstancing =
 		(m_shaders.ffpBillboardProgram != 0u && m_gl.VertexAttribDivisor != nullptr && m_gl.DrawArraysInstanced != nullptr);
 	allocateStreamingRings();
@@ -3574,6 +3575,7 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	return true;
 }
 
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion for OpenGL 3.3 Core.
 bool OpenGLBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
 {
 	if (!m_deviceReady || !m_shaders.ffpBillboardProgram ||

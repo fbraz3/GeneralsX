@@ -1151,10 +1151,19 @@ TEST(D3D8FrontendTest, GpuInstancingHookRoutesAndFallsBackCleanly)
 		{ 1.0f,  0.0f, 0.0f, -2.0f },
 		{ 0.0f,  0.0f, 2.0f, 9.5f }
 	};
-	ASSERT_TRUE(GeneralsX::Graphics::drawIndexedInstanced(
+	// Singleton instances must fall back cleanly instead of routing through the instanced path.
+	EXPECT_FALSE(GeneralsX::Graphics::drawIndexedInstanced(
 		device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, &rotInst, 1U));
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+
+	const std::array<GeneralsX::Graphics::RigidInstanceMatrix, 2> rotPair = { {
+		rotInst,
+		{ { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f, 2.0f }, { 0.0f, 0.0f, 1.0f, 3.0f } }
+	} };
+	ASSERT_TRUE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, rotPair.data(), static_cast<uint32_t>(rotPair.size())));
 	ASSERT_EQ(state->gpuDrawCalls.size(), 3U);
-	ASSERT_EQ(state->gpuDrawCalls[2].instanceDataSnapshot.size(), 1U);
+	ASSERT_EQ(state->gpuDrawCalls[2].instanceDataSnapshot.size(), 2U);
 
 	D3DMATRIX instWorld = {};
 	instWorld._11 = rotInst.row0[0]; instWorld._12 = rotInst.row1[0]; instWorld._13 = rotInst.row2[0]; instWorld._14 = 0.0f;

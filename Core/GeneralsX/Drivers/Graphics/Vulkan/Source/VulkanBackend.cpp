@@ -3738,6 +3738,7 @@ bool VulkanBackend::initializeAdapter()
 		m_impl->physProps.limits.framebufferDepthSampleCounts;
 	info.supportsMSAA4x = (msaaMask & VK_SAMPLE_COUNT_4_BIT) != 0;
 	info.supportsGpuFixedFunction = true;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Advertise Wave 6.1 rigid instancing and Wave 6.3 GPU billboard expansion.
 	info.supportsGpuInstancing = true;
 	info.supportsGpuBillboardInstancing = true;
 	info.supportsZBias = true;
@@ -6047,6 +6048,7 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	return true;
 }
 
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion for Vulkan.
 bool VulkanBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
 {
 	if (!m_impl->deviceReady || !m_impl->ffpBillboardVertMod ||

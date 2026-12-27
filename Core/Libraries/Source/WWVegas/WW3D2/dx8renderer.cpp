@@ -1836,6 +1836,7 @@ void DX8TextureCategoryClass::Render()
 			DX8PolygonRendererClass *renderer;
 			LightEnvironmentClass *lenv;
 			uint64_t lightHash;
+			bool isPreLit;
 			bool normalizeNormals;
 			bool identity;
 			Matrix3D world;
@@ -1844,8 +1845,27 @@ void DX8TextureCategoryClass::Render()
 		static std::vector<Matrix3D> s_instMatrices;
 		s_instCandidates.clear();
 
+		// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Skip instancing partition if any ineligible task inherits null lenv.
+		bool hasIneligibleNullLenv = false;
+		for (PolyRenderTaskClass *scan = prt; scan != nullptr; scan = scan->Get_Next_Visible())
+		{
+			MeshClass *scanMesh = scan->Peek_Mesh();
+			const bool scanEligible =
+				scanMesh->Get_Base_Vertex_Offset() == 0 &&
+				!scanMesh->Peek_Model()->Get_Flag(MeshModelClass::SKIN) &&
+				!((!!scanMesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) &&
+				scanMesh->Get_Alpha_Override() == 1.0f &&
+				!(scanMesh->Get_User_Data() && *(int *)scanMesh->Get_User_Data() == RenderObjClass::USER_DATA_MATERIAL_OVERRIDE);
+			if (!scanEligible && scanMesh->Get_Lighting_Environment() == nullptr)
+			{
+				hasIneligibleNullLenv = true;
+				break;
+			}
+		}
+
 		// Partition eligible opaque rigid tasks out of render_task_head (keeping task alive until batch finishes).
-		while (prt)
+		LightEnvironmentClass *inheritedLenv = nullptr;
+		while (prt && !hasIneligibleNullLenv)
 		{
 			PolyRenderTaskClass *next_prt = prt->Get_Next_Visible();
 			MeshClass *mesh = prt->Peek_Mesh();
@@ -1872,10 +1892,17 @@ void DX8TextureCategoryClass::Render()
 				last_prt->Set_Next_Visible(next_prt);
 			}
 
+			LightEnvironmentClass *taskLenv = mesh->Get_Lighting_Environment();
+			if (taskLenv != nullptr)
+			{
+				inheritedLenv = taskLenv;
+			}
+
 			InstancedCandidate cand;
 			cand.task = prt;
 			cand.renderer = prt->Peek_Polygon_Renderer();
-			cand.lenv = mesh->Get_Lighting_Environment();
+			cand.lenv = (taskLenv != nullptr) ? taskLenv : inheritedLenv;
+			cand.isPreLit = (cand.lenv == nullptr);
 			cand.lightHash = hashEffectiveLightEnv(cand.lenv);
 			cand.normalizeNormals = (mesh->Get_ObjectScale() != 1.0f);
 			cand.identity = mesh->Is_Transform_Identity();
@@ -1911,6 +1938,7 @@ void DX8TextureCategoryClass::Render()
 		{
 			std::sort(s_instCandidates.begin(), s_instCandidates.end(),
 				[](const InstancedCandidate &a, const InstancedCandidate &b) {
+					if (a.isPreLit != b.isPreLit) return a.isPreLit > b.isPreLit;
 					if (a.renderer != b.renderer) return a.renderer < b.renderer;
 					if (a.normalizeNormals != b.normalizeNormals) return a.normalizeNormals < b.normalizeNormals;
 					return a.lightHash < b.lightHash;

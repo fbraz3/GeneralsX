@@ -2722,16 +2722,16 @@ bool DX8Wrapper::Supports_Gpu_Billboard_Instancing()
 	return IsInitted && D3DDevice != nullptr && GeneralsX::Graphics::supportsGpuBillboardInstancing(D3DDevice);
 }
 
-bool DX8Wrapper::Draw_Billboards_Instanced(
+unsigned int DX8Wrapper::Draw_Billboards_Instanced(
 	const GeneralsX::Graphics::BillboardInstance *billboards,
 	unsigned int count)
 {
-	if (!billboards || count == 0u || !Supports_Gpu_Billboard_Instancing()) return false;
+	if (!billboards || count == 0u || !Supports_Gpu_Billboard_Instancing()) return 0u;
 
 	DX8_THREAD_ASSERT();
 	Apply_Render_State_Changes();
 
-	if (!_Is_Triangle_Draw_Enabled()) return true;
+	if (!_Is_Triangle_Draw_Enabled()) return count;
 
 	constexpr unsigned int kMaxBillboardsPerDraw = 4096u;
 	unsigned int offset = 0u;
@@ -2742,13 +2742,84 @@ bool DX8Wrapper::Draw_Billboards_Instanced(
 			: (count - offset);
 		if (!GeneralsX::Graphics::drawBillboardsInstanced(D3DDevice, billboards + offset, chunk))
 		{
-			return false;
+			return offset;
 		}
 		DX8_RECORD_RENDER(2u * chunk, 4u * chunk, render_state.shader);
 		DX8_RECORD_DRAW_CALLS();
 		offset += chunk;
 	}
-	return true;
+	return offset;
+}
+
+// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Recover rejected billboard suffixes via DrawPrimitiveUP (safe while DynamicVB is locked).
+void DX8Wrapper::Draw_Billboards_Fallback(
+	const GeneralsX::Graphics::BillboardInstance *billboards,
+	unsigned int count)
+{
+	if (!billboards || count == 0u || !IsInitted || D3DDevice == nullptr) return;
+
+	DX8_THREAD_ASSERT();
+	Apply_Render_State_Changes();
+
+	if (!_Is_Triangle_Draw_Enabled()) return;
+
+	struct BillboardFallbackVertex
+	{
+		float x, y, z;
+		unsigned int diffuse;
+		float u, v;
+	};
+	constexpr unsigned int kMaxFallbackBillboards = 1024u;
+	static std::vector<BillboardFallbackVertex> s_fallbackVerts;
+
+	DWORD prevShader = 0u;
+	D3DDevice->GetVertexShader(&prevShader);
+	D3DDevice->SetVertexShader(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+
+	unsigned int offset = 0u;
+	while (offset < count)
+	{
+		const unsigned int chunk = (count - offset > kMaxFallbackBillboards)
+			? kMaxFallbackBillboards
+			: (count - offset);
+		s_fallbackVerts.resize(static_cast<size_t>(chunk) * 6u);
+		BillboardFallbackVertex *dst = s_fallbackVerts.data();
+		for (unsigned int i = 0u; i < chunk; ++i)
+		{
+			const GeneralsX::Graphics::BillboardInstance &b = billboards[offset + i];
+			const float cx = b.center[0];
+			const float cy = b.center[1];
+			const float cz = b.center[2];
+			const float ax = b.axes[0];
+			const float ay = b.axes[1];
+			const float bx = b.axes[2];
+			const float by = b.axes[3];
+			const float u0 = b.uvRect[0];
+			const float v0 = b.uvRect[1];
+			const float u1 = b.uvRect[2];
+			const float v1 = b.uvRect[3];
+			const unsigned int col = b.color;
+
+			// Exact same corner/UV winding as GPU billboard vertex shaders.
+			dst[0] = { cx - ax + bx, cy - ay + by, cz, col, u0, v0 }; // (-1, +1)
+			dst[1] = { cx - ax - bx, cy - ay - by, cz, col, u0, v1 }; // (-1, -1)
+			dst[2] = { cx + ax - bx, cy + ay - by, cz, col, u1, v1 }; // (+1, -1)
+			dst[3] = { cx + ax - bx, cy + ay - by, cz, col, u1, v1 }; // (+1, -1)
+			dst[4] = { cx + ax + bx, cy + ay + by, cz, col, u1, v0 }; // (+1, +1)
+			dst[5] = { cx - ax + bx, cy - ay + by, cz, col, u0, v0 }; // (-1, +1)
+			dst += 6;
+		}
+		D3DDevice->DrawPrimitiveUP(D3DPT_TRIANGLELIST, chunk * 2u, s_fallbackVerts.data(), sizeof(BillboardFallbackVertex));
+		DX8_RECORD_RENDER(2u * chunk, 6u * chunk, render_state.shader);
+		DX8_RECORD_DRAW_CALLS();
+		offset += chunk;
+	}
+
+	if (prevShader != 0u)
+	{
+		D3DDevice->SetVertexShader(prevShader);
+	}
+	render_state_changed |= VERTEX_BUFFER_CHANGED | INDEX_BUFFER_CHANGED;
 }
 
 // ----------------------------------------------------------------------------

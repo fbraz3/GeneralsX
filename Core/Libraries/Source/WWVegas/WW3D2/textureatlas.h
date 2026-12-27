@@ -80,6 +80,8 @@ public:
 
 	// A location is valid only during the frame it was created. Returns a nullptr page if not packed.
 	TextureLocation Find_Or_Insert(TextureClass& source, bool premultiplyAlpha);
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Expose deferred eviction so cache-hit paths run maintenance once per frame.
+	void Process_Pending_Eviction();
 	void Reset();    // Release all pages.
 	uint32_t Get_Generation() const { return Generation; }
 

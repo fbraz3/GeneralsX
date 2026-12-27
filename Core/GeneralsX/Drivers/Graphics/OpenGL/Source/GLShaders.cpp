@@ -596,12 +596,20 @@ void main()
         vec3 cf0 = cross(r1, r2);
         vec3 cf1 = cross(r2, r0);
         vec3 cf2 = cross(r0, r1);
+        // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Match D3D8Frontend singular normal-matrix threshold and identity fallback.
         float det = dot(r0, cf0);
-        float invDet = (abs(det) > 1.0e-12) ? (1.0 / det) : 1.0;
-        camNormal = vec3(
-            dot(cf0, a_normal),
-            dot(cf1, a_normal),
-            dot(cf2, a_normal)) * invDet;
+        if (abs(det) > 1.0e-20)
+        {
+            float invDet = 1.0 / det;
+            camNormal = vec3(
+                dot(cf0, a_normal),
+                dot(cf1, a_normal),
+                dot(cf2, a_normal)) * invDet;
+        }
+        else
+        {
+            camNormal = a_normal;
+        }
         if (u_vs.lightFlags.z != 0u ||
             (u_vs.texCoordIndex.x & 0xffff0000u) != 0u ||
             (u_vs.texCoordIndex.y & 0xffff0000u) != 0u ||
@@ -755,12 +763,13 @@ layout(std140) uniform VertexUniforms
     uvec4 materialSources;
     uvec4 fogFlags;
     vec4 fogParams;
-    vec4 extraParams;      // x=flipY (+1 or -1), y=fbWidth, z=fbHeight, w=unused
     uvec4 miscFlags;
+    vec4 extraParams;      // x=flipY (+1 or -1), y=fbWidth, z=fbHeight, w=unused
     vec4 clipPlanes[6];
     GLLight lights[8];
 } u_vs;
 
+out float gl_ClipDistance[6];
 out vec4 v_color;
 out vec4 v_specular;
 out vec4 v_uv0;
@@ -2199,20 +2208,6 @@ bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outProg
 		return false;
 	}
 
-	outPrograms.ffpInstancedVert = compileGLShaderStage(gl, kGL_VERTEX_SHADER, kFixedFunctionInstancedVertexShader, "FixedFunctionInstancedVertex", outError);
-	if (!outPrograms.ffpInstancedVert)
-	{
-		destroyGLShaderPrograms(gl, outPrograms);
-		return false;
-	}
-
-	outPrograms.ffpBillboardVert = compileGLShaderStage(gl, kGL_VERTEX_SHADER, kFixedFunctionBillboardVertexShader, "FixedFunctionBillboardVertex", outError);
-	if (!outPrograms.ffpBillboardVert)
-	{
-		destroyGLShaderPrograms(gl, outPrograms);
-		return false;
-	}
-
 	outPrograms.canonicalProgram = linkGLProgramPair(gl, outPrograms.canonicalVert, outPrograms.combinerFrag, "CanonicalProgram", outError);
 	if (!outPrograms.canonicalProgram)
 	{
@@ -2228,18 +2223,41 @@ bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outProg
 		return false;
 	}
 
-	outPrograms.ffpInstancedProgram = linkGLProgramPair(gl, outPrograms.ffpInstancedVert, outPrograms.combinerFrag, "FixedFunctionInstancedProgram", outError);
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Keep legacy GL programs usable if optional instanced/billboard shaders fail.
+	std::string optionalErr;
+	outPrograms.ffpInstancedVert = compileGLShaderStage(gl, kGL_VERTEX_SHADER, kFixedFunctionInstancedVertexShader, "FixedFunctionInstancedVertex", optionalErr);
+	if (outPrograms.ffpInstancedVert)
+	{
+		outPrograms.ffpInstancedProgram = linkGLProgramPair(gl, outPrograms.ffpInstancedVert, outPrograms.combinerFrag, "FixedFunctionInstancedProgram", optionalErr);
+	}
 	if (!outPrograms.ffpInstancedProgram)
 	{
-		destroyGLShaderPrograms(gl, outPrograms);
-		return false;
+		fprintf(stderr, "[GeneralsX/OpenGL] Optional instanced shader unavailable, falling back to non-instanced path: %s\n", optionalErr.c_str());
+		fflush(stderr);
+		if (outPrograms.ffpInstancedVert && gl.DeleteShader)
+		{
+			gl.DeleteShader(outPrograms.ffpInstancedVert);
+		}
+		outPrograms.ffpInstancedVert = 0;
+		outPrograms.ffpInstancedProgram = 0;
 	}
 
-	outPrograms.ffpBillboardProgram = linkGLProgramPair(gl, outPrograms.ffpBillboardVert, outPrograms.combinerFrag, "FixedFunctionBillboardProgram", outError);
+	optionalErr.clear();
+	outPrograms.ffpBillboardVert = compileGLShaderStage(gl, kGL_VERTEX_SHADER, kFixedFunctionBillboardVertexShader, "FixedFunctionBillboardVertex", optionalErr);
+	if (outPrograms.ffpBillboardVert)
+	{
+		outPrograms.ffpBillboardProgram = linkGLProgramPair(gl, outPrograms.ffpBillboardVert, outPrograms.combinerFrag, "FixedFunctionBillboardProgram", optionalErr);
+	}
 	if (!outPrograms.ffpBillboardProgram)
 	{
-		destroyGLShaderPrograms(gl, outPrograms);
-		return false;
+		fprintf(stderr, "[GeneralsX/OpenGL] Optional billboard shader unavailable, falling back to CPU particles: %s\n", optionalErr.c_str());
+		fflush(stderr);
+		if (outPrograms.ffpBillboardVert && gl.DeleteShader)
+		{
+			gl.DeleteShader(outPrograms.ffpBillboardVert);
+		}
+		outPrograms.ffpBillboardVert = 0;
+		outPrograms.ffpBillboardProgram = 0;
 	}
 
 	return true;

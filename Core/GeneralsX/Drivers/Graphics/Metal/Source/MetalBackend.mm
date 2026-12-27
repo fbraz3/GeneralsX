@@ -1214,7 +1214,8 @@ struct MetalBackend::Impl
 		return key;
 	}
 
-	void bindPipelineForDraw(
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Return false when PSO creation fails so callers never draw with a stale pipeline.
+	bool bindPipelineForDraw(
 		bool isFfp,
 		const RHI::GfxPipelineState &pipeline,
 		RHI::VertexShaderHandle vsHandle,
@@ -1225,19 +1226,21 @@ struct MetalBackend::Impl
 		const PipelineKey key = makePipelineKey(isFfp, pipeline, vsHandle, psHandle, vertexLayout, instancingMode);
 		if (hasLastPipelineKey && boundPipeline && key == lastPipelineKey)
 		{
-			return;
+			return true;
 		}
 		id<MTLRenderPipelineState> pso = getOrCreatePipeline(key);
-		if (pso)
+		if (!pso)
 		{
-			if (pso != boundPipeline)
-			{
-				[currentEncoder setRenderPipelineState:pso];
-				boundPipeline = pso;
-			}
-			lastPipelineKey = key;
-			hasLastPipelineKey = true;
+			return false;
 		}
+		if (pso != boundPipeline)
+		{
+			[currentEncoder setRenderPipelineState:pso];
+			boundPipeline = pso;
+		}
+		lastPipelineKey = key;
+		hasLastPipelineKey = true;
+		return true;
 	}
 
 	bool ensureUniformCapacity(FrameRingResources &ring, size_t bytes, __strong id<MTLBuffer> &outBuffer, size_t &outOffset)
@@ -3590,7 +3593,12 @@ bool MetalBackend::beginPass(
 				0.0, 0.0, static_cast<double>(pixW), static_cast<double>(pixH), 0.0, 1.0
 			}];
 
-			m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr);
+			if (!m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr))
+			{
+				[m_impl->currentEncoder setScissorRect:MTLScissorRect{ 0u, 0u, pixW, pixH }];
+				m_impl->applyViewportScaled(viewport);
+				return false;
+			}
 			m_impl->applyCommonDrawState(clearPipe, clearBind, true /* forceGammaDisable */);
 			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
 			size_t vOffset = 0u;
@@ -3684,8 +3692,7 @@ bool MetalBackend::drawVertices(
 		return false;
 	}
 
-	m_impl->bindPipelineForDraw(false, pipeline, RHI::kInvalidVertexShader, bindings.pixelShader, nullptr);
-	if (!m_impl->boundPipeline)
+	if (!m_impl->bindPipelineForDraw(false, pipeline, RHI::kInvalidVertexShader, bindings.pixelShader, nullptr))
 	{
 		return false;
 	}
@@ -3781,14 +3788,13 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		draw.instanceCount > 1u &&
 		m_impl->ffpInstancedVS != nil);
 
-	m_impl->bindPipelineForDraw(
+	if (!m_impl->bindPipelineForDraw(
 		true,
 		draw.pipeline,
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
 		&draw.vertexLayout,
-		instanced ? 1u : 0u);
-	if (!m_impl->boundPipeline)
+		instanced ? 1u : 0u))
 	{
 		return false;
 	}
@@ -3930,20 +3936,31 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 
 bool MetalBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
 {
-	if (!m_impl->deviceReady || !m_impl->currentEncoder || !m_impl->ffpBillboardVS ||
+	if (!m_impl->deviceReady || !m_impl->ffpBillboardVS ||
 		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
 	{
 		return false;
 	}
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Reopen render pass if a dirty texture upload closed the encoder.
+	if (m_impl->pendingReopenTarget && !m_impl->currentEncoder)
+	{
+		if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
+		{
+			return false;
+		}
+	}
+	if (!m_impl->currentEncoder)
+	{
+		return false;
+	}
 
-	m_impl->bindPipelineForDraw(
+	if (!m_impl->bindPipelineForDraw(
 		true,
 		draw.pipeline,
 		RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
 		nullptr,
-		2u);
-	if (!m_impl->boundPipeline)
+		2u))
 	{
 		return false;
 	}

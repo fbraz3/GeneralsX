@@ -130,7 +130,8 @@ protected:
 									int active_points,
 									int total_points,
 									int &vnum,
-									int &pnum);
+									int &pnum,
+									bool skip_uv_init = false);
 
 	// These shared buffers are used for communication to the point group - to
 	// pass point locations, colors and enables. The location and color arrays

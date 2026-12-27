@@ -3665,7 +3665,7 @@ bool D3D8Device::drawIndexedInstanced(
 {
 	if (!supportsGpuInstancing() ||
 		!instances ||
-		instanceCount == 0u ||
+		instanceCount < 2u ||
 		!m_vertexBuffer ||
 		!m_indexBuffer ||
 		!m_vertexStride ||

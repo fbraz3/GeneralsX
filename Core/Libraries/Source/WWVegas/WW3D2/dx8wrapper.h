@@ -425,7 +425,11 @@ public:
 		const Matrix3D *transforms,
 		unsigned int instance_count);
 	static bool Supports_Gpu_Billboard_Instancing();
-	static bool Draw_Billboards_Instanced(
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Return submitted count so partial chunk failures fall back without double-drawing.
+	static unsigned int Draw_Billboards_Instanced(
+		const GeneralsX::Graphics::BillboardInstance *billboards,
+		unsigned int count);
+	static void Draw_Billboards_Fallback(
 		const GeneralsX::Graphics::BillboardInstance *billboards,
 		unsigned int count);
 

@@ -239,6 +239,12 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		TheSmudgeManager->resetDraw();
 	}
 
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Run deferred atlas eviction once per frame before any cache-hit lookup.
+	if (m_textureAtlas)
+	{
+		m_textureAtlas->Process_Pending_Eviction();
+	}
+
 	// Number of particles/points being rendered.
 	UnsignedInt pointCount = 0;
 
@@ -269,9 +275,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			{
 				const Coord3D *pos = p->getPosition();
 				const Real psize = p->getSize();
-				if (std::fabsf(pos->x - bcX) > (beX + psize) ||
-					std::fabsf(pos->y - bcY) > (beY + psize) ||
-					std::fabsf(pos->z - bcZ) > (beZ + psize))
+				if (std::fabs(pos->x - bcX) > (beX + psize) ||
+					std::fabs(pos->y - bcY) > (beY + psize) ||
+					std::fabs(pos->z - bcZ) > (beZ + psize))
 				{
 					p->setIsCulled(true);
 					continue;
@@ -294,9 +300,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		{
 			const Coord3D *pos = vp->getPosition();
 			const Real psize = vp->getSize();
-			if (std::fabsf(pos->x - bcX) <= (beX + psize) &&
-				std::fabsf(pos->y - bcY) <= (beY + psize) &&
-				std::fabsf(pos->z - bcZ) <= (beZ + psize))
+			if (std::fabs(pos->x - bcX) <= (beX + psize) &&
+				std::fabs(pos->y - bcY) <= (beY + psize) &&
+				std::fabs(pos->z - bcZ) <= (beZ + psize))
 			{
 				firstVisible = vp;
 				break;
@@ -357,7 +363,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 				const TextureAtlasClass::TextureLocation location = m_textureAtlas->Find_Or_Insert(*texture.Peek(), premultiply);
 				if (cachedEntry != nullptr)
 				{
-					cachedEntry->atlasGeneration = atlasGen;
+					cachedEntry->atlasGeneration = m_textureAtlas->Get_Generation();
 					cachedEntry->atlasPremultiply = premultiply;
 					cachedEntry->atlasLocation = location;
 				}

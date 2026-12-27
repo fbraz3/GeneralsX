@@ -59,6 +59,7 @@ private:
 	void initializeBatch(const ParticleSystem& system, const RefCountPtr<TextureClass>& texture, const ShaderClass& shader);
 	void flushParticleBatch(RenderInfoClass& rinfo, UnsignedInt& pointCount);
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Increase MAX_POINTS_PER_GROUP to 2048 for larger GPU billboard batches.
 	enum { MAX_POINTS_PER_GROUP = 2048, MAX_STREAK_POINTS = 512 };
 
 	RefCountPtr<TextureClass> m_batchTexture;		///< the texture used as the drawing surface for batched particle draws
