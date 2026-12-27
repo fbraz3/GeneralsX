@@ -517,6 +517,11 @@ void SDL3Mouse::setCursor(MouseCursor cursor)
 void SDL3Mouse::draw(void)
 {
 	setCursor(m_currentCursor);
+
+	// GeneralsX @bugfix fullhead 27/12/2026 Draw cursor text and hover tooltips like W3DMouse, SDL only draws the cursor image.
+	drawCursorText();
+	if (m_IsVisible && isCursorInside())
+		drawTooltip();
 }
 
 #ifndef M_PI
