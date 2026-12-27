@@ -310,7 +310,10 @@ FFmpegVideoStream::FFmpegVideoStream(FFmpegFile* file)
 	m_ffmpegFile->setFrameCallback(onFrame);
 	m_ffmpegFile->setUserData(this);
 
-	GeneralsX::Audio::IAudioStream *audioStream = TheAudio ? TheAudio->getVideoAudioStream() : nullptr;
+	// GeneralsX @bugfix fadi-labib 27/12/2026 Leave the shared audio stream alone when this video has no sound.
+	// All videos share one stream. On the Generals Challenge load screen, opening the silent portrait videos threw
+	// away the queued sound of the background movie, so its sound jumped ahead of the picture.
+	GeneralsX::Audio::IAudioStream *audioStream = (TheAudio && m_ffmpegFile->hasAudio()) ? TheAudio->getVideoAudioStream() : nullptr;
 	if (audioStream) {
 		audioStream->reset();
 	}
@@ -336,7 +339,7 @@ FFmpegVideoStream::~FFmpegVideoStream()
 	// GeneralsX @bugfix fbraz3 20/04/2026 Stop and clear queued audio buffers so video audio
 	// does not bleed into gameplay after the loading screen closes the stream.
 	// Issue: https://github.com/fbraz3/GeneralsX/issues/38
-	if (TheAudio) {
+	if (TheAudio && m_ffmpegFile->hasAudio()) {
 		GeneralsX::Audio::IAudioStream *audioStream = TheAudio->getVideoAudioStream();
 		if (audioStream) {
 			audioStream->reset();
