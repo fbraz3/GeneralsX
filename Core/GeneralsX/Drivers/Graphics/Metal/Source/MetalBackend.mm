@@ -3630,7 +3630,11 @@ bool MetalBackend::beginPass(
 				0.0, 0.0, static_cast<double>(pixW), static_cast<double>(pixH), 0.0, 1.0
 			}];
 
-			if (!m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr, 0u, m_impl->selectCombinerVariant(clearBind, true)))
+			// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Fall back to full combiner if specialized clear pipeline creation fails.
+			const uint8_t clearVariant = m_impl->selectCombinerVariant(clearBind, true);
+			if (!m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr, 0u, clearVariant) &&
+				(clearVariant == RHI::kGfxCombinerVariant_Full ||
+				 !m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr, 0u, RHI::kGfxCombinerVariant_Full)))
 			{
 				[m_impl->currentEncoder setScissorRect:MTLScissorRect{ 0u, 0u, pixW, pixH }];
 				m_impl->applyViewportScaled(viewport);

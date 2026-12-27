@@ -298,12 +298,14 @@ GeneralsX received a major rendering, audio, memory, and build-time optimization
 
 ## Verified ShellMap & Fillrate Results — 4-Variant Combiner Fragment Shader Specialization
 > Branch: `perf/metal-combiner-specialization`. Captured on Apple M1 (`Metal`, `2560×1600` fullscreen, Bloom/HDR/FXAA enabled, `-perfStats` CSV telemetry). Eliminating unconditional `discard_fragment()` (preserving Apple Silicon TBDR Early-Z/HSR) and specializing `fast_tex0_mod` / `fast_diffuse` fragment shaders removed GPU fillrate saturation; subsequently ported across **Metal, Vulkan, D3D11, OpenGL 3.3 Core, and WebGPU** via `RHI::selectCombinerVariant()`.
+>
+> **Timing-accounting caveat**: This PR newly records `dispatch_semaphore_wait(inFlightSemaphore)` under `present_ms` (previously lumped into `other_rp`). Consequently, the `render - present` and `other_rp` percentage deltas below include reclassified GPU-wait time, not only reduced CPU/rendering work. Measuring directly comparable rendering-cost reductions requires capturing the baseline with the same timing instrumentation; wall-clock `FPS` and `avg_ms` remain directly comparable.
 
 | Scenario / Metric | Before (Baseline) | **After (Specialized)** | Change |
 |---|---:|---:|---:|
 | **Generals Base ShellMap FPS** (avg / med / min) | `28.83` / `25.71` / `22.70` (`w=3..33`) | **`59.38` / `60.00` / `57.94`** (`w=4..24`) | **`+105.9%` avg (2.06×) / `+133.4%` med** |
 | **Generals Base ShellMap `avg_ms`** (avg / p95) | `35.87` / `43.04 ms` | **`16.84` / `17.18 ms`** | **`−53.1%` avg / `−60.1%` p95** |
-| **Generals Base ShellMap `render - present`** | `27.82 ms` (`p95 36.42 ms`) | **`3.24 ms`** (`p95 3.77 ms`) | **`−88.4%`** |
-| **Generals Base ShellMap `other_rp`** | `24.65 ms` | **`0.79 ms`** | **`−96.8%`** |
+| **Generals Base ShellMap `render - present`**\* | `27.82 ms` (`p95 36.42 ms`) | **`3.24 ms`** (`p95 3.77 ms`) | **`−88.4%`** *(includes reclassified wait)* |
+| **Generals Base ShellMap `other_rp`**\* | `24.65 ms` | **`0.79 ms`** | **`−96.8%`** *(includes reclassified wait)* |
 | **Zero Hour ShellMap FPS** (avg / med / max) | — | **`58.31` / `58.25` / `59.99`** (`w=4..15`) | `r-p = 2.94 ms` |
 | **Zero Hour 8P Gameplay Peak** (`204k–230k` bb/s) | ~`32.5 FPS` under fillrate spikes | **`56.6–58.1 FPS`** (`57.3` avg, `57.16` med overall) | Sustained near-60 FPS at ~4,000 particles/f |

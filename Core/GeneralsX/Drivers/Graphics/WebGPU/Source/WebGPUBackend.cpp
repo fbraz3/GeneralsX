@@ -225,6 +225,43 @@ uint64_t hashFnv1a64(const void *data, size_t bytes, uint64_t seed = 14695981039
 	return h;
 }
 
+// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Hash only descriptor-relevant pipeline fields (no struct padding, excludes dynamic stencilRef).
+uint64_t hashWebGpuPipelineState(const RHI::GfxPipelineState &state)
+{
+	uint64_t h = 14695981039346656037ULL;
+	auto mixByte = [&h](uint8_t v) {
+		h ^= v;
+		h *= 1099511628211ULL;
+	};
+	mixByte(static_cast<uint8_t>(state.topology));
+	mixByte(state.alphaBlendEnable ? 1u : 0u);
+	if (state.alphaBlendEnable)
+	{
+		mixByte(static_cast<uint8_t>(state.srcBlend));
+		mixByte(static_cast<uint8_t>(state.dstBlend));
+		mixByte(static_cast<uint8_t>(state.blendOp));
+	}
+	mixByte(static_cast<uint8_t>(state.colorWriteMask & 0x0fu));
+	mixByte(state.depthTestEnable ? 1u : 0u);
+	mixByte((state.depthTestEnable && state.depthWriteEnable) ? 1u : 0u);
+	if (state.depthTestEnable)
+	{
+		mixByte(static_cast<uint8_t>(state.depthFunc));
+	}
+	mixByte(static_cast<uint8_t>(state.cullMode));
+	mixByte(state.stencilEnable ? 1u : 0u);
+	if (state.stencilEnable)
+	{
+		mixByte(static_cast<uint8_t>(state.stencilFunc));
+		mixByte(static_cast<uint8_t>(state.stencilFail));
+		mixByte(static_cast<uint8_t>(state.stencilDepthFail));
+		mixByte(static_cast<uint8_t>(state.stencilPass));
+		mixByte(static_cast<uint8_t>(state.stencilReadMask & 0xffu));
+		mixByte(static_cast<uint8_t>(state.stencilWriteMask & 0xffu));
+	}
+	return h;
+}
+
 WGPUBlendOperation toWGPUBlendOp(RHI::GfxBlendOp op)
 {
 	switch (op)
@@ -2213,7 +2250,7 @@ WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineStat
 		case RHI::GfxPrimitiveTopology::TriangleList:
 		default:                                       topology = WGPUPrimitiveTopology_TriangleList; break;
 	}
-	uint64_t key = hashFnv1a64(&state, sizeof(state));
+	uint64_t key = hashWebGpuPipelineState(state);
 	key = hashFnv1a64(&m_activeColorFormat, sizeof(m_activeColorFormat), key);
 	key = hashFnv1a64(&m_activeHasDepth, sizeof(m_activeHasDepth), key);
 	key = hashFnv1a64(&m_activeSampleCount, sizeof(m_activeSampleCount), key);
@@ -2686,7 +2723,7 @@ WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	uint8_t instancingMode,
 	uint8_t combinerVariant)
 {
-	uint64_t key = hashFnv1a64(&state, sizeof(state));
+	uint64_t key = hashWebGpuPipelineState(state);
 	key = hashFnv1a64(&instancingMode, sizeof(instancingMode), key);
 	key = hashFnv1a64(&combinerVariant, sizeof(combinerVariant), key);
 	if (instancingMode != 2u)

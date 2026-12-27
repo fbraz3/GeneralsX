@@ -2535,6 +2535,7 @@ struct VulkanBackend::Impl
 			}
 			psMod = psIt->second;
 		}
+		// GeneralsX @performance Mr. Meeseeks 27/12/2026 Select specialized fragment SPIR-V module without discard when eligible.
 		else if (key.combinerVariant == RHI::kGfxCombinerVariant_FastDiffuse && combinerFastDiffuseFragMod)
 		{
 			psMod = combinerFastDiffuseFragMod;
@@ -3047,6 +3048,7 @@ struct VulkanBackend::Impl
 		PipelineKey pkey;
 		pkey.isFfp = isFfp;
 		pkey.instancingMode = instancingMode;
+		// GeneralsX @performance Mr. Meeseeks 27/12/2026 Compute shared combiner variant for pipeline cache key.
 		pkey.combinerVariant = RHI::selectCombinerVariant(bindings, false, false);
 		pkey.customVertexShader = customVertexShader;
 		pkey.customPixelShader = bindings.pixelShader;

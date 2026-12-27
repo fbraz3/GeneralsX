@@ -1162,6 +1162,7 @@ void OpenGLBackend::destroyVertexShader(RHI::VertexShaderHandle handle)
 	m_vertexShaders.erase(it);
 }
 
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Lazily link specialized canonical combiner variant programs.
 GLuint OpenGLBackend::getOrCreateCanonicalVariantProgram(uint8_t combinerVariant, GLint &outFlipYLoc, float *&outLastFlipY)
 {
 	if (combinerVariant == 0u || combinerVariant >= 4u)
@@ -1204,6 +1205,7 @@ GLuint OpenGLBackend::getOrCreateCanonicalVariantProgram(uint8_t combinerVariant
 	return m_shaders.canonicalProgram;
 }
 
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Lazily link specialized FFP combiner variant programs by instancing mode.
 GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode, uint8_t combinerVariant)
 {
 	if (vsHandle == RHI::kInvalidVertexShader && psHandle == RHI::kInvalidPixelShader)
@@ -3024,6 +3026,7 @@ bool OpenGLBackend::drawVertices(
 
 	applyPipelineAndBindings(pipeline, bindings);
 
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Select specialized combiner variant for canonical draws.
 	const uint8_t combinerVariant = RHI::selectCombinerVariant(bindings, m_gammaEnabled, false);
 	GLint progFlipYLoc = m_shaders.canonicalFlipYLoc;
 	float *progLastFlipY = &m_lastCanonicalFlipY;
@@ -3333,6 +3336,7 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		m_gl.VertexAttribDivisor != nullptr &&
 		m_gl.DrawElementsInstancedBaseVertex != nullptr);
 
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Select specialized combiner variant for FFP/instanced draws.
 	const GLuint targetProgram = getOrCreateProgram(
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
@@ -3746,6 +3750,7 @@ bool OpenGLBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
 		m_lastVertexFbH = fbH;
 	}
 
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Select specialized combiner variant for GPU billboard draws.
 	const GLuint targetProgram = getOrCreateProgram(
 		RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
