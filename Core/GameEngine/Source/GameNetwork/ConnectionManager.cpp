@@ -2371,7 +2371,8 @@ Int ConnectionManager::getFileTransferProgress(Int playerID, AsciiString path)
 	{
 		//DEBUG_LOG(("ConnectionManager::getFileTransferProgress(%s): looking at existing transfer of '%s'",
 		//	path.str(), commandIt->second.str()));
-		if (commandIt->second == path)
+		// GeneralsX @bugfix Captain97r 27/12/2026 Match the lowercased lobby path against the original user map directory.
+		if (commandIt->second.compareNoCase(path) == 0)
 		{
 			return s_fileProgressMap[playerID][commandIt->first];
 		}

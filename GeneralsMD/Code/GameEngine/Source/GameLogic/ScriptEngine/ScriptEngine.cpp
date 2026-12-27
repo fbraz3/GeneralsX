@@ -2666,7 +2666,8 @@ void ScriptEngine::init()
 	curTemplate->m_parameters[0] = Parameter::INT;
 	curTemplate->m_numUiStrings = 2;
 	curTemplate->m_uiStrings[0] = "Set max FPS to ";
-	curTemplate->m_uiStrings[1] = ".  (0 sets to default.)";
+	// GeneralsX @bugfix fullhead 27/12/2026 30 and above select the user limit too, see SET_FPS_LIMIT in ScriptActions.cpp.
+	curTemplate->m_uiStrings[1] = ".  (0, or 30 and above, sets to the user limit.)";
 
 	curTemplate = &m_actionTemplates[ScriptAction::DISABLE_SPECIAL_POWER_DISPLAY];
 	curTemplate->m_internalName = "DISABLE_SPECIAL_POWER_DISPLAY";
