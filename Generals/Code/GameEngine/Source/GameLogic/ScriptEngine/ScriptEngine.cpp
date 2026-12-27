@@ -2309,7 +2309,7 @@ void ScriptEngine::init()
 	curTemplate->m_parameters[0] = Parameter::INT;
 	curTemplate->m_numUiStrings = 2;
 	curTemplate->m_uiStrings[0] = "Set max FPS to ";
-	curTemplate->m_uiStrings[1] = ".  (0 sets to default.)";
+	curTemplate->m_uiStrings[1] = ".  (0, or 30 and above, sets to the user limit.)";
 
 	curTemplate = &m_actionTemplates[ScriptAction::DISABLE_SPECIAL_POWER_DISPLAY];
 	curTemplate->m_name = "[Scripting] Special power countdown display -- disable.";
