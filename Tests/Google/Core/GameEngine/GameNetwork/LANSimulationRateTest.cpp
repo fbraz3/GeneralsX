@@ -2,6 +2,7 @@
 #include "Precompiled/PreRTS.h"
 #include <gtest/gtest.h>
 #include <cstring>
+#include <memory>
 
 #include "../Common/FileSystemTestFixture.h"
 #include "Common/GameState.h"
@@ -437,5 +438,33 @@ TEST_F(LANSimulationRate, ExistingGuestFollowsOnlyAValidatedHostDowngrade)
 	EXPECT_EQ(0, guest.starts);
 	guest.receive(start, hostIP);
 	EXPECT_EQ(1, guest.starts);
+}
+
+// GeneralsX @bugfix Captain97r 27/12/2026 Repeated failures on one address must leave space for ordinary discovery.
+TEST_F(LANSimulationRate, FailedRoomDatagramsReleaseTheirQueueSlots)
+{
+	auto transport = std::make_unique<Transport>();
+	constexpr UnsignedInt loopback = 0x7f000001;
+	const UnsignedByte data[] = {1, 2, 3, 4};
+	ASSERT_TRUE(transport->init(loopback, 0));
+	transport->setLatency(false);
+	// A zero destination port makes UDP::Write fail before it sends anything to the network.
+	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	for (Int i = 1; i < MAX_MESSAGES; ++i)
+		ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[0].length, 0);
+	for (Int i = 1; i < MAX_MESSAGES; ++i)
+		EXPECT_EQ(0, transport->m_outBuffer[i].length);
+
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
 }
 } // namespace

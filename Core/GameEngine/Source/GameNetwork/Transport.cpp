@@ -255,9 +255,11 @@ Bool Transport::doSend() {
 			}
 			else
 			{
-				//DEBUG_LOG(("Could not write to socket!!!  Not discarding message!"));
+				// GeneralsX @bugfix Captain97r 27/12/2026 A vanished local address must not fill the shared send queue.
+				// Retry brief failures on the same address. Never resend room controls under another identity.
+				if (m_outSourceIP[i] && ++m_sourceSendFailures[i] >= maxSourceSendAttempts)
+					m_outBuffer[i].length = 0;
 				retval = FALSE;
-				//DEBUG_LOG(("Transport::doSend returning FALSE"));
 			}
 		}
 	}
@@ -433,6 +435,8 @@ Bool Transport::queueSendFrom(UnsignedInt sourceIP, UnsignedInt addr, UnsignedSh
 			m_outBuffer[i].addr = addr;
 			m_outBuffer[i].port = port;
 			m_outSourceIP[i] = sourceIP;
+			// GeneralsX @bugfix Captain97r 27/12/2026 Each new datagram gets its own retry budget.
+			m_sourceSendFailures[i] = 0;
 //			m_outBuffer[i].header.flags = flags;
 //			m_outBuffer[i].header.id = id;
 			m_outBuffer[i].header.magic = GENERALS_MAGIC_NUMBER;

@@ -87,6 +87,9 @@ protected:
 
 	// Queue metadata only. Zero lets the OS choose the source, as for discovery and gameplay.
 	UnsignedInt m_outSourceIP[MAX_MESSAGES]{};
+	// GeneralsX @bugfix Captain97r 27/12/2026 Limit retries for lobby datagrams tied to a specific local address.
+	static constexpr UnsignedByte maxSourceSendAttempts = 3;
+	UnsignedByte m_sourceSendFailures[MAX_MESSAGES]{};
 
 	// Latency insertion and packet loss
 	Bool m_useLatency;
