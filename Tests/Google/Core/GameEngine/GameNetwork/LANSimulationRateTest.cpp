@@ -23,7 +23,7 @@ class LANSimulationRate : public FileSystemTestFixture
 	MultiplayerSettings *previousSettings = TheMultiplayerSettings;
 	PlayerTemplateStore *previousTemplates = ThePlayerTemplateStore;
 	LANAPI *previousLAN = TheLAN;
-	GlobalData data;
+	std::unique_ptr<GlobalData> data;
 	GameState gameState;
 	MapCache maps;
 	MultiplayerSettings settings;
@@ -32,7 +32,8 @@ class LANSimulationRate : public FileSystemTestFixture
 	{
 		// The options parser validates the host's map path using the platform file system.
 		FileSystemTestFixture::SetUp();
-		TheWritableGlobalData = &data;
+		data = std::make_unique<GlobalData>();
+		TheWritableGlobalData = data.get();
 		TheGameState = &gameState;
 		TheMapCache = &maps;
 		TheMultiplayerSettings = &settings;
@@ -40,6 +41,8 @@ class LANSimulationRate : public FileSystemTestFixture
 	}
 	void TearDown() override
 	{
+		// GeneralsX @fix Captain97r 28/12/2026 GlobalData's destructor checks the installed instance in debug builds.
+		data.reset();
 		TheWritableGlobalData = previousData;
 		TheGameState = previousState;
 		TheMapCache = previousMaps;
