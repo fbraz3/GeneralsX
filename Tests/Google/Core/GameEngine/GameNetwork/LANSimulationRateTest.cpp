@@ -160,7 +160,9 @@ public:
 		std::memcpy(incoming.data, &message, incoming.length);
 		m_transport->m_inBuffer[1].length = 0;
 		pollLobby();
-		EXPECT_EQ(0, incoming.length);
+		// GeneralsX @fix Captain97r 28/12/2026 GoogleTest takes references, so copy the packed length first.
+		const Int remaining = incoming.length;
+		EXPECT_EQ(0, remaining);
 	}
 };
 
@@ -489,6 +491,9 @@ class TimedTransport : public Transport
 public:
 	using Transport::sendQueued;
 	using Transport::sourceRetryWindowMs;
+
+	// GeneralsX @fix Captain97r 28/12/2026 Read packed packet lengths by value for the queue assertions.
+	Int queuedLength(Int index) const { return m_outBuffer[index].length; }
 };
 
 TEST_F(LANSimulationRate, FailedRoomDatagramsExpireFromTheirFirstFailure)
@@ -507,21 +512,21 @@ TEST_F(LANSimulationRate, FailedRoomDatagramsExpireFromTheirFirstFailure)
 	constexpr UnsignedInt first = 0u - window / 2;
 	for (Int i = 0; i < 4; ++i)
 		EXPECT_FALSE(transport->sendQueued(first));
-	ASSERT_GT(transport->m_outBuffer[1].length, 0);
+	ASSERT_GT(transport->queuedLength(1), 0);
 	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
 	EXPECT_FALSE(transport->sendQueued(first + window - 1));
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	EXPECT_GT(transport->queuedLength(1), 0);
 	EXPECT_FALSE(transport->sendQueued(first + window));
-	EXPECT_GT(transport->m_outBuffer[0].length, 0);
-	EXPECT_EQ(0, transport->m_outBuffer[1].length);
-	EXPECT_GT(transport->m_outBuffer[2].length, 0);
+	EXPECT_GT(transport->queuedLength(0), 0);
+	EXPECT_EQ(0, transport->queuedLength(1));
+	EXPECT_GT(transport->queuedLength(2), 0);
 
 	// Reusing the expired slot starts a fresh window independent of the other packet.
 	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
 	EXPECT_FALSE(transport->sendQueued(first + window));
 	EXPECT_FALSE(transport->sendQueued(first + 2 * window - 1));
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
-	EXPECT_EQ(0, transport->m_outBuffer[2].length);
+	EXPECT_GT(transport->queuedLength(1), 0);
+	EXPECT_EQ(0, transport->queuedLength(2));
 }
 
 TEST_F(LANSimulationRate, PendingRoomRetriesLeaveSpaceForDiscovery)
