@@ -60,6 +60,8 @@ public:
 	// Mouse interface
 	virtual void setCursor(MouseCursor cursor);
 	virtual void setVisibility(Bool visible);
+	// GeneralsX @bugfix fullhead 27/12/2026 Report the requested visibility, the base flag always stays TRUE on SDL3.
+	virtual Bool getVisibility() override { return m_IsVisible; }
 	virtual void loseFocus();
 	virtual void regainFocus();
 
