@@ -266,4 +266,30 @@ GeneralsX received a major rendering, audio, memory, and build-time optimization
 - **Unit tests**: `graphics_driver_test` **`37/37 PASSED`** (macOS native, 35 ms).
 - **Dual-game builds**: `z_generals` (`GeneralsXZH`) and `g_generals` (`GeneralsX`) built cleanly with ThinLTO.
 - **Headless WebGPU WASM replay (`macos_2p_vanilla_map.rep`, full `24:39` match)**: **`REPLAY_CRC_CHECKPOINT frame=100 inGame=0x318EE459 replay=0x318EE459`**, **`REPLAY_CRC_VERIFIED comparisons=443` (`0` Out of Sync)**, **`51.28 s`** wall time (`42 s` sim).
-- **Gate outcomes**: **Wave 6.2** (Metal parallel command encoding) and **Wave 7.3** (multi-threaded CPU simulation) confirmed **NO-GO** based on measured M1 data; **Wave 6.1** (Rigid Mesh Instancing) deferred to a dedicated follow-up PR.
+- **Gate outcomes**: **Wave 6.2** (Metal parallel command encoding) and **Wave 7.3** (multi-threaded CPU simulation) confirmed **NO-GO** based on measured M1 data; **Wave 6.1** (Hardware Rigid Mesh Instancing) and **Wave 6.3** (GPU Billboard Particles, LSD Radix Sort & Decal Staging) are documented below.
+
+---
+
+## Verified Late-Game 8P Results — Hardware Rigid Instancing & GPU Billboard Particles (Waves 6.1 & 6.3)
+> Branch: `perf/plan-023-wave6-1-instancing`. Captured on Apple M1 (`Metal`, `macos-vulkan` RelWithDebInfo + ThinLTO, unit-packed 8P savegame, `-perfStats` CSV telemetry). Matched gameplay prefix `n=457` windows; full post-fix dataset `n=486` windows for overall p95/max.
+
+| Metric | Wave 6.1 OFF (baseline) | Wave 6.1 ON (pre-W6.3) | **Wave 6.1 + 6.3 ON (post `worldView` fix)** | Total Change vs OFF |
+|---|---:|---:|---:|---:|
+| **FPS** (avg / med / max) | `56.10` / `56.32` / `58.60` | `55.91` / `56.42` / `58.50` | **`56.48` / `56.97` / `58.96`** (`56.57` overall) | **`+0.7%` avg / `+1.2%` med** |
+| **`render - present`** (avg / p95 / max) | `2.527` / `3.541` / `9.334 ms` | `2.515` / `3.524` / `10.295 ms` | **`2.461` / `3.377` / `8.426 ms`** | **`−2.6%` avg / `−4.6%` p95 / `−9.7%` max** |
+| **`draws / frame`** (avg / med / max) | `576.6` / `580.8` / `2,382.6` | `459.5` / `439.8` / `1,839.5` | **`477.7` / `445.8` / `1,774.2`** | **`−17.2%` avg / `−23.2%` med / `−25.5%` max** |
+| **`vu_rebuilds / frame`** (avg / med / max) | `323.4` / `328.6` / `850.1` | `181.5` / `169.9` / `646.6` | **`187.2` / `179.2` / `400.9`** | **`−42.1%` avg / `−45.5%` med / `−52.8%` max** |
+| **`rigid_render_ms`** (avg / p95 / max) | `0.320` / `0.553` / `0.718 ms` | `0.271` / `0.451` / `6.816 ms` | **`0.259` / `0.422` / `0.611 ms`** | **`−19.3%` avg / `−23.7%` p95** |
+| **`particles_ms`** (avg / med / max) | `0.173` / `0.123` / `1.032 ms` | `0.165` / `0.114` / `0.943 ms` | **`0.136` / `0.091` / `0.822 ms`** | **`−21.6%` avg / `−26.1%` med / `−20.3%` max** |
+| **`sorting_ms`** (avg / med / max) | `0.127` / `0.073` / `1.309 ms` | `0.143` / `0.087` / `1.218 ms` | **`0.074` / `0.040` / `0.946 ms`** | **`−42.0%` avg / `−45.2%` med** (`−48.2%` vs W6.1) |
+| **`part + sort`** (avg / med / max) | `0.301` / `0.206` / `2.275 ms` | `0.308` / `0.201` / `2.067 ms` | **`0.210` / `0.138` / `1.768 ms`** | **`−30.2%` avg / `−33.3%` med / `−22.3%` max** |
+| **`proj_shadow_ms`** (p95 / max) | `0.232` / `0.472 ms` | `0.206` / `6.855 ms` | **`0.178` / `0.271 ms`** | **`−23.3%` p95 / `−42.6%` max** |
+| **GPU Instancing throughput** (avg / peak) | — | `38.1` d / `153.3` inst (`449.3` max) | **`56.0` draws / `229.8` inst (`474.8` max)** | Active on rigid opaque meshes |
+| **GPU Billboard throughput** (avg / peak) | — | — | **`23.3` draws / `756.9` particles (`4,239.7` max)** | Active on camera-facing particles |
+
+### Validation & Depth Parity Fix
+- **Root cause of diagonal building z-fighting**: `ShroudTextureShader` renders a second pass over buildings with `D3DCMP_EQUAL` via `ffp_vs` (`u_vs.worldView * pos`), which diverged by ±1–4 ULP from Wave 6.1 `ffp_instanced_vs` (`u_vs.view * (instWorld * pos)`).
+- **Zero-cost fix**: Removed `[[invariant]]` / `invariant` / `@invariant` qualifiers (which regressed Apple Silicon Metal vertex performance), restored `ffp_vs` to its 2-matmul fast path, and CPU-premultiplied `instWorld * viewMatrix` via `multiplyMatrices()` inside `D3D8Device::drawIndexedInstanced()` across all 5 backends (with clip-plane and non-affine view fallbacks).
+- **Unit tests**: `graphics_driver_test` **`39/39 PASSED`** (macOS native, including bit-exact `worldView` premultiplication and `D3DRS_CLIPPLANEENABLE` fallback tests).
+- **Cross-backend builds**: Dual-game `z_generals` + `g_generals` ThinLTO clean (macOS), Vulkan/OpenGL syntax check clean (`VK_RC=0`, `GL_RC=0`, `glslc` SPIR-V regenerated), WebGPU WASM `z_generals` clean build (`443/443` CRC verified, **`0` Out of Sync**).
+- **Visual & FPS verification**: Zero diagonal z-fighting artifacts on both Generals base and Zero Hour with full gameplay FPS restored.
