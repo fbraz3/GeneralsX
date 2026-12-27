@@ -45,6 +45,8 @@
 #include "Common/Debug.h"
 #include "Common/OptionPreferences.h"
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
+#include "BuildVersion.h"
+#include "GeneratedVersion.h"
 #include "Platform/PlatformInput.h"
 #include "Platform/PlatformWindow.h"
 #include "GraphicsDriver/GraphicsDriver.h"
@@ -131,6 +133,10 @@ int main(int argc, char* argv[])
 		// GameEngine::init() calls updateWindowTitle() which uses TheVersion
 		// Must be created before GameMain() to avoid nullptr dereference
 		TheVersion = NEW Version;
+		// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Populate TheVersion from generated version headers to match WinMain.cpp (issue #528).
+		TheVersion->setVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_BUILDNUM, VERSION_LOCALBUILDNUM,
+			AsciiString(VERSION_BUILDUSER), AsciiString(VERSION_BUILDLOC),
+			AsciiString(__TIME__), AsciiString(__DATE__));
 
 		// Parse command line (CommandLine class handles argc/argv internally)
 		// TheSuperHackers @build felipebraz 10/02/2026 Phase 1.5
