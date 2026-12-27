@@ -483,31 +483,62 @@ TEST_F(LANSimulationRate, ExistingGuestFollowsOnlyAValidatedHostDowngrade)
 	EXPECT_EQ(1, guest.starts);
 }
 
-// GeneralsX @bugfix Captain97r 27/12/2026 Repeated failures on one address must leave space for ordinary discovery.
-TEST_F(LANSimulationRate, FailedRoomDatagramsReleaseTheirQueueSlots)
+// GeneralsX @bugfix Captain97r 28/12/2026 Exercise the real send loop at deterministic times without sleeping.
+class TimedTransport : public Transport
+{
+public:
+	using Transport::sendQueued;
+	using Transport::sourceRetryWindowMs;
+};
+
+TEST_F(LANSimulationRate, FailedRoomDatagramsExpireFromTheirFirstFailure)
+{
+	auto transport = std::make_unique<TimedTransport>();
+	constexpr UnsignedInt loopback = 0x7f000001;
+	const UnsignedByte data[] = {1, 2, 3, 4};
+	ASSERT_TRUE(transport->init(loopback, 0));
+	transport->setLatency(false);
+	// A zero destination port makes UDP::Write fail without sending anything to the network.
+	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+
+	// Cross the clock rollover. Extra sends cannot exhaust or extend the retry window.
+	constexpr UnsignedInt window = TimedTransport::sourceRetryWindowMs;
+	constexpr UnsignedInt first = 0u - window / 2;
+	for (Int i = 0; i < 4; ++i)
+		EXPECT_FALSE(transport->sendQueued(first));
+	ASSERT_GT(transport->m_outBuffer[1].length, 0);
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->sendQueued(first + window - 1));
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	EXPECT_FALSE(transport->sendQueued(first + window));
+	EXPECT_GT(transport->m_outBuffer[0].length, 0);
+	EXPECT_EQ(0, transport->m_outBuffer[1].length);
+	EXPECT_GT(transport->m_outBuffer[2].length, 0);
+
+	// Reusing the expired slot starts a fresh window independent of the other packet.
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->sendQueued(first + window));
+	EXPECT_FALSE(transport->sendQueued(first + 2 * window - 1));
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	EXPECT_EQ(0, transport->m_outBuffer[2].length);
+}
+
+TEST_F(LANSimulationRate, PendingRoomRetriesLeaveSpaceForDiscovery)
 {
 	auto transport = std::make_unique<Transport>();
 	constexpr UnsignedInt loopback = 0x7f000001;
 	const UnsignedByte data[] = {1, 2, 3, 4};
 	ASSERT_TRUE(transport->init(loopback, 0));
 	transport->setLatency(false);
-	// A zero destination port makes UDP::Write fail before it sends anything to the network.
-	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
-	for (Int i = 1; i < MAX_MESSAGES; ++i)
-		ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
-
+	Int queued = 0;
+	while (queued < MAX_MESSAGES && transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)))
+		++queued;
+	ASSERT_GT(queued, 0);
+	ASSERT_LT(queued, MAX_MESSAGES);
 	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
-	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
-	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[0].length, 0);
-	for (Int i = 1; i < MAX_MESSAGES; ++i)
-		EXPECT_EQ(0, transport->m_outBuffer[i].length);
-
-	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
-	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
-	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	for (Int i = queued; i < MAX_MESSAGES; ++i)
+		ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->queueSend(loopback, 0, data, sizeof(data)));
 }
 } // namespace
