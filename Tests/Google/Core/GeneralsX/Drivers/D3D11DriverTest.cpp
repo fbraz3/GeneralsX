@@ -616,6 +616,23 @@ TEST(D3D11DriverTest, ProvidesFfpBillboardVertexShaderHlsl)
 	EXPECT_EQ(std::strstr(source, ".bgra"), nullptr);
 }
 
+TEST(D3D11DriverTest, ProvidesSpecializedCombinerPixelShadersHlsl)
+{
+	const char *noDiscard = GeneralsX::Graphics::D3D11::getCombinerNoDiscardPixelShaderHlsl();
+	ASSERT_NE(noDiscard, nullptr);
+	EXPECT_NE(std::strstr(noDiscard, "SAGE_DISABLE_ALPHA_TEST"), nullptr);
+
+	const char *fastTex0 = GeneralsX::Graphics::D3D11::getCombinerFastTex0ModPixelShaderHlsl();
+	ASSERT_NE(fastTex0, nullptr);
+	EXPECT_NE(std::strstr(fastTex0, "u_tex0.Sample"), nullptr);
+	EXPECT_EQ(std::strstr(fastTex0, "discard"), nullptr);
+
+	const char *fastDiff = GeneralsX::Graphics::D3D11::getCombinerFastDiffusePixelShaderHlsl();
+	ASSERT_NE(fastDiff, nullptr);
+	EXPECT_EQ(std::strstr(fastDiff, "u_tex0"), nullptr);
+	EXPECT_EQ(std::strstr(fastDiff, "discard"), nullptr);
+}
+
 #endif // SAGE_GFX_D3D11
 
 } // namespace

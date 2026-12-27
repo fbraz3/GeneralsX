@@ -101,6 +101,10 @@ SpirvBytecodeView getFfpVertSpirv();
 SpirvBytecodeView getFfpInstancedVertSpirv();
 SpirvBytecodeView getFfpBillboardVertSpirv();
 SpirvBytecodeView getCombinerFragSpirv();
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Specialized fragment SPIR-V modules without discard.
+SpirvBytecodeView getCombinerNoDiscardFragSpirv();
+SpirvBytecodeView getCombinerFastTex0ModFragSpirv();
+SpirvBytecodeView getCombinerFastDiffuseFragSpirv();
 
 struct alignas(16) VulkanCustomVsUniformBlock
 {

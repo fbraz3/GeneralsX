@@ -1162,12 +1162,88 @@ void OpenGLBackend::destroyVertexShader(RHI::VertexShaderHandle handle)
 	m_vertexShaders.erase(it);
 }
 
-GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode)
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Lazily link specialized canonical combiner variant programs.
+GLuint OpenGLBackend::getOrCreateCanonicalVariantProgram(uint8_t combinerVariant, GLint &outFlipYLoc, float *&outLastFlipY)
+{
+	if (combinerVariant == 0u || combinerVariant >= 4u)
+	{
+		outFlipYLoc = m_shaders.canonicalFlipYLoc;
+		outLastFlipY = &m_lastCanonicalFlipY;
+		return m_shaders.canonicalProgram;
+	}
+	if (!m_shaders.canonicalVariantAttempted[combinerVariant])
+	{
+		m_shaders.canonicalVariantAttempted[combinerVariant] = true;
+		GLuint frag = 0u;
+		if (combinerVariant == RHI::kGfxCombinerVariant_NoDiscard) frag = m_shaders.combinerNoDiscardFrag;
+		else if (combinerVariant == RHI::kGfxCombinerVariant_FastTex0Mod) frag = m_shaders.combinerFastTex0ModFrag;
+		else if (combinerVariant == RHI::kGfxCombinerVariant_FastDiffuse) frag = m_shaders.combinerFastDiffuseFrag;
+		if (frag && m_shaders.canonicalVert)
+		{
+			std::string err;
+			const GLuint linked = linkGLProgramPair(m_gl, m_shaders.canonicalVert, frag, "CanonicalVariantProgram", err);
+			if (linked)
+			{
+				m_shaders.canonicalVariantPrograms[combinerVariant] = linked;
+				m_shaders.canonicalVariantFlipYLoc[combinerVariant] = m_gl.GetUniformLocation(linked, "u_flipY");
+			}
+			else
+			{
+				fprintf(stderr, "WARNING: OpenGLBackend canonical variant %u link failed: %s\n", static_cast<unsigned>(combinerVariant), err.c_str());
+				fflush(stderr);
+			}
+		}
+	}
+	if (m_shaders.canonicalVariantPrograms[combinerVariant])
+	{
+		outFlipYLoc = m_shaders.canonicalVariantFlipYLoc[combinerVariant];
+		outLastFlipY = &m_lastCanonicalVariantFlipY[combinerVariant];
+		return m_shaders.canonicalVariantPrograms[combinerVariant];
+	}
+	outFlipYLoc = m_shaders.canonicalFlipYLoc;
+	outLastFlipY = &m_lastCanonicalFlipY;
+	return m_shaders.canonicalProgram;
+}
+
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Lazily link specialized FFP combiner variant programs by instancing mode.
+GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode, uint8_t combinerVariant)
 {
 	if (vsHandle == RHI::kInvalidVertexShader && psHandle == RHI::kInvalidPixelShader)
 	{
-		if (instancingMode == 2u) return m_shaders.ffpBillboardProgram;
-		return (instancingMode == 1u) ? m_shaders.ffpInstancedProgram : m_shaders.ffpProgram;
+		const uint8_t mode = instancingMode < 3u ? instancingMode : 0u;
+		const uint8_t variant = combinerVariant < 4u ? combinerVariant : 0u;
+		const GLuint baseProg = (mode == 2u) ? m_shaders.ffpBillboardProgram
+			: ((mode == 1u) ? m_shaders.ffpInstancedProgram : m_shaders.ffpProgram);
+		if (variant == 0u)
+		{
+			return baseProg;
+		}
+		if (!m_shaders.ffpVariantAttempted[mode][variant])
+		{
+			m_shaders.ffpVariantAttempted[mode][variant] = true;
+			GLuint vert = (mode == 2u) ? m_shaders.ffpBillboardVert
+				: ((mode == 1u) ? m_shaders.ffpInstancedVert : m_shaders.ffpVert);
+			GLuint frag = 0u;
+			if (variant == RHI::kGfxCombinerVariant_NoDiscard) frag = m_shaders.combinerNoDiscardFrag;
+			else if (variant == RHI::kGfxCombinerVariant_FastTex0Mod) frag = m_shaders.combinerFastTex0ModFrag;
+			else if (variant == RHI::kGfxCombinerVariant_FastDiffuse) frag = m_shaders.combinerFastDiffuseFrag;
+			if (vert && frag)
+			{
+				std::string err;
+				const GLuint linked = linkGLProgramPair(m_gl, vert, frag, "FfpVariantProgram", err);
+				if (linked)
+				{
+					m_shaders.ffpVariantPrograms[mode][variant] = linked;
+				}
+				else
+				{
+					fprintf(stderr, "WARNING: OpenGLBackend ffp variant (mode=%u, variant=%u) link failed: %s\n",
+						static_cast<unsigned>(mode), static_cast<unsigned>(variant), err.c_str());
+					fflush(stderr);
+				}
+			}
+		}
+		return m_shaders.ffpVariantPrograms[mode][variant] ? m_shaders.ffpVariantPrograms[mode][variant] : baseProg;
 	}
 
 	RHI::VertexShaderHandle keyVs = vsHandle;
@@ -2274,6 +2350,10 @@ void OpenGLBackend::resetStateCache()
 	m_boundCustomVsHandle = RHI::kInvalidVertexShader;
 	m_boundCustomStride = 0u;
 	m_lastCanonicalFlipY = 0.0f;
+	for (float &v : m_lastCanonicalVariantFlipY)
+	{
+		v = 0.0f;
+	}
 	m_hasLastCombinerBlock = false;
 	m_lastCombinerVersion = 0u;
 	m_lastCombinerGamma = false;
@@ -2946,7 +3026,11 @@ bool OpenGLBackend::drawVertices(
 
 	applyPipelineAndBindings(pipeline, bindings);
 
-	GLuint prog = m_shaders.canonicalProgram;
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Select specialized combiner variant for canonical draws.
+	const uint8_t combinerVariant = RHI::selectCombinerVariant(bindings, m_gammaEnabled, false);
+	GLint progFlipYLoc = m_shaders.canonicalFlipYLoc;
+	float *progLastFlipY = &m_lastCanonicalFlipY;
+	GLuint prog = getOrCreateCanonicalVariantProgram(combinerVariant, progFlipYLoc, progLastFlipY);
 	GLCustomProgramEntry *customProgEntry = nullptr;
 	if (bindings.pixelShader != RHI::kInvalidPixelShader)
 	{
@@ -2981,15 +3065,18 @@ bool OpenGLBackend::drawVertices(
 		m_boundProgram = prog;
 	}
 	const float wantedFlipY = m_activeOffscreen ? -1.0f : 1.0f;
-	if (prog == m_shaders.canonicalProgram && m_shaders.canonicalFlipYLoc >= 0 && m_lastCanonicalFlipY != wantedFlipY)
+	if (customProgEntry)
 	{
-		m_gl.Uniform1f(m_shaders.canonicalFlipYLoc, wantedFlipY);
-		m_lastCanonicalFlipY = wantedFlipY;
+		if (customProgEntry->flipYLoc >= 0 && customProgEntry->lastFlipY != wantedFlipY)
+		{
+			m_gl.Uniform1f(customProgEntry->flipYLoc, wantedFlipY);
+			customProgEntry->lastFlipY = wantedFlipY;
+		}
 	}
-	else if (customProgEntry && customProgEntry->flipYLoc >= 0 && customProgEntry->lastFlipY != wantedFlipY)
+	else if (progFlipYLoc >= 0 && progLastFlipY && *progLastFlipY != wantedFlipY)
 	{
-		m_gl.Uniform1f(customProgEntry->flipYLoc, wantedFlipY);
-		customProgEntry->lastFlipY = wantedFlipY;
+		m_gl.Uniform1f(progFlipYLoc, wantedFlipY);
+		*progLastFlipY = wantedFlipY;
 	}
 
 	if (m_boundVAO != m_canonicalVAO)
@@ -3249,10 +3336,12 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		m_gl.VertexAttribDivisor != nullptr &&
 		m_gl.DrawElementsInstancedBaseVertex != nullptr);
 
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Select specialized combiner variant for FFP/instanced draws.
 	const GLuint targetProgram = getOrCreateProgram(
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
-		instanced ? 1u : 0u);
+		instanced ? 1u : 0u,
+		RHI::selectCombinerVariant(draw.bindings, m_gammaEnabled, false));
 	if (m_boundProgram != targetProgram)
 	{
 		m_gl.UseProgram(targetProgram);
@@ -3661,7 +3750,12 @@ bool OpenGLBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
 		m_lastVertexFbH = fbH;
 	}
 
-	const GLuint targetProgram = getOrCreateProgram(RHI::kInvalidVertexShader, draw.bindings.pixelShader, 2u);
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Select specialized combiner variant for GPU billboard draws.
+	const GLuint targetProgram = getOrCreateProgram(
+		RHI::kInvalidVertexShader,
+		draw.bindings.pixelShader,
+		2u,
+		RHI::selectCombinerVariant(draw.bindings, m_gammaEnabled, false));
 	if (m_boundProgram != targetProgram)
 	{
 		m_gl.UseProgram(targetProgram);

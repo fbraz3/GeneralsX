@@ -380,6 +380,57 @@ struct GfxDrawBindings
 	uint32_t combinerVersion = 0u;
 };
 
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Specialized combiner fragment shader variants to preserve Early-Z/HSR and cut fillrate.
+enum GfxCombinerVariant : uint8_t
+{
+	kGfxCombinerVariant_Full        = 0u, // Full combiner + alpha-test discard
+	kGfxCombinerVariant_NoDiscard   = 1u, // Full combiner, no discard
+	kGfxCombinerVariant_FastTex0Mod = 2u, // Single tex0 * diffuse + fog, no discard
+	kGfxCombinerVariant_FastDiffuse = 3u  // Diffuse + fog only, 0 texture fetches, no discard
+};
+
+inline uint8_t selectCombinerVariant(
+	const GfxDrawBindings &bindings,
+	bool useGamma = false,
+	bool checkBorderSampler = false)
+{
+	if (bindings.pixelShader != kInvalidPixelShader)
+	{
+		return kGfxCombinerVariant_Full;
+	}
+	const GfxCombinerUniforms &u = bindings.uniforms;
+	if (u.alphaTestEnable != 0u)
+	{
+		return kGfxCombinerVariant_Full;
+	}
+	if (!useGamma && u.pixelShaderMode == 0u && u.specularEnable == 0u && u.colorOp1 == 1u)
+	{
+		auto isDiffuseOrCurrent = [](uint32_t a) { return a == 0u || a == 1u; };
+		auto isTexModDiffuse = [&isDiffuseOrCurrent](uint32_t op, uint32_t a1, uint32_t a2) {
+			return op == 4u && ((a1 == 2u && isDiffuseOrCurrent(a2)) || (isDiffuseOrCurrent(a1) && a2 == 2u));
+		};
+		auto isDiffuseOnly = [&isDiffuseOrCurrent](uint32_t op, uint32_t a1, uint32_t a2) {
+			return op == 1u || (op == 2u && isDiffuseOrCurrent(a1)) || (op == 3u && isDiffuseOrCurrent(a2));
+		};
+		if (isDiffuseOnly(u.colorOp0, u.colorArg10, u.colorArg20) &&
+			isDiffuseOnly(u.alphaOp0, u.alphaArg10, u.alphaArg20))
+		{
+			return kGfxCombinerVariant_FastDiffuse;
+		}
+		const bool noProjOrBorder0 = ((bindings.texTransformFlags[0] & 0x100u) == 0u) &&
+			(!checkBorderSampler ||
+				(bindings.samplers[0].addressU != GfxAddressMode::Border &&
+				 bindings.samplers[0].addressV != GfxAddressMode::Border));
+		if (noProjOrBorder0 &&
+			isTexModDiffuse(u.colorOp0, u.colorArg10, u.colorArg20) &&
+			isTexModDiffuse(u.alphaOp0, u.alphaArg10, u.alphaArg20))
+		{
+			return kGfxCombinerVariant_FastTex0Mod;
+		}
+	}
+	return kGfxCombinerVariant_NoDiscard;
+}
+
 struct GfxRenderTargetBinding
 {
 	TextureHandle colorTexture = kInvalidTexture;

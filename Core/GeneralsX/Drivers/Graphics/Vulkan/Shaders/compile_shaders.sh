@@ -22,6 +22,9 @@ glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/ffp.vert" -o "${TMP_DIR}/ffp.vert
 glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/ffp_instanced.vert" -o "${TMP_DIR}/ffp_instanced.vert.spv"
 glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/ffp_billboard.vert" -o "${TMP_DIR}/ffp_billboard.vert.spv"
 glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/combiner.frag" -o "${TMP_DIR}/combiner.frag.spv"
+glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/combiner_no_discard.frag" -o "${TMP_DIR}/combiner_no_discard.frag.spv"
+glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/combiner_fast_tex0_mod.frag" -o "${TMP_DIR}/combiner_fast_tex0_mod.frag.spv"
+glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/combiner_fast_diffuse.frag" -o "${TMP_DIR}/combiner_fast_diffuse.frag.spv"
 
 python3 - "${TMP_DIR}" "${VULKAN_CPP}" << 'PYEOF'
 import pathlib
@@ -55,6 +58,9 @@ text = replace_array(text, "kFfpVertSpirv", tmp_dir / "ffp.vert.spv")
 text = replace_array(text, "kFfpInstancedVertSpirv", tmp_dir / "ffp_instanced.vert.spv")
 text = replace_array(text, "kFfpBillboardVertSpirv", tmp_dir / "ffp_billboard.vert.spv")
 text = replace_array(text, "kCombinerFragSpirv", tmp_dir / "combiner.frag.spv")
+text = replace_array(text, "kCombinerNoDiscardFragSpirv", tmp_dir / "combiner_no_discard.frag.spv")
+text = replace_array(text, "kCombinerFastTex0ModFragSpirv", tmp_dir / "combiner_fast_tex0_mod.frag.spv")
+text = replace_array(text, "kCombinerFastDiffuseFragSpirv", tmp_dir / "combiner_fast_diffuse.frag.spv")
 cpp_path.write_text(text, encoding="utf-8")
 print(f"Updated embedded SPIR-V arrays in {cpp_path}")
 PYEOF

@@ -80,6 +80,7 @@ struct PipelineKey
 {
 	bool isFfp = false;
 	uint8_t instancingMode = 0u; // 0=none, 1=rigid, 2=billboard
+	uint8_t combinerVariant = 0u; // 0=combiner_fs, 1=no_discard, 2=fast_tex0_mod, 3=fast_diffuse
 	uint32_t colorFormat = 0u;
 	uint32_t depthFormat = 0u;
 	uint8_t sampleCount = 1u;
@@ -96,6 +97,7 @@ struct PipelineKey
 	{
 		if (isFfp != other.isFfp ||
 			instancingMode != other.instancingMode ||
+			combinerVariant != other.combinerVariant ||
 			colorFormat != other.colorFormat ||
 			depthFormat != other.depthFormat ||
 			sampleCount != other.sampleCount ||
@@ -144,6 +146,7 @@ struct PipelineKeyHash
 		};
 		mix(key.isFfp ? 1ull : 0ull);
 		mix(key.instancingMode);
+		mix(key.combinerVariant);
 		mix(key.colorFormat);
 		mix(key.depthFormat);
 		mix(key.sampleCount);
@@ -524,6 +527,9 @@ struct MetalBackend::Impl
 	id<MTLFunction> ffpInstancedVS = nil;
 	id<MTLFunction> ffpBillboardVS = nil;
 	id<MTLFunction> combinerFS = nil;
+	id<MTLFunction> combinerNoDiscardFS = nil;
+	id<MTLFunction> combinerFastTex0ModFS = nil;
+	id<MTLFunction> combinerFastDiffuseFS = nil;
 
 	id<MTLTexture> whiteTexture = nil;
 	id<MTLTexture> gammaTexture = nil;
@@ -1012,6 +1018,18 @@ struct MetalBackend::Impl
 				const auto psIt = pixelShaders.find(key.pixelShader);
 				desc.fragmentFunction = (psIt != pixelShaders.end() && psIt->second.function) ? psIt->second.function : combinerFS;
 			}
+			else if (key.combinerVariant == 3u && combinerFastDiffuseFS)
+			{
+				desc.fragmentFunction = combinerFastDiffuseFS;
+			}
+			else if (key.combinerVariant == 2u && combinerFastTex0ModFS)
+			{
+				desc.fragmentFunction = combinerFastTex0ModFS;
+			}
+			else if (key.combinerVariant == 1u && combinerNoDiscardFS)
+			{
+				desc.fragmentFunction = combinerNoDiscardFS;
+			}
 			else
 			{
 				desc.fragmentFunction = combinerFS;
@@ -1179,17 +1197,24 @@ struct MetalBackend::Impl
 		}
 	}
 
+	uint8_t selectCombinerVariant(const RHI::GfxDrawBindings &bindings, bool forceGammaDisable = false) const
+	{
+		return RHI::selectCombinerVariant(bindings, gammaEnabled && !forceGammaDisable, true);
+	}
+
 	PipelineKey makePipelineKey(
 		bool isFfp,
 		const RHI::GfxPipelineState &pipeline,
 		RHI::VertexShaderHandle vsHandle,
 		RHI::PixelShaderHandle psHandle,
 		const RHI::GfxVertexLayout *vertexLayout,
-		uint8_t instancingMode = 0u) const
+		uint8_t instancingMode = 0u,
+		uint8_t combinerVariant = 0u) const
 	{
 		PipelineKey key;
 		key.isFfp = isFfp;
 		key.instancingMode = instancingMode;
+		key.combinerVariant = combinerVariant;
 		key.colorFormat = static_cast<uint32_t>(activeColorFormat);
 		key.depthFormat = static_cast<uint32_t>(activeDepthFormat);
 		key.sampleCount = activeSampleCount;
@@ -1221,9 +1246,10 @@ struct MetalBackend::Impl
 		RHI::VertexShaderHandle vsHandle,
 		RHI::PixelShaderHandle psHandle,
 		const RHI::GfxVertexLayout *vertexLayout,
-		uint8_t instancingMode = 0u)
+		uint8_t instancingMode = 0u,
+		uint8_t combinerVariant = 0u)
 	{
-		const PipelineKey key = makePipelineKey(isFfp, pipeline, vsHandle, psHandle, vertexLayout, instancingMode);
+		const PipelineKey key = makePipelineKey(isFfp, pipeline, vsHandle, psHandle, vertexLayout, instancingMode, combinerVariant);
 		if (hasLastPipelineKey && boundPipeline && key == lastPipelineKey)
 		{
 			return true;
@@ -1889,7 +1915,11 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		m_impl->ffpInstancedVS = [m_impl->shaderLibrary newFunctionWithName:@"ffp_instanced_vs"];
 		m_impl->ffpBillboardVS = [m_impl->shaderLibrary newFunctionWithName:@"ffp_billboard_vs"];
 		m_impl->combinerFS = [m_impl->shaderLibrary newFunctionWithName:@"combiner_fs"];
-		if (!m_impl->canonicalVS || !m_impl->ffpVS || !m_impl->ffpInstancedVS || !m_impl->ffpBillboardVS || !m_impl->combinerFS)
+		m_impl->combinerNoDiscardFS = [m_impl->shaderLibrary newFunctionWithName:@"combiner_no_discard_fs"];
+		m_impl->combinerFastTex0ModFS = [m_impl->shaderLibrary newFunctionWithName:@"combiner_fast_tex0_mod_fs"];
+		m_impl->combinerFastDiffuseFS = [m_impl->shaderLibrary newFunctionWithName:@"combiner_fast_diffuse_fs"];
+		if (!m_impl->canonicalVS || !m_impl->ffpVS || !m_impl->ffpInstancedVS || !m_impl->ffpBillboardVS ||
+			!m_impl->combinerFS || !m_impl->combinerNoDiscardFS || !m_impl->combinerFastTex0ModFS || !m_impl->combinerFastDiffuseFS)
 		{
 			m_impl->setError("Missing expected Metal shader entry points");
 			fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
@@ -2043,6 +2073,9 @@ void MetalBackend::destroyDevice()
 		m_impl->mainDepthH = 0u;
 		m_impl->whiteTexture = nil;
 		m_impl->gammaTexture = nil;
+		m_impl->combinerFastDiffuseFS = nil;
+		m_impl->combinerFastTex0ModFS = nil;
+		m_impl->combinerNoDiscardFS = nil;
 		m_impl->combinerFS = nil;
 		m_impl->ffpBillboardVS = nil;
 		m_impl->ffpInstancedVS = nil;
@@ -3304,7 +3337,11 @@ bool MetalBackend::beginPass(
 		bool acquiredSemThisCall = false;
 		if (!m_impl->frameStarted)
 		{
-			dispatch_semaphore_wait(m_impl->inFlightSemaphore, DISPATCH_TIME_FOREVER);
+			{
+				// GeneralsX @performance Mr. Meeseeks 26/12/2026 Attribute GPU in-flight semaphore wait to present_ms (matching Vulkan vkWaitForFences).
+				GeneralsX::Diagnostics::PerfStats::ScopedTimer semTimer(&GeneralsX::Diagnostics::PerfStats::addPresentUs);
+				dispatch_semaphore_wait(m_impl->inFlightSemaphore, DISPATCH_TIME_FOREVER);
+			}
 			acquiredSemThisCall = true;
 			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
 			ring.uniformOffset = 0u;
@@ -3593,7 +3630,11 @@ bool MetalBackend::beginPass(
 				0.0, 0.0, static_cast<double>(pixW), static_cast<double>(pixH), 0.0, 1.0
 			}];
 
-			if (!m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr))
+			// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Fall back to full combiner if specialized clear pipeline creation fails.
+			const uint8_t clearVariant = m_impl->selectCombinerVariant(clearBind, true);
+			if (!m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr, 0u, clearVariant) &&
+				(clearVariant == RHI::kGfxCombinerVariant_Full ||
+				 !m_impl->bindPipelineForDraw(false, clearPipe, RHI::kInvalidVertexShader, RHI::kInvalidPixelShader, nullptr, 0u, RHI::kGfxCombinerVariant_Full)))
 			{
 				[m_impl->currentEncoder setScissorRect:MTLScissorRect{ 0u, 0u, pixW, pixH }];
 				m_impl->applyViewportScaled(viewport);
@@ -3692,7 +3733,7 @@ bool MetalBackend::drawVertices(
 		return false;
 	}
 
-	if (!m_impl->bindPipelineForDraw(false, pipeline, RHI::kInvalidVertexShader, bindings.pixelShader, nullptr))
+	if (!m_impl->bindPipelineForDraw(false, pipeline, RHI::kInvalidVertexShader, bindings.pixelShader, nullptr, 0u, m_impl->selectCombinerVariant(bindings)))
 	{
 		return false;
 	}
@@ -3794,7 +3835,8 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
 		&draw.vertexLayout,
-		instanced ? 1u : 0u))
+		instanced ? 1u : 0u,
+		m_impl->selectCombinerVariant(draw.bindings)))
 	{
 		return false;
 	}
@@ -3960,7 +4002,8 @@ bool MetalBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
 		RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
 		nullptr,
-		2u))
+		2u,
+		m_impl->selectCombinerVariant(draw.bindings)))
 	{
 		return false;
 	}

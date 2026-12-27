@@ -114,14 +114,15 @@ static bool alpha_compare(float value, float alpha_ref, uint alpha_func)
     return true;
 }
 
-static float4 finalize_pixel_output(
+static float4 finalize_pixel_output_impl(
     float4 color,
     float fog,
     constant CombinerUniforms &u_ps,
     texture2d<float> gammaLut,
-    sampler gammaSamp)
+    sampler gammaSamp,
+    bool allowAlphaTest)
 {
-    if (u_ps.alpha_params.z != 0u)
+    if (allowAlphaTest && u_ps.alpha_params.z != 0u)
     {
         float alpha_ref = as_type<float>(u_ps.alpha_params.x);
         if (!alpha_compare(color.a, alpha_ref, u_ps.alpha_params.y))
@@ -140,6 +141,16 @@ static float4 finalize_pixel_output(
         fogged = float3(r, g, b);
     }
     return float4(fogged, color.a);
+}
+
+static float4 finalize_pixel_output(
+    float4 color,
+    float fog,
+    constant CombinerUniforms &u_ps,
+    texture2d<float> gammaLut,
+    sampler gammaSamp)
+{
+    return finalize_pixel_output_impl(color, fog, u_ps, gammaLut, gammaSamp, true);
 }
 )MSL";
 
@@ -924,18 +935,19 @@ static float4 apply_stage(float4 current, float4 tempReg, float4 diffuse, float4
     );
 }
 
-fragment float4 combiner_fs(
-    FragIn in [[stage_in]],
-    constant CombinerUniforms &u_ps [[buffer(0)]],
-    texture2d<float> tex0 [[texture(0)]],
-    texture2d<float> tex1 [[texture(1)]],
-    texture2d<float> tex2 [[texture(2)]],
-    texture2d<float> tex3 [[texture(3)]],
-    texture2d<float> gammaLut [[texture(4)]],
-    sampler samp0 [[sampler(0)]],
-    sampler samp1 [[sampler(1)]],
-    sampler samp2 [[sampler(2)]],
-    sampler samp3 [[sampler(3)]])
+static float4 eval_combiner(
+    FragIn in,
+    constant CombinerUniforms &u_ps,
+    texture2d<float> tex0,
+    texture2d<float> tex1,
+    texture2d<float> tex2,
+    texture2d<float> tex3,
+    texture2d<float> gammaLut,
+    sampler samp0,
+    sampler samp1,
+    sampler samp2,
+    sampler samp3,
+    bool allowAlphaTest)
 {
     uint psMode     = u_ps.shader_params.x;
     uint psTexCount = u_ps.shader_params.y;
@@ -1066,7 +1078,61 @@ fragment float4 combiner_fs(
         color.rgb = saturate(color.rgb + in.specular.rgb);
     }
 
-    return finalize_pixel_output(color, in.fog, u_ps, gammaLut, samp0);
+    return finalize_pixel_output_impl(color, in.fog, u_ps, gammaLut, samp0, allowAlphaTest);
+}
+
+fragment float4 combiner_fs(
+    FragIn in [[stage_in]],
+    constant CombinerUniforms &u_ps [[buffer(0)]],
+    texture2d<float> tex0 [[texture(0)]],
+    texture2d<float> tex1 [[texture(1)]],
+    texture2d<float> tex2 [[texture(2)]],
+    texture2d<float> tex3 [[texture(3)]],
+    texture2d<float> gammaLut [[texture(4)]],
+    sampler samp0 [[sampler(0)]],
+    sampler samp1 [[sampler(1)]],
+    sampler samp2 [[sampler(2)]],
+    sampler samp3 [[sampler(3)]])
+{
+    return eval_combiner(in, u_ps, tex0, tex1, tex2, tex3, gammaLut, samp0, samp1, samp2, samp3, true);
+}
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Specialized Metal combiner variants without discard_fragment() to preserve Apple Silicon Early-Z/HSR and improve fillrate.
+fragment float4 combiner_no_discard_fs(
+    FragIn in [[stage_in]],
+    constant CombinerUniforms &u_ps [[buffer(0)]],
+    texture2d<float> tex0 [[texture(0)]],
+    texture2d<float> tex1 [[texture(1)]],
+    texture2d<float> tex2 [[texture(2)]],
+    texture2d<float> tex3 [[texture(3)]],
+    texture2d<float> gammaLut [[texture(4)]],
+    sampler samp0 [[sampler(0)]],
+    sampler samp1 [[sampler(1)]],
+    sampler samp2 [[sampler(2)]],
+    sampler samp3 [[sampler(3)]])
+{
+    return eval_combiner(in, u_ps, tex0, tex1, tex2, tex3, gammaLut, samp0, samp1, samp2, samp3, false);
+}
+
+fragment float4 combiner_fast_tex0_mod_fs(
+    FragIn in [[stage_in]],
+    constant CombinerUniforms &u_ps [[buffer(0)]],
+    texture2d<float> tex0 [[texture(0)]],
+    sampler samp0 [[sampler(0)]])
+{
+    float4 t0 = tex0.sample(samp0, in.uv0.xy, bias(u_ps.mip_lod_bias.x));
+    float4 color = saturate(t0 * in.color);
+    float3 fogged = mix(u_ps.fog_color.rgb, color.rgb, in.fog);
+    return float4(fogged, color.a);
+}
+
+fragment float4 combiner_fast_diffuse_fs(
+    FragIn in [[stage_in]],
+    constant CombinerUniforms &u_ps [[buffer(0)]])
+{
+    float4 color = saturate(in.color);
+    float3 fogged = mix(u_ps.fog_color.rgb, color.rgb, in.fog);
+    return float4(fogged, color.a);
 }
 )MSL";
 

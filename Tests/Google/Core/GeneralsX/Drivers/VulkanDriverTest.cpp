@@ -129,6 +129,24 @@ TEST(VulkanDriverTest, ProvidesFfpBillboardVertSpirv)
 	EXPECT_EQ(spv.words[0], 0x07230203u);
 }
 
+TEST(VulkanDriverTest, ProvidesSpecializedCombinerFragSpirv)
+{
+	const auto noDiscard = GeneralsX::Graphics::Vulkan::getCombinerNoDiscardFragSpirv();
+	ASSERT_NE(noDiscard.words, nullptr);
+	ASSERT_GT(noDiscard.wordCount, 0u);
+	EXPECT_EQ(noDiscard.words[0], 0x07230203u);
+
+	const auto fastTex0 = GeneralsX::Graphics::Vulkan::getCombinerFastTex0ModFragSpirv();
+	ASSERT_NE(fastTex0.words, nullptr);
+	ASSERT_GT(fastTex0.wordCount, 0u);
+	EXPECT_EQ(fastTex0.words[0], 0x07230203u);
+
+	const auto fastDiff = GeneralsX::Graphics::Vulkan::getCombinerFastDiffuseFragSpirv();
+	ASSERT_NE(fastDiff.words, nullptr);
+	ASSERT_GT(fastDiff.wordCount, 0u);
+	EXPECT_EQ(fastDiff.words[0], 0x07230203u);
+}
+
 #endif // SAGE_GFX_VULKAN
 
 } // namespace

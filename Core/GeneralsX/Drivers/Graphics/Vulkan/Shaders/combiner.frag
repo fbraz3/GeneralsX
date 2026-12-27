@@ -119,58 +119,69 @@ bool alpha_compare(float value, float alpha_ref, uint alpha_func)
 
 void main()
 {
-    vec4 tex0 = texture(u_tex0, v_uv0);
-    vec4 tex1 = texture(u_tex1, v_uv1);
-    vec4 tex2 = texture(u_tex2, v_uv2);
-    vec4 tex3 = texture(u_tex3, v_uv3);
-
-    vec4 color;
+    // GeneralsX @performance Mr. Meeseeks 27/12/2026 Sample texture stages lazily inside active branches.
+    vec4 color = v_color;
     uint psMode = u_ps.shader_params.x;
     uint psTexCount = u_ps.shader_params.y;
     if (psMode == 1u)
     {
+        vec4 tex0 = texture(u_tex0, v_uv0);
+        vec4 tex1 = texture(u_tex1, v_uv1);
         color = ((tex1 - tex0) * v_color.a + tex0) * v_color;
-        if (psTexCount > 2u) color *= tex2;
-        if (psTexCount > 3u) color *= tex3;
+        if (psTexCount > 2u) color *= texture(u_tex2, v_uv2);
+        if (psTexCount > 3u) color *= texture(u_tex3, v_uv3);
     }
     else if (psMode == 2u)
     {
+        vec4 tex0 = texture(u_tex0, v_uv0);
+        vec4 tex1 = texture(u_tex1, v_uv1);
         color = tex0 * tex1 * v_color;
-        if (psTexCount > 2u) color *= tex2;
-        if (psTexCount > 3u) color *= tex3;
+        if (psTexCount > 2u) color *= texture(u_tex2, v_uv2);
+        if (psTexCount > 3u) color *= texture(u_tex3, v_uv3);
     }
     else if (psMode == 3u)
     {
+        vec4 tex1 = texture(u_tex1, v_uv1);
         color = tex1 * v_color;
-        if (psTexCount > 2u) color *= tex2;
-        if (psTexCount > 3u) color *= tex3;
+        if (psTexCount > 2u) color *= texture(u_tex2, v_uv2);
+        if (psTexCount > 3u) color *= texture(u_tex3, v_uv3);
     }
     else if (psMode == 4u)
     {
+        vec4 tex0 = texture(u_tex0, v_uv0);
+        vec4 tex1 = texture(u_tex1, v_uv1);
+        vec4 tex2 = texture(u_tex2, v_uv2);
         color = tex0 * tex1;
         color *= tex2;
         color *= v_color;
     }
     else
     {
-        color = apply_stage(v_color, v_color, tex0,
-            u_ps.stages[0].x, u_ps.stages[0].y, u_ps.stages[0].z, u_ps.color_arg0.x,
-            u_ps.stages[0].w, u_ps.stages[1].x, u_ps.stages[1].y, u_ps.alpha_arg0.x);
-        if (u_ps.stages[1].z != 1u)
+        if (u_ps.stages[0].x != 1u)
         {
-            color = apply_stage(color, v_color, tex1,
-                u_ps.stages[1].z, u_ps.stages[1].w, u_ps.stages[2].x, u_ps.color_arg0.y,
-                u_ps.stages[2].y, u_ps.stages[2].z, u_ps.stages[2].w, u_ps.alpha_arg0.y);
-            if (u_ps.stages[3].x != 1u)
+            vec4 tex0 = texture(u_tex0, v_uv0);
+            color = apply_stage(color, v_color, tex0,
+                u_ps.stages[0].x, u_ps.stages[0].y, u_ps.stages[0].z, u_ps.color_arg0.x,
+                u_ps.stages[0].w, u_ps.stages[1].x, u_ps.stages[1].y, u_ps.alpha_arg0.x);
+            if (u_ps.stages[1].z != 1u)
             {
-                color = apply_stage(color, v_color, tex2,
-                    u_ps.stages[3].x, u_ps.stages[3].y, u_ps.stages[3].z, u_ps.color_arg0.z,
-                    u_ps.stages[3].w, u_ps.stages[4].x, u_ps.stages[4].y, u_ps.alpha_arg0.z);
-                if (u_ps.stages[4].z != 1u)
+                vec4 tex1 = texture(u_tex1, v_uv1);
+                color = apply_stage(color, v_color, tex1,
+                    u_ps.stages[1].z, u_ps.stages[1].w, u_ps.stages[2].x, u_ps.color_arg0.y,
+                    u_ps.stages[2].y, u_ps.stages[2].z, u_ps.stages[2].w, u_ps.alpha_arg0.y);
+                if (u_ps.stages[3].x != 1u)
                 {
-                    color = apply_stage(color, v_color, tex3,
-                        u_ps.stages[4].z, u_ps.stages[4].w, u_ps.stages[5].x, u_ps.color_arg0.w,
-                        u_ps.stages[5].y, u_ps.stages[5].z, u_ps.stages[5].w, u_ps.alpha_arg0.w);
+                    vec4 tex2 = texture(u_tex2, v_uv2);
+                    color = apply_stage(color, v_color, tex2,
+                        u_ps.stages[3].x, u_ps.stages[3].y, u_ps.stages[3].z, u_ps.color_arg0.z,
+                        u_ps.stages[3].w, u_ps.stages[4].x, u_ps.stages[4].y, u_ps.alpha_arg0.z);
+                    if (u_ps.stages[4].z != 1u)
+                    {
+                        vec4 tex3 = texture(u_tex3, v_uv3);
+                        color = apply_stage(color, v_color, tex3,
+                            u_ps.stages[4].z, u_ps.stages[4].w, u_ps.stages[5].x, u_ps.color_arg0.w,
+                            u_ps.stages[5].y, u_ps.stages[5].z, u_ps.stages[5].w, u_ps.alpha_arg0.w);
+                    }
                 }
             }
         }
