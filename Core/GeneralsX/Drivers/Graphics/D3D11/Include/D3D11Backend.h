@@ -122,6 +122,7 @@ public:
 		RHI::GfxBufferUpdateMode mode) override;
 	void unmapBuffer(RHI::BufferHandle handle) override;
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
+	bool drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw) override;
 
 	bool present() override;
 

@@ -112,12 +112,13 @@ void main()
     bool hasSpecular    = (fvfFlags & 8u) != 0u;
 
     vec4 localPos = vec4(a_position.xyz, 1.0);
-    vec4 worldPos = vec4(
-        dot(a_instRow0, localPos),
-        dot(a_instRow1, localPos),
-        dot(a_instRow2, localPos),
-        1.0);
-    vec4 cameraPos = u_vs.view * worldPos;
+    // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 a_instRow0..2 carry CPU-premultiplied worldView rows; reuse u_vs.worldView 4th row for bit-exact depth parity with ffp.vert.
+    mat4 instWorldView = mat4(
+        vec4(a_instRow0.x, a_instRow1.x, a_instRow2.x, u_vs.worldView[0].w),
+        vec4(a_instRow0.y, a_instRow1.y, a_instRow2.y, u_vs.worldView[1].w),
+        vec4(a_instRow0.z, a_instRow1.z, a_instRow2.z, u_vs.worldView[2].w),
+        vec4(a_instRow0.w, a_instRow1.w, a_instRow2.w, u_vs.worldView[3].w));
+    vec4 cameraPos = instWorldView * localPos;
     vec4 clipPos = u_vs.projection * cameraPos;
 
     if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0)
@@ -171,11 +172,10 @@ void main()
         vec3 cf2 = cross(r0, r1);
         float det = dot(r0, cf0);
         float invDet = (abs(det) > 1.0e-12) ? (1.0 / det) : 1.0;
-        vec3 worldNormal = vec3(
+        vec3 camNormal = vec3(
             dot(cf0, a_normal),
             dot(cf1, a_normal),
             dot(cf2, a_normal)) * invDet;
-        vec3 camNormal = mat3(u_vs.normalMatrix) * worldNormal;
         if (u_vs.lightFlags.z != 0u)
         {
             float nLen = length(camNormal);

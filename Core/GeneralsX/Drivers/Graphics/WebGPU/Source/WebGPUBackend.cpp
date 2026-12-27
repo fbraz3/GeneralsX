@@ -375,6 +375,7 @@ RHI::GfxAdapterInfo WebGPUBackend::queryAdapterInfo() const
 	info.supportsMSAA4x = true;
 	info.supportsGpuFixedFunction = true;
 	info.supportsGpuInstancing = true;
+	info.supportsGpuBillboardInstancing = true;
 	info.supportsBlendOp = true;
 	info.supportsDot3 = true;
 	info.supportsSpecular = true;
@@ -1038,12 +1039,13 @@ fn vertex_ffp_instanced_main(input: FfpInstancedVertexInput) -> VertexOutput {
     let localViewer = (fvfFlags & 256u) != 0u;
 
     let localPos = vec4<f32>(input.a_position.xyz, 1.0);
-    let worldPos = vec4<f32>(
-        dot(input.a_instRow0, localPos),
-        dot(input.a_instRow1, localPos),
-        dot(input.a_instRow2, localPos),
-        1.0);
-    let cameraPos = u_vs.view * worldPos;
+    // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 a_instRow0..2 carry CPU-premultiplied worldView rows; reuse u_vs.worldView 4th row for bit-exact depth parity with vertex_ffp_main.
+    let instWorldView = mat4x4<f32>(
+        vec4<f32>(input.a_instRow0.x, input.a_instRow1.x, input.a_instRow2.x, u_vs.worldView[0].w),
+        vec4<f32>(input.a_instRow0.y, input.a_instRow1.y, input.a_instRow2.y, u_vs.worldView[1].w),
+        vec4<f32>(input.a_instRow0.z, input.a_instRow1.z, input.a_instRow2.z, u_vs.worldView[2].w),
+        vec4<f32>(input.a_instRow0.w, input.a_instRow1.w, input.a_instRow2.w, u_vs.worldView[3].w));
+    let cameraPos = instWorldView * localPos;
     var clipPos = u_vs.projection * cameraPos;
 
     if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0) {
@@ -1061,12 +1063,10 @@ fn vertex_ffp_instanced_main(input: FfpInstancedVertexInput) -> VertexOutput {
         let cf2 = cross(r0, r1);
         let det = dot(r0, cf0);
         let invDet = select(1.0, 1.0 / det, abs(det) > 1.0e-12);
-        let worldNormal = vec3<f32>(
+        let transformedNormal = vec3<f32>(
             dot(cf0, input.a_normal),
             dot(cf1, input.a_normal),
             dot(cf2, input.a_normal)) * invDet;
-        let m = mat3x3<f32>(u_vs.normalMatrix[0].xyz, u_vs.normalMatrix[1].xyz, u_vs.normalMatrix[2].xyz);
-        let transformedNormal = m * worldNormal;
         camNormal = select(transformedNormal, safe_normalize(transformedNormal), u_vs.lightFlags.z != 0u);
     }
 
@@ -1196,6 +1196,74 @@ fn vertex_ffp_instanced_main(input: FfpInstancedVertexInput) -> VertexOutput {
     output.uv3 = compute_stage_uv(baseIn, 3u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w, fvfFlags);
     output.fog = fogFactor;
     output.specular = outSpecular;
+    return output;
+}
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion shader
+struct FfpBillboardInput {
+    @location(0) a_center: vec3<f32>,
+    @location(1) a_color: vec4<f32>,
+    @location(2) a_uvRect: vec4<f32>,
+    @location(3) a_axes: vec4<f32>,
+};
+
+@vertex
+fn vertex_ffp_billboard_main(@builtin(vertex_index) vid: u32, input: FfpBillboardInput) -> VertexOutput {
+    var corner = vec2<f32>(1.0, 1.0);
+    var uv = vec2<f32>(input.a_uvRect.z, input.a_uvRect.y);
+    if (vid == 0u || vid == 5u) {
+        corner = vec2<f32>(-1.0, 1.0);
+        uv = vec2<f32>(input.a_uvRect.x, input.a_uvRect.y);
+    } else if (vid == 1u) {
+        corner = vec2<f32>(-1.0, -1.0);
+        uv = vec2<f32>(input.a_uvRect.x, input.a_uvRect.w);
+    } else if (vid == 2u || vid == 3u) {
+        corner = vec2<f32>(1.0, -1.0);
+        uv = vec2<f32>(input.a_uvRect.z, input.a_uvRect.w);
+    }
+
+    let cameraPos = vec4<f32>(
+        input.a_center.x + corner.x * input.a_axes.x + corner.y * input.a_axes.z,
+        input.a_center.y + corner.x * input.a_axes.y + corner.y * input.a_axes.w,
+        input.a_center.z,
+        1.0);
+    var clipPos = u_vs.projection * cameraPos;
+
+    if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0) {
+        clipPos.x += clipPos.w / u_vs.viewport.z;
+        clipPos.y -= clipPos.w / u_vs.viewport.w;
+    }
+
+    var fogFactor = 1.0;
+    if (u_vs.fogFlags.x != 0u) {
+        let dist = select(abs(cameraPos.z), length(cameraPos.xyz), u_vs.fogFlags.z != 0u);
+        let fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u) {
+            let fogStart = u_vs.fogParams.x;
+            let fogEnd = u_vs.fogParams.y;
+            if (fogEnd == fogStart) {
+                fogFactor = select(0.0, 1.0, dist <= fogEnd);
+            } else {
+                fogFactor = (fogEnd - dist) / (fogEnd - fogStart);
+            }
+        } else if (fogMode == 1u) {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        } else if (fogMode == 2u) {
+            let dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+    }
+
+    var output: VertexOutput;
+    output.position = clipPos;
+    output.color = input.a_color.bgra;
+    output.uv0 = vec4<f32>(uv.x, uv.y, 0.0, 1.0);
+    output.uv1 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.uv2 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.uv3 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.fog = fogFactor;
+    output.specular = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return output;
 }
 )";
@@ -2586,16 +2654,19 @@ bool WebGPUBackend::updateBuffer(
 WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	const RHI::GfxPipelineState &state,
 	const RHI::GfxVertexLayout &layout,
-	bool instanced)
+	uint8_t instancingMode)
 {
 	uint64_t key = hashFnv1a64(&state, sizeof(state));
-	key = hashFnv1a64(&instanced, sizeof(instanced), key);
-	key = hashFnv1a64(&layout.stride, sizeof(layout.stride), key);
-	key = hashFnv1a64(&layout.preTransformed, sizeof(layout.preTransformed), key);
-	key = hashFnv1a64(&layout.attributeCount, sizeof(layout.attributeCount), key);
-	if (layout.attributeCount > 0u)
+	key = hashFnv1a64(&instancingMode, sizeof(instancingMode), key);
+	if (instancingMode != 2u)
 	{
-		key = hashFnv1a64(layout.attributes.data(), sizeof(RHI::GfxVertexAttribute) * layout.attributeCount, key);
+		key = hashFnv1a64(&layout.stride, sizeof(layout.stride), key);
+		key = hashFnv1a64(&layout.preTransformed, sizeof(layout.preTransformed), key);
+		key = hashFnv1a64(&layout.attributeCount, sizeof(layout.attributeCount), key);
+		if (layout.attributeCount > 0u)
+		{
+			key = hashFnv1a64(layout.attributes.data(), sizeof(RHI::GfxVertexAttribute) * layout.attributeCount, key);
+		}
 	}
 	key = hashFnv1a64(&m_activeColorFormat, sizeof(m_activeColorFormat), key);
 	key = hashFnv1a64(&m_activeHasDepth, sizeof(m_activeHasDepth), key);
@@ -2676,39 +2747,72 @@ WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	}
 
 	std::array<WGPUVertexAttribute, 3> instAttrs = {};
+	std::array<WGPUVertexAttribute, 4> billboardAttrs = {};
 	std::array<WGPUVertexBufferLayout, 3> vbLayouts = {
 		WGPU_VERTEX_BUFFER_LAYOUT_INIT,
 		WGPU_VERTEX_BUFFER_LAYOUT_INIT,
 		WGPU_VERTEX_BUFFER_LAYOUT_INIT
 	};
-	vbLayouts[0].stepMode = WGPUVertexStepMode_Vertex;
-	vbLayouts[0].arrayStride = layout.stride;
-	vbLayouts[0].attributeCount = slot0Count;
-	vbLayouts[0].attributes = slot0Attrs.data();
-	uint32_t vbCount = 1u;
-	if (slot1Count > 0u)
+	uint32_t vbCount = 0u;
+	if (instancingMode == 2u)
 	{
-		// Stride 0 keeps dummy buffer valid across multi-instance draws under WebGPU validation.
-		vbLayouts[1].stepMode = WGPUVertexStepMode_Instance;
-		vbLayouts[1].arrayStride = 0u;
-		vbLayouts[1].attributeCount = slot1Count;
-		vbLayouts[1].attributes = slot1Attrs.data();
-		vbCount = 2u;
+		billboardAttrs[0] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[0].format = WGPUVertexFormat_Float32x3;
+		billboardAttrs[0].offset = 0u;
+		billboardAttrs[0].shaderLocation = 0u;
+
+		billboardAttrs[1] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[1].format = WGPUVertexFormat_Unorm8x4;
+		billboardAttrs[1].offset = 12u;
+		billboardAttrs[1].shaderLocation = 1u;
+
+		billboardAttrs[2] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[2].format = WGPUVertexFormat_Float32x4;
+		billboardAttrs[2].offset = 16u;
+		billboardAttrs[2].shaderLocation = 2u;
+
+		billboardAttrs[3] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[3].format = WGPUVertexFormat_Float32x4;
+		billboardAttrs[3].offset = 32u;
+		billboardAttrs[3].shaderLocation = 3u;
+
+		vbLayouts[0].stepMode = WGPUVertexStepMode_Instance;
+		vbLayouts[0].arrayStride = sizeof(RHI::GfxBillboardInstanceData);
+		vbLayouts[0].attributeCount = 4u;
+		vbLayouts[0].attributes = billboardAttrs.data();
+		vbCount = 1u;
 	}
-	if (instanced)
+	else
 	{
-		for (uint32_t r = 0u; r < 3u; ++r)
+		vbLayouts[0].stepMode = WGPUVertexStepMode_Vertex;
+		vbLayouts[0].arrayStride = layout.stride;
+		vbLayouts[0].attributeCount = slot0Count;
+		vbLayouts[0].attributes = slot0Attrs.data();
+		vbCount = 1u;
+		if (slot1Count > 0u)
 		{
-			instAttrs[r] = WGPU_VERTEX_ATTRIBUTE_INIT;
-			instAttrs[r].format = WGPUVertexFormat_Float32x4;
-			instAttrs[r].offset = r * 16u;
-			instAttrs[r].shaderLocation = 8u + r;
+			// Stride 0 keeps dummy buffer valid across multi-instance draws under WebGPU validation.
+			vbLayouts[1].stepMode = WGPUVertexStepMode_Instance;
+			vbLayouts[1].arrayStride = 0u;
+			vbLayouts[1].attributeCount = slot1Count;
+			vbLayouts[1].attributes = slot1Attrs.data();
+			vbCount = 2u;
 		}
-		vbLayouts[vbCount].stepMode = WGPUVertexStepMode_Instance;
-		vbLayouts[vbCount].arrayStride = sizeof(RHI::GfxRigidInstanceData);
-		vbLayouts[vbCount].attributeCount = 3u;
-		vbLayouts[vbCount].attributes = instAttrs.data();
-		++vbCount;
+		if (instancingMode == 1u)
+		{
+			for (uint32_t r = 0u; r < 3u; ++r)
+			{
+				instAttrs[r] = WGPU_VERTEX_ATTRIBUTE_INIT;
+				instAttrs[r].format = WGPUVertexFormat_Float32x4;
+				instAttrs[r].offset = r * 16u;
+				instAttrs[r].shaderLocation = 8u + r;
+			}
+			vbLayouts[vbCount].stepMode = WGPUVertexStepMode_Instance;
+			vbLayouts[vbCount].arrayStride = sizeof(RHI::GfxRigidInstanceData);
+			vbLayouts[vbCount].attributeCount = 3u;
+			vbLayouts[vbCount].attributes = instAttrs.data();
+			++vbCount;
+		}
 	}
 
 	WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
@@ -2749,7 +2853,10 @@ WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	WGPURenderPipelineDescriptor descriptor = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
 	descriptor.layout = m_ffpPipelineLayout;
 	descriptor.vertex.module = m_ffpShader;
-	descriptor.vertex.entryPoint = makeStringView(instanced ? "vertex_ffp_instanced_main" : "vertex_ffp_main");
+	const char *vsEntry = "vertex_ffp_main";
+	if (instancingMode == 1u) vsEntry = "vertex_ffp_instanced_main";
+	else if (instancingMode == 2u) vsEntry = "vertex_ffp_billboard_main";
+	descriptor.vertex.entryPoint = makeStringView(vsEntry);
 	descriptor.vertex.bufferCount = vbCount;
 	descriptor.vertex.buffers = vbLayouts.data();
 	descriptor.primitive.topology = topology;
@@ -2803,12 +2910,11 @@ uint32_t WebGPUBackend::appendVertexUniforms(
 	return static_cast<uint32_t>(offset);
 }
 
-uint32_t WebGPUBackend::appendInstanceData(
+uint32_t WebGPUBackend::appendInstanceBytes(
 	UploadFrame &frame,
-	const RHI::GfxRigidInstanceData *data,
-	uint32_t count)
+	const void *data,
+	uint32_t bytes)
 {
-	const uint32_t bytes = count * static_cast<uint32_t>(sizeof(RHI::GfxRigidInstanceData));
 	const uint32_t offset = (frame.instanceOffset + 15u) & ~15u;
 	if (!frame.instanceBuffer || offset + bytes > frame.instanceCapacity)
 	{
@@ -2867,7 +2973,7 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	}
 
 	const bool instanced = (draw.instanceData != nullptr && draw.instanceCount > 1u);
-	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, draw.vertexLayout, instanced);
+	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, draw.vertexLayout, instanced ? 1u : 0u);
 	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(draw.bindings);
 	if (!renderPipeline || !resolvedBindings.group)
 	{
@@ -2879,12 +2985,12 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	uint32_t instBytes = 0u;
 	if (instanced)
 	{
-		instOffset = appendInstanceData(frame, draw.instanceData, draw.instanceCount);
+		instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxRigidInstanceData));
+		instOffset = appendInstanceBytes(frame, draw.instanceData, instBytes);
 		if (instOffset == UINT32_MAX || !frame.instanceBuffer)
 		{
 			return false;
 		}
-		instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxRigidInstanceData));
 	}
 	const uint32_t fvfFlags = buildFvfFlagsForLayout(draw.vertexLayout);
 	if (!draw.vertexUniforms)
@@ -2987,6 +3093,69 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		wgpuRenderPassEncoderDraw(m_pass, draw.vertexCount, instanceCount, 0, 0);
 	}
+	return true;
+}
+
+bool WebGPUBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_pass || !draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+
+	RHI::GfxVertexLayout dummyLayout;
+	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, dummyLayout, 2u);
+	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(draw.bindings);
+	if (!renderPipeline || !resolvedBindings.group)
+	{
+		return false;
+	}
+
+	UploadFrame &frame = m_uploadFrames[m_activeUploadFrame];
+	const uint32_t instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	const uint32_t instOffset = appendInstanceBytes(frame, draw.instances, instBytes);
+	if (instOffset == UINT32_MAX || !frame.instanceBuffer)
+	{
+		return false;
+	}
+
+	constexpr uint32_t kBillboardFvfFlags = 4u; // HasDiffuse
+	const uint32_t vsOffset = appendVertexUniforms(frame, *draw.vertexUniforms, kBillboardFvfFlags);
+	if (vsOffset == UINT32_MAX || !frame.vertexUniformBindGroup)
+	{
+		return false;
+	}
+
+	if (m_boundPipeline != renderPipeline)
+	{
+		wgpuRenderPassEncoderSetPipeline(m_pass, renderPipeline);
+		m_boundPipeline = renderPipeline;
+	}
+	const uint32_t stencilRef = draw.pipeline.stencilRef & 0xffU;
+	if (m_boundStencilRef != stencilRef)
+	{
+		wgpuRenderPassEncoderSetStencilReference(m_pass, stencilRef);
+		m_boundStencilRef = stencilRef;
+	}
+	if (m_boundBindGroup0 != resolvedBindings.group || m_boundBindGroup0Offset != resolvedBindings.uniformOffset)
+	{
+		wgpuRenderPassEncoderSetBindGroup(m_pass, 0, resolvedBindings.group, 1, &resolvedBindings.uniformOffset);
+		m_boundBindGroup0 = resolvedBindings.group;
+		m_boundBindGroup0Offset = resolvedBindings.uniformOffset;
+	}
+	if (m_boundBindGroup1 != frame.vertexUniformBindGroup || m_boundBindGroup1Offset != vsOffset)
+	{
+		wgpuRenderPassEncoderSetBindGroup(m_pass, 1, frame.vertexUniformBindGroup, 1, &vsOffset);
+		m_boundBindGroup1 = frame.vertexUniformBindGroup;
+		m_boundBindGroup1Offset = vsOffset;
+	}
+
+	wgpuRenderPassEncoderSetVertexBuffer(m_pass, 0, frame.instanceBuffer, instOffset, instBytes);
+	m_boundVb0 = nullptr;
+	m_boundVb0Offset = 0u;
+	m_boundVb0Size = 0u;
+
+	wgpuRenderPassEncoderDraw(m_pass, 6u, draw.instanceCount, 0u, 0u);
 	return true;
 }
 

@@ -59,6 +59,7 @@ public:
 	  , MaxPacksPerFrame(maxPacksPerFrame)
 	  , OutOfSpaceFrame(0)
 	  , PackFrame(0)
+	  , Generation(1u)
 	  , OutOfSpace(false)
 	  , AtlasDisabled(false)
 	{}
@@ -80,6 +81,7 @@ public:
 	// A location is valid only during the frame it was created. Returns a nullptr page if not packed.
 	TextureLocation Find_Or_Insert(TextureClass& source, bool premultiplyAlpha);
 	void Reset();    // Release all pages.
+	uint32_t Get_Generation() const { return Generation; }
 
 	static int Wrap_Or_Clamp(int coordinate, int size, bool wrap);
 	static void Fill_Padding(unsigned char* cell, int pitch, int width, int height, int padding, bool wrapU, bool wrapV);
@@ -114,6 +116,7 @@ private:
 	int MaxPacksPerFrame;
 	unsigned OutOfSpaceFrame;
 	unsigned PackFrame;
+	uint32_t Generation;
 	bool OutOfSpace;
 	bool AtlasDisabled;
 };

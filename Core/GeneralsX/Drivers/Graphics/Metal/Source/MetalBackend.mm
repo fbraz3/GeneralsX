@@ -79,7 +79,7 @@ std::atomic<MetalBackend *> g_activeMetalBackend{ nullptr };
 struct PipelineKey
 {
 	bool isFfp = false;
-	bool instanced = false;
+	uint8_t instancingMode = 0u; // 0=none, 1=rigid, 2=billboard
 	uint32_t colorFormat = 0u;
 	uint32_t depthFormat = 0u;
 	uint8_t sampleCount = 1u;
@@ -95,7 +95,7 @@ struct PipelineKey
 	bool operator==(const PipelineKey &other) const
 	{
 		if (isFfp != other.isFfp ||
-			instanced != other.instanced ||
+			instancingMode != other.instancingMode ||
 			colorFormat != other.colorFormat ||
 			depthFormat != other.depthFormat ||
 			sampleCount != other.sampleCount ||
@@ -143,7 +143,7 @@ struct PipelineKeyHash
 			h *= 1099511628211ull;
 		};
 		mix(key.isFfp ? 1ull : 0ull);
-		mix(key.instanced ? 1ull : 0ull);
+		mix(key.instancingMode);
 		mix(key.colorFormat);
 		mix(key.depthFormat);
 		mix(key.sampleCount);
@@ -522,6 +522,7 @@ struct MetalBackend::Impl
 	id<MTLFunction> canonicalVS = nil;
 	id<MTLFunction> ffpVS = nil;
 	id<MTLFunction> ffpInstancedVS = nil;
+	id<MTLFunction> ffpBillboardVS = nil;
 	id<MTLFunction> combinerFS = nil;
 
 	id<MTLTexture> whiteTexture = nil;
@@ -997,9 +998,13 @@ struct MetalBackend::Impl
 				const auto vsIt = vertexShaders.find(key.vertexShader);
 				desc.vertexFunction = (vsIt != vertexShaders.end() && vsIt->second.function) ? vsIt->second.function : ffpVS;
 			}
+			else if (key.isFfp && key.instancingMode == 2u)
+			{
+				desc.vertexFunction = ffpBillboardVS;
+			}
 			else
 			{
-				desc.vertexFunction = key.isFfp ? (key.instanced ? ffpInstancedVS : ffpVS) : canonicalVS;
+				desc.vertexFunction = key.isFfp ? (key.instancingMode == 1u ? ffpInstancedVS : ffpVS) : canonicalVS;
 			}
 
 			if (key.pixelShader != RHI::kInvalidPixelShader)
@@ -1012,7 +1017,13 @@ struct MetalBackend::Impl
 				desc.fragmentFunction = combinerFS;
 			}
 
-			MTLVertexDescriptor *vdesc = [MTLVertexDescriptor vertexDescriptor];
+			if (key.isFfp && key.instancingMode == 2u)
+			{
+				desc.vertexDescriptor = nil;
+			}
+			else
+			{
+				MTLVertexDescriptor *vdesc = [MTLVertexDescriptor vertexDescriptor];
 			if (!key.isFfp)
 			{
 				const NSUInteger stride = sizeof(RHI::GfxCanonicalVertex);
@@ -1127,6 +1138,7 @@ struct MetalBackend::Impl
 				vdesc.layouts[1].stepRate = 0;
 			}
 			desc.vertexDescriptor = vdesc;
+			}
 			desc.rasterSampleCount = key.sampleCount > 0u ? key.sampleCount : 1u;
 
 			MTLRenderPipelineColorAttachmentDescriptor *color0 = desc.colorAttachments[0];
@@ -1173,11 +1185,11 @@ struct MetalBackend::Impl
 		RHI::VertexShaderHandle vsHandle,
 		RHI::PixelShaderHandle psHandle,
 		const RHI::GfxVertexLayout *vertexLayout,
-		bool instanced = false) const
+		uint8_t instancingMode = 0u) const
 	{
 		PipelineKey key;
 		key.isFfp = isFfp;
-		key.instanced = instanced;
+		key.instancingMode = instancingMode;
 		key.colorFormat = static_cast<uint32_t>(activeColorFormat);
 		key.depthFormat = static_cast<uint32_t>(activeDepthFormat);
 		key.sampleCount = activeSampleCount;
@@ -1208,9 +1220,9 @@ struct MetalBackend::Impl
 		RHI::VertexShaderHandle vsHandle,
 		RHI::PixelShaderHandle psHandle,
 		const RHI::GfxVertexLayout *vertexLayout,
-		bool instanced = false)
+		uint8_t instancingMode = 0u)
 	{
-		const PipelineKey key = makePipelineKey(isFfp, pipeline, vsHandle, psHandle, vertexLayout, instanced);
+		const PipelineKey key = makePipelineKey(isFfp, pipeline, vsHandle, psHandle, vertexLayout, instancingMode);
 		if (hasLastPipelineKey && boundPipeline && key == lastPipelineKey)
 		{
 			return;
@@ -1649,6 +1661,7 @@ bool MetalBackend::initializeAdapter()
 		info.supportsMSAA4x = [m_impl->device supportsTextureSampleCount:4] ? true : false;
 		info.supportsGpuFixedFunction = true;
 		info.supportsGpuInstancing = true;
+		info.supportsGpuBillboardInstancing = true;
 		info.supportsZBias = true;
 		info.supportsBlendOp = true;
 		info.supportsBorderAddress = true;
@@ -1871,8 +1884,9 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		m_impl->canonicalVS = [m_impl->shaderLibrary newFunctionWithName:@"canonical_vs"];
 		m_impl->ffpVS = [m_impl->shaderLibrary newFunctionWithName:@"ffp_vs"];
 		m_impl->ffpInstancedVS = [m_impl->shaderLibrary newFunctionWithName:@"ffp_instanced_vs"];
+		m_impl->ffpBillboardVS = [m_impl->shaderLibrary newFunctionWithName:@"ffp_billboard_vs"];
 		m_impl->combinerFS = [m_impl->shaderLibrary newFunctionWithName:@"combiner_fs"];
-		if (!m_impl->canonicalVS || !m_impl->ffpVS || !m_impl->ffpInstancedVS || !m_impl->combinerFS)
+		if (!m_impl->canonicalVS || !m_impl->ffpVS || !m_impl->ffpInstancedVS || !m_impl->ffpBillboardVS || !m_impl->combinerFS)
 		{
 			m_impl->setError("Missing expected Metal shader entry points");
 			fprintf(stderr, "ERROR: MetalBackend - %s\n", m_impl->lastError.c_str());
@@ -2027,6 +2041,7 @@ void MetalBackend::destroyDevice()
 		m_impl->whiteTexture = nil;
 		m_impl->gammaTexture = nil;
 		m_impl->combinerFS = nil;
+		m_impl->ffpBillboardVS = nil;
 		m_impl->ffpInstancedVS = nil;
 		m_impl->ffpVS = nil;
 		m_impl->canonicalVS = nil;
@@ -3772,7 +3787,7 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
 		&draw.vertexLayout,
-		instanced);
+		instanced ? 1u : 0u);
 	if (!m_impl->boundPipeline)
 	{
 		return false;
@@ -3910,6 +3925,78 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:draw.vertexCount instanceCount:instanceCount baseInstance:0];
 	}
 
+	return true;
+}
+
+bool MetalBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_impl->deviceReady || !m_impl->currentEncoder || !m_impl->ffpBillboardVS ||
+		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+
+	m_impl->bindPipelineForDraw(
+		true,
+		draw.pipeline,
+		RHI::kInvalidVertexShader,
+		draw.bindings.pixelShader,
+		nullptr,
+		2u);
+	if (!m_impl->boundPipeline)
+	{
+		return false;
+	}
+
+	m_impl->applyCommonDrawState(draw.pipeline, draw.bindings);
+
+	const float pixW = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
+		? static_cast<float>(m_impl->targetWidth)
+		: static_cast<float>(m_impl->drawablePixW ? m_impl->drawablePixW : m_impl->targetWidth);
+	const float pixH = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
+		? static_cast<float>(m_impl->targetHeight)
+		: static_cast<float>(m_impl->drawablePixH ? m_impl->drawablePixH : m_impl->targetHeight);
+
+	constexpr uint32_t kBillboardFvfFlags = 4u; // hasDiffuse
+	const bool versionSkip = (m_impl->hasLastVertexBlock &&
+		draw.vertexUniforms->version != 0u &&
+		draw.vertexUniforms->version == m_impl->lastVertexUniformVersion &&
+		kBillboardFvfFlags == m_impl->lastVertexFvfFlags &&
+		pixW == m_impl->lastVertexPixW &&
+		pixH == m_impl->lastVertexPixH);
+	if (!versionSkip)
+	{
+		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+		id<MTLBuffer> targetBuf = nil;
+		size_t uboOffset = 0u;
+		if (!m_impl->ensureUniformCapacity(ring, sizeof(MetalVertexUniformBlock), targetBuf, uboOffset))
+		{
+			return false;
+		}
+		auto *dstBlock = reinterpret_cast<MetalVertexUniformBlock *>(
+			static_cast<uint8_t *>([targetBuf contents]) + uboOffset);
+		packMetalVertexUniformBlockInto(*dstBlock, *draw.vertexUniforms, kBillboardFvfFlags, pixW, pixH);
+		[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
+		m_impl->hasLastVertexBlock = true;
+		m_impl->hasLastVsCustomBlock = false;
+		m_impl->lastVertexUniformVersion = draw.vertexUniforms->version;
+		m_impl->lastVertexFvfFlags = kBillboardFvfFlags;
+		m_impl->lastVertexPixW = pixW;
+		m_impl->lastVertexPixH = pixH;
+	}
+
+	FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+	const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxBillboardInstanceData);
+	id<MTLBuffer> instBuf = nil;
+	size_t instOffset = 0u;
+	if (!m_impl->ensureUniformCapacity(ring, instBytes, instBuf, instOffset))
+	{
+		return false;
+	}
+	std::memcpy(static_cast<uint8_t *>([instBuf contents]) + instOffset, draw.instances, instBytes);
+	[m_impl->currentEncoder setVertexBuffer:instBuf offset:instOffset atIndex:3];
+
+	[m_impl->currentEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:draw.instanceCount baseInstance:0];
 	return true;
 }
 

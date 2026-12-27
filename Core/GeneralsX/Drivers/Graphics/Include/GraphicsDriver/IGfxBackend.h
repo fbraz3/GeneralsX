@@ -340,6 +340,8 @@ struct GfxAdapterInfo
 	bool supportsGpuFixedFunction  = false;
 	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing capability
 	bool supportsGpuInstancing     = false;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle instancing capability
+	bool supportsGpuBillboardInstancing = false;
 	bool supportsZBias             = false;
 	bool supportsBlendOp           = false;
 	bool supportsBorderAddress     = false;
@@ -489,7 +491,7 @@ struct GfxVertexUniforms
 	std::array<GfxLightData, 8> lights = {};
 };
 
-// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 per-instance 3x4 affine world transform (row-major)
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 per-instance 3x4 affine worldView transform (row-major; premultiplied with active view matrix by D3D8Frontend for bit-exact D3DCMP_EQUAL depth parity with ffp_vs)
 struct GfxRigidInstanceData
 {
 	float row0[4];
@@ -498,6 +500,26 @@ struct GfxRigidInstanceData
 };
 
 static_assert(sizeof(GfxRigidInstanceData) == 48);
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 per-instance camera-space billboard quad data
+struct GfxBillboardInstanceData
+{
+	float center[3];   // Camera-space center (x, y, z)
+	uint32_t color;    // Packed D3DCOLOR BGRA8 (0xAARRGGBB)
+	float uvRect[4];   // (u0, v0, u1, v1) = (left, top, right, bottom)
+	float axes[4];     // (rightX, rightY, upX, upY) half-size camera-plane axes
+};
+
+static_assert(sizeof(GfxBillboardInstanceData) == 48);
+
+struct GfxBillboardDrawDesc
+{
+	GfxPipelineState pipeline;
+	GfxDrawBindings bindings;
+	const GfxVertexUniforms *vertexUniforms = nullptr;
+	const GfxBillboardInstanceData *instances = nullptr;
+	uint32_t instanceCount = 0u;
+};
 
 struct GfxGpuDrawDesc
 {
@@ -594,6 +616,7 @@ public:
 	virtual void *mapBuffer(BufferHandle, uint32_t, uint32_t, GfxBufferUpdateMode) { return nullptr; }
 	virtual void unmapBuffer(BufferHandle) {}
 	virtual bool drawGpuBuffers(const GfxGpuDrawDesc &) { return false; }
+	virtual bool drawGpuBillboards(const GfxBillboardDrawDesc &draw) { (void)draw; return false; }
 
 	virtual bool present() = 0;
 };

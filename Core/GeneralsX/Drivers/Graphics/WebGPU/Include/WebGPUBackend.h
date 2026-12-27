@@ -93,6 +93,7 @@ public:
 		uint32_t sizeBytes,
 		RHI::GfxBufferUpdateMode mode) override;
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
+	bool drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw) override;
 
 	bool present() override;
 
@@ -182,11 +183,11 @@ private:
 	void releaseUploadFrame(UploadFrame &frame);
 	WGPUTextureView getOrCreateRenderView(RHI::TextureHandle handle, uint32_t mipLevel);
 	WGPURenderPipeline getOrCreatePipeline(const RHI::GfxPipelineState &state);
-	WGPURenderPipeline getOrCreateFfpPipeline(const RHI::GfxPipelineState &state, const RHI::GfxVertexLayout &layout, bool instanced = false);
+	WGPURenderPipeline getOrCreateFfpPipeline(const RHI::GfxPipelineState &state, const RHI::GfxVertexLayout &layout, uint8_t instancingMode = 0u);
 	WGPUSampler getOrCreateSampler(const RHI::GfxSamplerState &state);
 	DrawBindingsResult getOrCreateBindGroup(const RHI::GfxDrawBindings &bindings);
 	uint32_t appendVertexUniforms(UploadFrame &frame, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);
-	uint32_t appendInstanceData(UploadFrame &frame, const RHI::GfxRigidInstanceData *data, uint32_t count);
+	uint32_t appendInstanceBytes(UploadFrame &frame, const void *data, uint32_t bytes);
 
 	static void onSubmittedWorkDone(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *userdata1, void *userdata2);
 

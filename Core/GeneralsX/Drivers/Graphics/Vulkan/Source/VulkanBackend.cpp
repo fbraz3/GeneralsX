@@ -245,7 +245,7 @@ struct RenderPassKeyHash
 struct PipelineKey
 {
 	bool isFfp = false;
-	bool instanced = false;
+	uint8_t instancingMode = 0u; // 0=none, 1=rigid, 2=billboard
 	RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader;
 	RHI::PixelShaderHandle customPixelShader = RHI::kInvalidPixelShader;
 	uint32_t colorFormat = 0u;
@@ -275,7 +275,7 @@ struct PipelineKey
 	bool operator==(const PipelineKey &other) const
 	{
 		if (isFfp != other.isFfp ||
-			instanced != other.instanced ||
+			instancingMode != other.instancingMode ||
 			customVertexShader != other.customVertexShader ||
 			customPixelShader != other.customPixelShader ||
 			colorFormat != other.colorFormat ||
@@ -303,7 +303,8 @@ struct PipelineKey
 		{
 			return false;
 		}
-		if (!isFfp && customVertexShader == RHI::kInvalidVertexShader)
+		if ((!isFfp && customVertexShader == RHI::kInvalidVertexShader) ||
+			(isFfp && instancingMode == 2u))
 		{
 			return true;
 		}
@@ -341,7 +342,7 @@ struct PipelineKeyHash
 			h *= 1099511628211ull;
 		};
 		mix(key.isFfp ? 1ull : 0ull);
-		mix(key.instanced ? 1ull : 0ull);
+		mix(key.instancingMode);
 		mix(key.customVertexShader);
 		mix(key.customPixelShader);
 		mix(key.colorFormat);
@@ -366,7 +367,7 @@ struct PipelineKeyHash
 		mix(key.stencilFail);
 		mix(key.stencilDepthFail);
 		mix(key.stencilPass);
-		if (key.isFfp)
+		if (key.isFfp && key.instancingMode != 2u)
 		{
 			mix(key.layout.fvfKey);
 			mix(key.layout.stride);
@@ -1207,6 +1208,7 @@ struct VulkanBackend::Impl
 	VkShaderModule canonicalVertMod = VK_NULL_HANDLE;
 	VkShaderModule ffpVertMod = VK_NULL_HANDLE;
 	VkShaderModule ffpInstancedVertMod = VK_NULL_HANDLE;
+	VkShaderModule ffpBillboardVertMod = VK_NULL_HANDLE;
 	VkShaderModule combinerFragMod = VK_NULL_HANDLE;
 	VkDescriptorSetLayout uboSetLayout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout samplerSetLayout = VK_NULL_HANDLE;
@@ -2503,7 +2505,9 @@ struct VulkanBackend::Impl
 			return it->second;
 		}
 
-		VkShaderModule vsMod = key.isFfp ? (key.instanced ? ffpInstancedVertMod : ffpVertMod) : canonicalVertMod;
+		VkShaderModule vsMod = key.isFfp
+			? (key.instancingMode == 2u ? ffpBillboardVertMod : (key.instancingMode == 1u ? ffpInstancedVertMod : ffpVertMod))
+			: canonicalVertMod;
 		const VkCustomVertexShader *customVsEntry = nullptr;
 		if (key.customVertexShader != RHI::kInvalidVertexShader)
 		{
@@ -2577,6 +2581,14 @@ struct VulkanBackend::Impl
 			attrs.push_back({ 5u, 0u, VK_FORMAT_R32G32_SFLOAT, static_cast<uint32_t>(offsetof(RHI::GfxCanonicalVertex, uv) + sizeof(float) * 6) });
 			attrs.push_back({ 6u, 0u, VK_FORMAT_R32_SFLOAT, static_cast<uint32_t>(offsetof(RHI::GfxCanonicalVertex, fog)) });
 		}
+		else if (key.isFfp && key.instancingMode == 2u)
+		{
+			bindings.push_back({ 0u, static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData)), VK_VERTEX_INPUT_RATE_INSTANCE });
+			attrs.push_back({ 0u, 0u, VK_FORMAT_R32G32B32_SFLOAT, 0u });
+			attrs.push_back({ 1u, 0u, VK_FORMAT_R8G8B8A8_UNORM, 12u });
+			attrs.push_back({ 2u, 0u, VK_FORMAT_R32G32B32A32_SFLOAT, 16u });
+			attrs.push_back({ 3u, 0u, VK_FORMAT_R32G32B32A32_SFLOAT, 32u });
+		}
 		else
 		{
 			bindings.push_back({ 0u, key.layout.stride > 0u ? key.layout.stride : 16u, VK_VERTEX_INPUT_RATE_VERTEX });
@@ -2613,7 +2625,7 @@ struct VulkanBackend::Impl
 					attrs.push_back({ loc, 1u, VK_FORMAT_R32G32B32A32_SFLOAT, 32u });
 				}
 			}
-			if (key.instanced)
+			if (key.instancingMode == 1u)
 			{
 				bindings.push_back({ 2u, static_cast<uint32_t>(sizeof(RHI::GfxRigidInstanceData)), VK_VERTEX_INPUT_RATE_INSTANCE });
 				attrs.push_back({ 8u, 2u, VK_FORMAT_R32G32B32A32_SFLOAT, 0u });
@@ -3012,11 +3024,11 @@ struct VulkanBackend::Impl
 		const RHI::GfxVertexUniforms *vertexUniforms,
 		RHI::VertexShaderHandle customVertexShader,
 		const std::array<std::array<float, 4>, 96> *customVsConstants,
-		bool instanced = false)
+		uint8_t instancingMode = 0u)
 	{
 		PipelineKey pkey;
 		pkey.isFfp = isFfp;
-		pkey.instanced = instanced;
+		pkey.instancingMode = instancingMode;
 		pkey.customVertexShader = customVertexShader;
 		pkey.customPixelShader = bindings.pixelShader;
 		pkey.colorFormat = static_cast<uint32_t>(activeColorFormat);
@@ -3440,6 +3452,8 @@ struct VulkanBackend::Impl
 			ffpVertMod = VK_NULL_HANDLE;
 			if (ffpInstancedVertMod) vk.vkDestroyShaderModule(device, ffpInstancedVertMod, nullptr);
 			ffpInstancedVertMod = VK_NULL_HANDLE;
+			if (ffpBillboardVertMod) vk.vkDestroyShaderModule(device, ffpBillboardVertMod, nullptr);
+			ffpBillboardVertMod = VK_NULL_HANDLE;
 			if (combinerFragMod) vk.vkDestroyShaderModule(device, combinerFragMod, nullptr);
 			combinerFragMod = VK_NULL_HANDLE;
 
@@ -3725,6 +3739,7 @@ bool VulkanBackend::initializeAdapter()
 	info.supportsMSAA4x = (msaaMask & VK_SAMPLE_COUNT_4_BIT) != 0;
 	info.supportsGpuFixedFunction = true;
 	info.supportsGpuInstancing = true;
+	info.supportsGpuBillboardInstancing = true;
 	info.supportsZBias = true;
 	info.supportsBlendOp = true;
 	info.supportsBorderAddress = true;
@@ -4010,6 +4025,7 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	if (!makeShaderModule(getCanonicalVertSpirv(), m_impl->canonicalVertMod) ||
 		!makeShaderModule(getFfpVertSpirv(), m_impl->ffpVertMod) ||
 		!makeShaderModule(getFfpInstancedVertSpirv(), m_impl->ffpInstancedVertMod) ||
+		!makeShaderModule(getFfpBillboardVertSpirv(), m_impl->ffpBillboardVertMod) ||
 		!makeShaderModule(getCombinerFragSpirv(), m_impl->combinerFragMod))
 	{
 		m_impl->setError("Failed to create Vulkan SPIR-V shader modules");
@@ -5960,7 +5976,7 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		draw.instanceData != nullptr &&
 		draw.instanceCount > 1u &&
 		m_impl->ffpInstancedVertMod != VK_NULL_HANDLE);
-	if (!m_impl->bindPipelineAndDescriptors(!isCustomVs, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, draw.vertexShaderConstants, instanced))
+	if (!m_impl->bindPipelineAndDescriptors(!isCustomVs, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, draw.vertexShaderConstants, instanced ? 1u : 0u))
 	{
 		return false;
 	}
@@ -6028,6 +6044,65 @@ bool VulkanBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		m_impl->vk.vkCmdDraw(cmd, draw.vertexCount, instanceCount, 0u, 0u);
 	}
+	return true;
+}
+
+bool VulkanBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_impl->deviceReady || !m_impl->ffpBillboardVertMod ||
+		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+	if (m_impl->pendingReopenTarget && !m_impl->renderPassActive)
+	{
+		if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
+		{
+			return false;
+		}
+	}
+	if (!m_impl->renderPassActive)
+	{
+		return false;
+	}
+
+	RHI::GfxVertexLayout dummyLayout;
+	dummyLayout.fvfKey = 0x42u; // D3DFVF_XYZ | D3DFVF_DIFFUSE -> sets kVulkanFvfFlag_HasDiffuse (4u)
+	dummyLayout.stride = static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	dummyLayout.attributeCount = 1u;
+	dummyLayout.attributes[0].semantic = RHI::GfxVertexAttrSemantic::Diffuse;
+	dummyLayout.attributes[0].format = RHI::GfxVertexAttrFormat::ColorBGRA8;
+	dummyLayout.attributes[0].offset = 12u;
+
+	if (!m_impl->bindPipelineAndDescriptors(
+			true,
+			draw.pipeline,
+			&dummyLayout,
+			draw.bindings,
+			draw.vertexUniforms,
+			RHI::kInvalidVertexShader,
+			nullptr,
+			2u))
+	{
+		return false;
+	}
+
+	const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxBillboardInstanceData);
+	VkBuffer instBuf = VK_NULL_HANDLE;
+	VkDeviceSize instOffset = 0u;
+	void *instMapped = nullptr;
+	if (!m_impl->allocateStagingSlice(true, instBytes, instBuf, instOffset, instMapped))
+	{
+		return false;
+	}
+	std::memcpy(instMapped, draw.instances, instBytes);
+
+	VkCommandBuffer cmd = m_impl->frames[m_impl->frameIndex].cmdBuffer;
+	m_impl->vk.vkCmdBindVertexBuffers(cmd, 0u, 1u, &instBuf, &instOffset);
+	m_impl->boundVB = VK_NULL_HANDLE;
+	m_impl->defaultAttrBound = false;
+
+	m_impl->vk.vkCmdDraw(cmd, 6u, draw.instanceCount, 0u, 0u);
 	return true;
 }
 

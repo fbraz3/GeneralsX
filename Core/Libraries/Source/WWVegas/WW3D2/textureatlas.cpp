@@ -42,6 +42,7 @@ void TextureAtlasClass::Reset()
 	OutOfSpaceFrame = 0;
 	PacksThisFrame = 0;
 	AtlasDisabled = false;
+	++Generation;
 }
 
 TextureAtlasClass::TextureLocation TextureAtlasClass::Find_Or_Insert(TextureClass& source, const bool premultiplyAlpha)
@@ -109,6 +110,7 @@ void TextureAtlasClass::Evict_Oldest_Page()
 	Pages.back().rows.clear();
 	Pages.back().usedHeight = 0;
 	OutOfSpace = false;
+	++Generation;
 }
 
 TextureAtlasClass::TextureLocation TextureAtlasClass::Pack_Texture(const TextureClass& source, const bool premultiplyAlpha)

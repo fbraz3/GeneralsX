@@ -607,6 +607,15 @@ TEST(D3D11DriverTest, ProvidesFfpInstancedVertexShaderHlsl)
 	EXPECT_NE(std::strstr(source, "TEXCOORD5"), nullptr);
 }
 
+TEST(D3D11DriverTest, ProvidesFfpBillboardVertexShaderHlsl)
+{
+	const char *source = GeneralsX::Graphics::D3D11::getFfpBillboardVertexShaderHlsl();
+	ASSERT_NE(source, nullptr);
+	EXPECT_NE(std::strstr(source, "SV_VertexID"), nullptr);
+	EXPECT_NE(std::strstr(source, "input.axes"), nullptr);
+	EXPECT_EQ(std::strstr(source, ".bgra"), nullptr);
+}
+
 #endif // SAGE_GFX_D3D11
 
 } // namespace

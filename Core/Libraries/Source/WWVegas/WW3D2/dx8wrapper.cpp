@@ -2716,6 +2716,41 @@ bool DX8Wrapper::Draw_Strip_Instanced(
 	return Draw_Instanced(D3DPT_TRIANGLESTRIP, start_index, polygon_count, min_vertex_index, vertex_count, transforms, instance_count);
 }
 
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion
+bool DX8Wrapper::Supports_Gpu_Billboard_Instancing()
+{
+	return IsInitted && D3DDevice != nullptr && GeneralsX::Graphics::supportsGpuBillboardInstancing(D3DDevice);
+}
+
+bool DX8Wrapper::Draw_Billboards_Instanced(
+	const GeneralsX::Graphics::BillboardInstance *billboards,
+	unsigned int count)
+{
+	if (!billboards || count == 0u || !Supports_Gpu_Billboard_Instancing()) return false;
+
+	DX8_THREAD_ASSERT();
+	Apply_Render_State_Changes();
+
+	if (!_Is_Triangle_Draw_Enabled()) return true;
+
+	constexpr unsigned int kMaxBillboardsPerDraw = 4096u;
+	unsigned int offset = 0u;
+	while (offset < count)
+	{
+		const unsigned int chunk = (count - offset > kMaxBillboardsPerDraw)
+			? kMaxBillboardsPerDraw
+			: (count - offset);
+		if (!GeneralsX::Graphics::drawBillboardsInstanced(D3DDevice, billboards + offset, chunk))
+		{
+			return false;
+		}
+		DX8_RECORD_RENDER(2u * chunk, 4u * chunk, render_state.shader);
+		DX8_RECORD_DRAW_CALLS();
+		offset += chunk;
+	}
+	return true;
+}
+
 // ----------------------------------------------------------------------------
 //
 //

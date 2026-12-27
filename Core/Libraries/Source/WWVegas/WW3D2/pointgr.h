@@ -210,6 +210,8 @@ public:
 private:
 	static Vector3 _TriVertexLocationOrientationTable[256][3];
 	static Vector3 _QuadVertexLocationOrientationTable[256][4];
+	static float   _QuadHalfCosTable[256];
+	static float   _QuadHalfSinTable[256];
 	static Vector3 _ScreenspaceVertexLocationSizeTable[2][3];
 	static Vector2 *_TriVertexUVFrameTable[5];
 	static Vector2 *_QuadVertexUVFrameTable[5];

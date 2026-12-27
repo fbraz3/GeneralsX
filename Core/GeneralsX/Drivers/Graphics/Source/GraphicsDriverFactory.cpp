@@ -152,6 +152,8 @@ const GraphicsDriverDescriptor *s_preInitedDriver = nullptr;
 InstancedDrawHook s_instancedHook = {};
 bool s_instancingEnvChecked = false;
 bool s_instancingDisabledByEnv = false;
+bool s_gpuParticlesEnvChecked = false;
+bool s_gpuParticlesDisabledByEnv = false;
 
 bool isGpuInstancingDisabledByEnv()
 {
@@ -165,6 +167,20 @@ bool isGpuInstancingDisabledByEnv()
 			!equalsIgnoreCase(val, "off"));
 	}
 	return s_instancingDisabledByEnv;
+}
+
+bool isGpuParticlesDisabledByEnv()
+{
+	if (!s_gpuParticlesEnvChecked)
+	{
+		s_gpuParticlesEnvChecked = true;
+		const char *val = std::getenv("GENERALSX_DISABLE_GPU_PARTICLES");
+		s_gpuParticlesDisabledByEnv = (val != nullptr && val[0] != '\0' &&
+			!equalsIgnoreCase(val, "0") &&
+			!equalsIgnoreCase(val, "false") &&
+			!equalsIgnoreCase(val, "off"));
+	}
+	return s_gpuParticlesDisabledByEnv;
 }
 
 void captureDescriptorError(const GraphicsDriverDescriptor *desc, const char *fallbackMessage)
@@ -544,6 +560,35 @@ bool drawIndexedInstanced(
 		instanceCount);
 }
 
+bool supportsGpuBillboardInstancing(void *d3d8Device)
+{
+	if (isGpuParticlesDisabledByEnv())
+	{
+		return false;
+	}
+	return d3d8Device != nullptr &&
+		s_instancedHook.deviceToken == d3d8Device &&
+		s_instancedHook.supportsGpuBillboardInstancing != nullptr &&
+		s_instancedHook.supportsGpuBillboardInstancing(d3d8Device);
+}
+
+bool drawBillboardsInstanced(
+	void *d3d8Device,
+	const BillboardInstance *instances,
+	uint32_t instanceCount)
+{
+	if (d3d8Device == nullptr ||
+		s_instancedHook.deviceToken != d3d8Device ||
+		s_instancedHook.drawBillboardsInstanced == nullptr)
+	{
+		return false;
+	}
+	return s_instancedHook.drawBillboardsInstanced(
+		d3d8Device,
+		instances,
+		instanceCount);
+}
+
 void resetGraphicsDriverStateForTesting()
 {
 	s_cliDriver.clear();
@@ -555,6 +600,8 @@ void resetGraphicsDriverStateForTesting()
 	s_instancedHook = {};
 	s_instancingEnvChecked = false;
 	s_instancingDisabledByEnv = false;
+	s_gpuParticlesEnvChecked = false;
+	s_gpuParticlesDisabledByEnv = false;
 }
 
 } // namespace Graphics

@@ -155,6 +155,15 @@ TEST(OpenGLDriverTest, ProvidesFfpInstancedVertexShader)
 	EXPECT_NE(std::strstr(source, "a_instRow0"), nullptr);
 }
 
+TEST(OpenGLDriverTest, ProvidesFfpBillboardVertexShader)
+{
+	const char *source = GeneralsX::Graphics::OpenGL::getFixedFunctionBillboardVertexShaderGlsl();
+	ASSERT_NE(source, nullptr);
+	EXPECT_NE(std::strstr(source, "a_center"), nullptr);
+	EXPECT_NE(std::strstr(source, "a_color.bgra"), nullptr);
+	EXPECT_NE(std::strstr(source, "a_axes"), nullptr);
+}
+
 #endif // SAGE_GFX_OPENGL
 
 } // namespace

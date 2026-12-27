@@ -697,6 +697,7 @@ bool OpenGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_gl.GenBuffers(1, &m_instanceVBO);
 	m_gl.GenVertexArrays(1, &m_ffpVAO);
 	m_gl.GenVertexArrays(1, &m_ffpInstancedVAO);
+	m_gl.GenVertexArrays(1, &m_ffpBillboardVAO);
 	m_gl.GenVertexArrays(1, &m_customVsVAO);
 	m_gl.GenBuffers(1, &m_vertexUBO);
 	m_gl.GenBuffers(1, &m_combinerUBO);
@@ -709,6 +710,8 @@ bool OpenGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_instanceVBOSize = 1024u * 1024u;
 	m_cachedAdapterInfo.supportsGpuInstancing =
 		(m_gl.VertexAttribDivisor != nullptr && m_gl.DrawElementsInstancedBaseVertex != nullptr);
+	m_cachedAdapterInfo.supportsGpuBillboardInstancing =
+		(m_shaders.ffpBillboardProgram != 0u && m_gl.VertexAttribDivisor != nullptr && m_gl.DrawArraysInstanced != nullptr);
 	allocateStreamingRings();
 
 	m_gl.BindVertexArray(m_canonicalVAO);
@@ -972,6 +975,11 @@ void OpenGLBackend::destroyDevice()
 		m_gl.DeleteVertexArrays(1, &m_ffpInstancedVAO);
 		m_ffpInstancedVAO = 0;
 	}
+	if (m_ffpBillboardVAO && m_gl.DeleteVertexArrays)
+	{
+		m_gl.DeleteVertexArrays(1, &m_ffpBillboardVAO);
+		m_ffpBillboardVAO = 0;
+	}
 	if (m_customVsVAO && m_gl.DeleteVertexArrays)
 	{
 		m_gl.DeleteVertexArrays(1, &m_customVsVAO);
@@ -1153,16 +1161,20 @@ void OpenGLBackend::destroyVertexShader(RHI::VertexShaderHandle handle)
 	m_vertexShaders.erase(it);
 }
 
-GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, bool instanced)
+GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode)
 {
 	if (vsHandle == RHI::kInvalidVertexShader && psHandle == RHI::kInvalidPixelShader)
 	{
-		return instanced ? m_shaders.ffpInstancedProgram : m_shaders.ffpProgram;
+		if (instancingMode == 2u) return m_shaders.ffpBillboardProgram;
+		return (instancingMode == 1u) ? m_shaders.ffpInstancedProgram : m_shaders.ffpProgram;
 	}
 
-	const RHI::VertexShaderHandle keyVs = (instanced && vsHandle == RHI::kInvalidVertexShader)
-		? static_cast<RHI::VertexShaderHandle>(0xFFFFFFFEu)
-		: vsHandle;
+	RHI::VertexShaderHandle keyVs = vsHandle;
+	if (vsHandle == RHI::kInvalidVertexShader)
+	{
+		if (instancingMode == 1u) keyVs = static_cast<RHI::VertexShaderHandle>(0xFFFFFFFEu);
+		else if (instancingMode == 2u) keyVs = static_cast<RHI::VertexShaderHandle>(0xFFFFFFFDu);
+	}
 	const uint64_t key = makeProgramKey(keyVs, psHandle);
 	const auto existing = m_customPrograms.find(key);
 	if (existing != m_customPrograms.end())
@@ -1170,7 +1182,9 @@ GLuint OpenGLBackend::getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::
 		return existing->second.program;
 	}
 
-	GLuint vertShader = instanced ? m_shaders.ffpInstancedVert : m_shaders.ffpVert;
+	GLuint vertShader = (instancingMode == 2u)
+		? m_shaders.ffpBillboardVert
+		: ((instancingMode == 1u) ? m_shaders.ffpInstancedVert : m_shaders.ffpVert);
 	if (vsHandle != RHI::kInvalidVertexShader)
 	{
 		const auto vsIt = m_vertexShaders.find(vsHandle);
@@ -3237,7 +3251,7 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	const GLuint targetProgram = getOrCreateProgram(
 		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
 		draw.bindings.pixelShader,
-		instanced);
+		instanced ? 1u : 0u);
 	if (m_boundProgram != targetProgram)
 	{
 		m_gl.UseProgram(targetProgram);
@@ -3557,6 +3571,123 @@ bool OpenGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		m_gl.DrawArrays(mode, 0, static_cast<GLsizei>(draw.vertexCount));
 	}
 
+	return true;
+}
+
+bool OpenGLBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_deviceReady || !m_shaders.ffpBillboardProgram ||
+		!m_gl.VertexAttribDivisor || !m_gl.DrawArraysInstanced ||
+		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+	ensureCurrentContext();
+
+	const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxBillboardInstanceData);
+	size_t instByteOffset = 0u;
+	if (m_usePersistentRings && m_instanceVboMapped)
+	{
+		if (m_instanceCursor + instBytes > m_instanceVBOSize)
+		{
+			// Never wrap within an in-flight persistent frame slice; fall back to CPU path.
+			return false;
+		}
+		instByteOffset = static_cast<size_t>(m_ringFrameIndex) * m_instanceVBOSize + m_instanceCursor;
+		std::memcpy(m_instanceVboMapped + instByteOffset, draw.instances, instBytes);
+		m_instanceCursor += instBytes;
+	}
+	else
+	{
+		m_gl.BindBuffer(kGL_ARRAY_BUFFER, m_instanceVBO);
+		if (instBytes > m_instanceVBOSize)
+		{
+			m_instanceVBOSize = instBytes;
+			m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_instanceVBOSize), draw.instances, kGL_STREAM_DRAW);
+			m_instanceCursor = instBytes;
+			instByteOffset = 0u;
+		}
+		else
+		{
+			if (m_instanceCursor + instBytes > m_instanceVBOSize)
+			{
+				m_gl.BufferData(kGL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_instanceVBOSize), nullptr, kGL_STREAM_DRAW);
+				m_instanceCursor = 0u;
+			}
+			instByteOffset = m_instanceCursor;
+			m_gl.BufferSubData(kGL_ARRAY_BUFFER, static_cast<GLintptr>(instByteOffset), static_cast<GLsizeiptr>(instBytes), draw.instances);
+			m_instanceCursor += instBytes;
+		}
+	}
+
+	applyPipelineAndBindings(draw.pipeline, draw.bindings);
+
+	const float fbW = m_activeOffscreen
+		? static_cast<float>(m_targetWidth)
+		: static_cast<float>(m_cachedFbWidth > 0 ? m_cachedFbWidth : static_cast<int>(m_targetWidth));
+	const float fbH = m_activeOffscreen
+		? static_cast<float>(m_targetHeight)
+		: static_cast<float>(m_cachedFbHeight > 0 ? m_cachedFbHeight : static_cast<int>(m_targetHeight));
+	constexpr uint32_t kBillboardFvfFlags = 4u; // kGLFvfFlag_HasDiffuse
+	const bool versionSkip = (m_hasLastVertexBlock &&
+		draw.vertexUniforms->version != 0u &&
+		draw.vertexUniforms->version == m_lastVertexUniformVersion &&
+		kBillboardFvfFlags == m_lastVertexFvfFlags &&
+		m_activeOffscreen == m_lastVertexFlipY &&
+		fbW == m_lastVertexFbW &&
+		fbH == m_lastVertexFbH);
+	if (!versionSkip)
+	{
+		const GLVertexUniformBlock vsBlock = packVertexUniformBlock(*draw.vertexUniforms, kBillboardFvfFlags, m_activeOffscreen, fbW, fbH);
+		if (!m_hasLastVertexBlock || std::memcmp(&vsBlock, &m_lastVertexBlock, sizeof(vsBlock)) != 0)
+		{
+			uploadRingUbo(
+				m_vertexUBO,
+				m_vertexUboMapped,
+				0u,
+				kVertexUboRingBytes,
+				m_vertexUboOffset,
+				&vsBlock,
+				sizeof(vsBlock));
+			m_lastVertexBlock = vsBlock;
+			m_hasLastVertexBlock = true;
+		}
+		m_lastVertexUniformVersion = draw.vertexUniforms->version;
+		m_lastVertexFvfFlags = kBillboardFvfFlags;
+		m_lastVertexFlipY = m_activeOffscreen;
+		m_lastVertexFbW = fbW;
+		m_lastVertexFbH = fbH;
+	}
+
+	const GLuint targetProgram = getOrCreateProgram(RHI::kInvalidVertexShader, draw.bindings.pixelShader, 2u);
+	if (m_boundProgram != targetProgram)
+	{
+		m_gl.UseProgram(targetProgram);
+		m_boundProgram = targetProgram;
+	}
+
+	if (m_boundVAO != m_ffpBillboardVAO)
+	{
+		m_gl.BindVertexArray(m_ffpBillboardVAO);
+		m_boundVAO = m_ffpBillboardVAO;
+	}
+
+	m_gl.BindBuffer(kGL_ARRAY_BUFFER, m_instanceVBO);
+	const GLsizei instStride = static_cast<GLsizei>(sizeof(RHI::GfxBillboardInstanceData));
+	m_gl.EnableVertexAttribArray(0);
+	m_gl.VertexAttribPointer(0, 3, kGL_FLOAT, kGL_FALSE, instStride, reinterpret_cast<const void *>(static_cast<uintptr_t>(instByteOffset + 0u)));
+	m_gl.VertexAttribDivisor(0, 1u);
+	m_gl.EnableVertexAttribArray(1);
+	m_gl.VertexAttribPointer(1, 4, kGL_UNSIGNED_BYTE, kGL_TRUE, instStride, reinterpret_cast<const void *>(static_cast<uintptr_t>(instByteOffset + 12u)));
+	m_gl.VertexAttribDivisor(1, 1u);
+	m_gl.EnableVertexAttribArray(2);
+	m_gl.VertexAttribPointer(2, 4, kGL_FLOAT, kGL_FALSE, instStride, reinterpret_cast<const void *>(static_cast<uintptr_t>(instByteOffset + 16u)));
+	m_gl.VertexAttribDivisor(2, 1u);
+	m_gl.EnableVertexAttribArray(3);
+	m_gl.VertexAttribPointer(3, 4, kGL_FLOAT, kGL_FALSE, instStride, reinterpret_cast<const void *>(static_cast<uintptr_t>(instByteOffset + 32u)));
+	m_gl.VertexAttribDivisor(3, 1u);
+
+	m_gl.DrawArraysInstanced(kGL_TRIANGLES, 0, 6, static_cast<GLsizei>(draw.instanceCount));
 	return true;
 }
 

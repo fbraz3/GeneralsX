@@ -98,6 +98,14 @@ class IndexBufferClass;
 class DynamicIBAccessClass;
 class TextureClass;
 class ZTextureClass;
+
+namespace GeneralsX
+{
+namespace Graphics
+{
+struct BillboardInstance;
+}
+}
 class LightClass;
 class SurfaceClass;
 class DX8Caps;
@@ -416,6 +424,10 @@ public:
 		unsigned short vertex_count,
 		const Matrix3D *transforms,
 		unsigned int instance_count);
+	static bool Supports_Gpu_Billboard_Instancing();
+	static bool Draw_Billboards_Instanced(
+		const GeneralsX::Graphics::BillboardInstance *billboards,
+		unsigned int count);
 
 	/*
 	** Resources

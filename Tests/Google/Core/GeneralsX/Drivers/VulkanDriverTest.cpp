@@ -121,6 +121,14 @@ TEST(VulkanDriverTest, ProvidesFfpInstancedVertSpirv)
 	EXPECT_EQ(spv.words[0], 0x07230203u);
 }
 
+TEST(VulkanDriverTest, ProvidesFfpBillboardVertSpirv)
+{
+	const auto spv = GeneralsX::Graphics::Vulkan::getFfpBillboardVertSpirv();
+	ASSERT_NE(spv.words, nullptr);
+	ASSERT_GT(spv.wordCount, 0u);
+	EXPECT_EQ(spv.words[0], 0x07230203u);
+}
+
 #endif // SAGE_GFX_VULKAN
 
 } // namespace

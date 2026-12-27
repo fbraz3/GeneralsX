@@ -374,11 +374,12 @@ void main()
         }
     }
 
+    vec4 clipWorldPos = (!preTransformed && u_vs.miscFlags.y != 0u) ? (u_vs.world * worldPos) : vec4(0.0);
     for (int p = 0; p < 6; ++p)
     {
         if (!preTransformed && (u_vs.miscFlags.y & (1u << p)) != 0u)
         {
-            gl_ClipDistance[p] = dot(worldPos, u_vs.clipPlanes[p]);
+            gl_ClipDistance[p] = dot(clipWorldPos, u_vs.clipPlanes[p]);
         }
         else
         {
@@ -534,12 +535,13 @@ void main()
     bool hasSpecular    = (fvfFlags & 8u) != 0u;
 
     vec4 localPos = vec4(a_position.xyz, 1.0);
-    vec4 worldPos = vec4(
-        dot(a_instRow0, localPos),
-        dot(a_instRow1, localPos),
-        dot(a_instRow2, localPos),
-        1.0);
-    vec4 cameraPos = u_vs.view * worldPos;
+    // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 a_instRow0..2 carry CPU-premultiplied worldView rows; reuse u_vs.worldView 4th row for bit-exact depth parity with ffp VS.
+    mat4 instWorldView = mat4(
+        vec4(a_instRow0.x, a_instRow1.x, a_instRow2.x, u_vs.worldView[0].w),
+        vec4(a_instRow0.y, a_instRow1.y, a_instRow2.y, u_vs.worldView[1].w),
+        vec4(a_instRow0.z, a_instRow1.z, a_instRow2.z, u_vs.worldView[2].w),
+        vec4(a_instRow0.w, a_instRow1.w, a_instRow2.w, u_vs.worldView[3].w));
+    vec4 cameraPos = instWorldView * localPos;
     vec4 clipPos = u_vs.projection * cameraPos;
 
     float hpW = (u_vs.extraParams.y > 0.0) ? u_vs.extraParams.y : u_vs.viewport.z;
@@ -596,11 +598,10 @@ void main()
         vec3 cf2 = cross(r0, r1);
         float det = dot(r0, cf0);
         float invDet = (abs(det) > 1.0e-12) ? (1.0 / det) : 1.0;
-        vec3 worldNormal = vec3(
+        camNormal = vec3(
             dot(cf0, a_normal),
             dot(cf1, a_normal),
             dot(cf2, a_normal)) * invDet;
-        camNormal = mat3(u_vs.normalMatrix) * worldNormal;
         if (u_vs.lightFlags.z != 0u ||
             (u_vs.texCoordIndex.x & 0xffff0000u) != 0u ||
             (u_vs.texCoordIndex.y & 0xffff0000u) != 0u ||
@@ -700,14 +701,7 @@ void main()
 
     for (int p = 0; p < 6; ++p)
     {
-        if (!preTransformed && (u_vs.miscFlags.y & (1u << p)) != 0u)
-        {
-            gl_ClipDistance[p] = dot(worldPos, u_vs.clipPlanes[p]);
-        }
-        else
-        {
-            gl_ClipDistance[p] = 1.0;
-        }
+        gl_ClipDistance[p] = 1.0;
     }
 
     v_color = outColor;
@@ -716,6 +710,152 @@ void main()
     v_uv1 = computeStageUV(1u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.y, u_vs.texTransformFlags.y);
     v_uv2 = computeStageUV(2u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.z, u_vs.texTransformFlags.z);
     v_uv3 = computeStageUV(3u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w);
+    v_fog = fogFactor;
+}
+)GLSL";
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion vertex shader
+const char *kFixedFunctionBillboardVertexShader = R"GLSL(
+#version 330 core
+layout(location = 0) in vec3 a_center;
+layout(location = 1) in vec4 a_color;
+layout(location = 2) in vec4 a_uvRect;
+layout(location = 3) in vec4 a_axes;
+
+struct GLLight
+{
+    uvec4 meta;
+    vec4 position;
+    vec4 direction;
+    vec4 diffuse;
+    vec4 ambient;
+    vec4 specular;
+    vec4 attenuation;
+    vec4 spotAngles;
+};
+
+layout(std140) uniform VertexUniforms
+{
+    mat4 world;
+    mat4 view;
+    mat4 projection;
+    mat4 worldView;
+    mat4 worldViewProj;
+    mat4 normalMatrix;
+    mat4 textureMatrices[4];
+    uvec4 texCoordIndex;
+    uvec4 texTransformFlags;
+    vec4 viewport;
+    vec4 materialDiffuse;
+    vec4 materialAmbient;
+    vec4 materialSpecular;
+    vec4 materialEmissive;
+    vec4 globalAmbient;
+    uvec4 lightFlags;
+    uvec4 materialSources;
+    uvec4 fogFlags;
+    vec4 fogParams;
+    vec4 extraParams;      // x=flipY (+1 or -1), y=fbWidth, z=fbHeight, w=unused
+    uvec4 miscFlags;
+    vec4 clipPlanes[6];
+    GLLight lights[8];
+} u_vs;
+
+out vec4 v_color;
+out vec4 v_specular;
+out vec4 v_uv0;
+out vec4 v_uv1;
+out vec4 v_uv2;
+out vec4 v_uv3;
+out float v_fog;
+
+void main()
+{
+    int vid = gl_VertexID;
+    vec2 corner;
+    vec2 uv;
+    if (vid == 0 || vid == 5)
+    {
+        corner = vec2(-1.0, 1.0);
+        uv = vec2(a_uvRect.x, a_uvRect.y);
+    }
+    else if (vid == 1)
+    {
+        corner = vec2(-1.0, -1.0);
+        uv = vec2(a_uvRect.x, a_uvRect.w);
+    }
+    else if (vid == 2 || vid == 3)
+    {
+        corner = vec2(1.0, -1.0);
+        uv = vec2(a_uvRect.z, a_uvRect.w);
+    }
+    else
+    {
+        corner = vec2(1.0, 1.0);
+        uv = vec2(a_uvRect.z, a_uvRect.y);
+    }
+
+    vec4 cameraPos = vec4(
+        a_center.x + corner.x * a_axes.x + corner.y * a_axes.z,
+        a_center.y + corner.x * a_axes.y + corner.y * a_axes.w,
+        a_center.z,
+        1.0);
+    vec4 clipPos = u_vs.projection * cameraPos;
+
+    float hpW = (u_vs.extraParams.y > 0.0) ? u_vs.extraParams.y : u_vs.viewport.z;
+    float hpH = (u_vs.extraParams.z > 0.0) ? u_vs.extraParams.z : u_vs.viewport.w;
+    if (hpW > 0.0 && hpH > 0.0)
+    {
+        clipPos.x += clipPos.w / hpW;
+        clipPos.y -= clipPos.w / hpH;
+    }
+
+    gl_Position = vec4(clipPos.x, clipPos.y * u_vs.extraParams.x, clipPos.z * 2.0 - clipPos.w, clipPos.w);
+    gl_PointSize = 1.0;
+
+    float fogFactor = 1.0;
+    if (u_vs.fogFlags.x != 0u)
+    {
+        float dist = (u_vs.fogFlags.z != 0u) ? length(cameraPos.xyz) : abs(cameraPos.z);
+        uint fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u)
+        {
+            float fogStart = u_vs.fogParams.x;
+            float fogEnd = u_vs.fogParams.y;
+            fogFactor = (fogEnd == fogStart)
+                ? ((dist <= fogEnd) ? 1.0 : 0.0)
+                : ((fogEnd - dist) / (fogEnd - fogStart));
+        }
+        else if (fogMode == 1u)
+        {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        }
+        else if (fogMode == 2u)
+        {
+            float dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+    }
+
+    for (int p = 0; p < 6; ++p)
+    {
+        if ((u_vs.miscFlags.y & (1u << p)) != 0u)
+        {
+            gl_ClipDistance[p] = dot(cameraPos, u_vs.clipPlanes[p]);
+        }
+        else
+        {
+            gl_ClipDistance[p] = 1.0;
+        }
+    }
+
+    v_color = a_color.bgra;
+    v_specular = vec4(0.0);
+    v_uv0 = vec4(uv.x, uv.y, 0.0, 1.0);
+    v_uv1 = vec4(0.0, 0.0, 0.0, 1.0);
+    v_uv2 = vec4(0.0, 0.0, 0.0, 1.0);
+    v_uv3 = vec4(0.0, 0.0, 0.0, 1.0);
     v_fog = fogFactor;
 }
 )GLSL";
@@ -2025,6 +2165,11 @@ const char *getFixedFunctionInstancedVertexShaderGlsl()
 	return kFixedFunctionInstancedVertexShader;
 }
 
+const char *getFixedFunctionBillboardVertexShaderGlsl()
+{
+	return kFixedFunctionBillboardVertexShader;
+}
+
 bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outPrograms, std::string &outError)
 {
 	destroyGLShaderPrograms(gl, outPrograms);
@@ -2061,6 +2206,13 @@ bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outProg
 		return false;
 	}
 
+	outPrograms.ffpBillboardVert = compileGLShaderStage(gl, kGL_VERTEX_SHADER, kFixedFunctionBillboardVertexShader, "FixedFunctionBillboardVertex", outError);
+	if (!outPrograms.ffpBillboardVert)
+	{
+		destroyGLShaderPrograms(gl, outPrograms);
+		return false;
+	}
+
 	outPrograms.canonicalProgram = linkGLProgramPair(gl, outPrograms.canonicalVert, outPrograms.combinerFrag, "CanonicalProgram", outError);
 	if (!outPrograms.canonicalProgram)
 	{
@@ -2083,6 +2235,13 @@ bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outProg
 		return false;
 	}
 
+	outPrograms.ffpBillboardProgram = linkGLProgramPair(gl, outPrograms.ffpBillboardVert, outPrograms.combinerFrag, "FixedFunctionBillboardProgram", outError);
+	if (!outPrograms.ffpBillboardProgram)
+	{
+		destroyGLShaderPrograms(gl, outPrograms);
+		return false;
+	}
+
 	return true;
 }
 
@@ -2100,6 +2259,10 @@ void destroyGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &progra
 	{
 		gl.DeleteProgram(programs.ffpInstancedProgram);
 	}
+	if (programs.ffpBillboardProgram && gl.DeleteProgram)
+	{
+		gl.DeleteProgram(programs.ffpBillboardProgram);
+	}
 	if (programs.canonicalVert && gl.DeleteShader)
 	{
 		gl.DeleteShader(programs.canonicalVert);
@@ -2111,6 +2274,10 @@ void destroyGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &progra
 	if (programs.ffpInstancedVert && gl.DeleteShader)
 	{
 		gl.DeleteShader(programs.ffpInstancedVert);
+	}
+	if (programs.ffpBillboardVert && gl.DeleteShader)
+	{
+		gl.DeleteShader(programs.ffpBillboardVert);
 	}
 	if (programs.combinerFrag && gl.DeleteShader)
 	{

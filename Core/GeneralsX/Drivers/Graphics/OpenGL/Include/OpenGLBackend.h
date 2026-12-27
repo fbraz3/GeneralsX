@@ -135,6 +135,7 @@ public:
 		RHI::GfxBufferUpdateMode mode) override;
 	void unmapBuffer(RHI::BufferHandle handle) override;
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
+	bool drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw) override;
 
 	bool present() override;
 
@@ -257,7 +258,7 @@ private:
 	void applyPipelineAndBindings(const RHI::GfxPipelineState &pipeline, const RHI::GfxDrawBindings &bindings, bool forceGammaDisable = false);
 	void uploadRingUbo(GLuint ubo, uint8_t *mappedBase, uint32_t bindingIndex, size_t ringSize, size_t &offset, const void *data, size_t size);
 	GLuint getOrCreateSampler(const RHI::GfxSamplerState &state);
-	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, bool instanced = false);
+	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode = 0u);
 
 	std::string *m_externalErrorSink = nullptr;
 	SDL_Window *m_window     = nullptr;
@@ -290,6 +291,7 @@ private:
 
 	GLuint m_ffpVAO            = 0;
 	GLuint m_ffpInstancedVAO   = 0;
+	GLuint m_ffpBillboardVAO   = 0;
 	GLuint m_customVsVAO       = 0;
 	GLuint m_vertexUBO         = 0;
 	GLuint m_combinerUBO       = 0;

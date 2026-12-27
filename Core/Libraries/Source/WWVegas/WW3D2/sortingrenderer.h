@@ -23,6 +23,14 @@
 class SortingNodeStruct;
 class SphereClass;
 
+namespace GeneralsX
+{
+namespace Graphics
+{
+struct BillboardInstance;
+}
+}
+
 class SortingRendererClass
 {
 	static bool _EnableTriangleDraw;
@@ -44,6 +52,11 @@ public:
 		unsigned short polygon_count,
 		unsigned short min_vertex_index,
 		unsigned short vertex_count);
+
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard sorting entry
+	static void Insert_Billboards(
+		const GeneralsX::Graphics::BillboardInstance *billboards,
+		unsigned count);
 
 	static void Flush();
 	static void Deinit();

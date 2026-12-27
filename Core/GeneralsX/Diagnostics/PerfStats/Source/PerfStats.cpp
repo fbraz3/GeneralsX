@@ -89,6 +89,8 @@ struct Counters
 	std::atomic<uint64_t> ui2dNs{ 0u };
 	std::atomic<uint64_t> instancedDraws{ 0u };
 	std::atomic<uint64_t> instancedInstances{ 0u };
+	std::atomic<uint64_t> billboardDraws{ 0u };
+	std::atomic<uint64_t> billboardInstances{ 0u };
 
 	void reset() noexcept
 	{
@@ -130,6 +132,8 @@ struct Counters
 		ui2dNs.store(0u, std::memory_order_relaxed);
 		instancedDraws.store(0u, std::memory_order_relaxed);
 		instancedInstances.store(0u, std::memory_order_relaxed);
+		billboardDraws.store(0u, std::memory_order_relaxed);
+		billboardInstances.store(0u, std::memory_order_relaxed);
 	}
 };
 
@@ -257,6 +261,8 @@ Snapshot buildSnapshotLocked(State &s, bool resetCounters, double elapsedSec)
 		snap.ui2dNs = s.counters.ui2dNs.exchange(0u, std::memory_order_relaxed);
 		snap.instancedDraws = s.counters.instancedDraws.exchange(0u, std::memory_order_relaxed);
 		snap.instancedInstances = s.counters.instancedInstances.exchange(0u, std::memory_order_relaxed);
+		snap.billboardDraws = s.counters.billboardDraws.exchange(0u, std::memory_order_relaxed);
+		snap.billboardInstances = s.counters.billboardInstances.exchange(0u, std::memory_order_relaxed);
 	}
 	else
 	{
@@ -298,6 +304,8 @@ Snapshot buildSnapshotLocked(State &s, bool resetCounters, double elapsedSec)
 		snap.ui2dNs = s.counters.ui2dNs.load(std::memory_order_relaxed);
 		snap.instancedDraws = s.counters.instancedDraws.load(std::memory_order_relaxed);
 		snap.instancedInstances = s.counters.instancedInstances.load(std::memory_order_relaxed);
+		snap.billboardDraws = s.counters.billboardDraws.load(std::memory_order_relaxed);
+		snap.billboardInstances = s.counters.billboardInstances.load(std::memory_order_relaxed);
 	}
 
 	if (!s.frameSamplesUs.empty())
@@ -403,6 +411,14 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 			static_cast<unsigned long long>(snap.instancedDraws),
 			static_cast<unsigned long long>(snap.instancedInstances));
 	}
+	if (snap.billboardDraws > 0u)
+	{
+		std::fprintf(
+			stderr,
+			" bb=%llu(%llu)",
+			static_cast<unsigned long long>(snap.billboardDraws),
+			static_cast<unsigned long long>(snap.billboardInstances));
+	}
 	std::fprintf(stderr, "\n");
 	if (hasSubPhases)
 	{
@@ -443,7 +459,7 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 				"tex_uploads,buf_uploads,pass_breaks,audio_decodes,audio_cache_hits,crc_calls,"
 				"skin_render_ms,rigid_render_ms,particles_ms,tree_shadow_ms,proj_shadow_ms,"
 				"sleepy_updates_ms,ai_update_ms,partition_update_ms,pathfind_ms,pathfind_calls,part_query_ms,part_query_calls,"
-				"vol_shadow_ms,terrain_ms,water_ms,postproc_ms,sorting_ms,ui_2d_ms,instanced_draws,instanced_instances\n");
+				"vol_shadow_ms,terrain_ms,water_ms,postproc_ms,sorting_ms,ui_2d_ms,instanced_draws,instanced_instances,billboard_draws,billboard_instances\n");
 			s.csvHeaderWritten = true;
 		}
 		std::fprintf(
@@ -451,7 +467,7 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 			"%llu,%.3f,%llu,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
 			"%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
 			"%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%llu,%.4f,%llu,"
-			"%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%llu,%llu\n",
+			"%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%llu,%llu,%llu,%llu\n",
 			static_cast<unsigned long long>(s.windowIndex++),
 			sessionSec,
 			static_cast<unsigned long long>(snap.frames),
@@ -496,7 +512,9 @@ void flushLocked(State &s, std::chrono::steady_clock::time_point now)
 			sortingMs,
 			ui2dMs,
 			static_cast<unsigned long long>(snap.instancedDraws),
-			static_cast<unsigned long long>(snap.instancedInstances));
+			static_cast<unsigned long long>(snap.instancedInstances),
+			static_cast<unsigned long long>(snap.billboardDraws),
+			static_cast<unsigned long long>(snap.billboardInstances));
 		std::fflush(s.csvFile);
 	}
 
@@ -646,6 +664,15 @@ void addInstancedDraw(uint64_t instanceCount)
 	{
 		state().counters.instancedDraws.fetch_add(1u, std::memory_order_relaxed);
 		state().counters.instancedInstances.fetch_add(instanceCount, std::memory_order_relaxed);
+	}
+}
+
+void addBillboardDraw(uint64_t instanceCount)
+{
+	if (isEnabled() && instanceCount > 0u)
+	{
+		state().counters.billboardDraws.fetch_add(1u, std::memory_order_relaxed);
+		state().counters.billboardInstances.fetch_add(instanceCount, std::memory_order_relaxed);
 	}
 }
 

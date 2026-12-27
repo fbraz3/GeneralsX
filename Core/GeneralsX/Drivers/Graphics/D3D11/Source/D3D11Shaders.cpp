@@ -558,12 +558,9 @@ VSOutput main(VSInput input)
     bool hasSpecular    = (fvfFlags & 8u) != 0u;
 
     float4 localPos  = float4(input.position.xyz, 1.0);
-    float4 worldPos  = float4(
-        dot(input.instRow0, localPos),
-        dot(input.instRow1, localPos),
-        dot(input.instRow2, localPos),
-        1.0);
-    float4 cameraPos = mul(u_view, worldPos);
+    // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 input.instRow0..2 carry CPU-premultiplied worldView rows; reuse u_worldView[3] for bit-exact depth parity with ffp_vs.
+    float4x4 instWorldView = float4x4(input.instRow0, input.instRow1, input.instRow2, u_worldView[3]);
+    float4 cameraPos = mul(instWorldView, localPos);
     float4 clipPos   = mul(u_projection, cameraPos);
 
     if (u_viewport.z > 0.0 && u_viewport.w > 0.0)
@@ -583,11 +580,10 @@ VSOutput main(VSInput input)
         float3 cf2 = cross(r0, r1);
         float det = dot(r0, cf0);
         float invDet = (abs(det) > 1.0e-12) ? (1.0 / det) : 1.0;
-        float3 worldNormal = float3(
+        camNormal = float3(
             dot(cf0, input.normal),
             dot(cf1, input.normal),
             dot(cf2, input.normal)) * invDet;
-        camNormal = mul((float3x3)u_normalMatrix, worldNormal);
         if (u_lightFlags.z != 0u)
         {
             float nLen = length(camNormal);
@@ -732,16 +728,6 @@ VSOutput main(VSInput input)
     }
 
     float clipDistances[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
-    if (!preTransformed && u_miscFlags.y != 0u)
-    {
-        for (int p = 0; p < 6; ++p)
-        {
-            if ((u_miscFlags.y & (1u << p)) != 0u)
-            {
-                clipDistances[p] = dot(worldPos, u_clipPlanes[p]);
-            }
-        }
-    }
 
     VSOutput output;
     output.position = clipPos;
@@ -751,6 +737,160 @@ VSOutput main(VSInput input)
     output.uv1      = computeStageUV(input, 1u, fvfFlags, preTransformed, cameraPos, camNormal, u_texCoordIndex.y, u_texTransformFlags.y);
     output.uv2      = computeStageUV(input, 2u, fvfFlags, preTransformed, cameraPos, camNormal, u_texCoordIndex.z, u_texTransformFlags.z);
     output.uv3      = computeStageUV(input, 3u, fvfFlags, preTransformed, cameraPos, camNormal, u_texCoordIndex.w, u_texTransformFlags.w);
+    output.fog      = fogFactor;
+    output.clip0    = float4(clipDistances[0], clipDistances[1], clipDistances[2], clipDistances[3]);
+    output.clip1    = float2(clipDistances[4], clipDistances[5]);
+    return output;
+}
+)HLSL";
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion vertex shader
+const char *kFfpBillboardVertexShaderHlsl = R"HLSL(
+struct VSInput
+{
+    float3 center : TEXCOORD0;
+    // DXGI_FORMAT_B8G8R8A8_UNORM already swizzles BGRA bytes into RGBA on vertex fetch.
+    float4 color  : COLOR0;
+    float4 uvRect : TEXCOORD1;
+    float4 axes   : TEXCOORD2;
+    uint   vid    : SV_VertexID;
+};
+
+struct VSOutput
+{
+    float4 position : SV_POSITION;
+    float4 color    : COLOR0;
+    float4 specular : COLOR1;
+    float4 uv0      : TEXCOORD0;
+    float4 uv1      : TEXCOORD1;
+    float4 uv2      : TEXCOORD2;
+    float4 uv3      : TEXCOORD3;
+    float  fog      : TEXCOORD4;
+    float4 clip0    : SV_ClipDistance0;
+    float2 clip1    : SV_ClipDistance1;
+};
+
+struct D3D11Light
+{
+    uint4  meta;
+    float4 position;
+    float4 direction;
+    float4 diffuse;
+    float4 ambient;
+    float4 specular;
+    float4 attenuation;
+    float4 spotAngles;
+};
+
+cbuffer VertexUniforms : register(b0)
+{
+    column_major float4x4 u_world;
+    column_major float4x4 u_view;
+    column_major float4x4 u_projection;
+    column_major float4x4 u_worldView;
+    column_major float4x4 u_worldViewProj;
+    column_major float4x4 u_normalMatrix;
+    column_major float4x4 u_textureMatrices[4];
+    uint4                 u_texCoordIndex;
+    uint4                 u_texTransformFlags;
+    float4                u_viewport;
+    float4                u_materialDiffuse;
+    float4                u_materialAmbient;
+    float4                u_materialSpecular;
+    float4                u_materialEmissive;
+    float4                u_globalAmbient;
+    uint4                 u_lightFlags;
+    uint4                 u_materialSources;
+    uint4                 u_fogFlags;
+    float4                u_fogParams;
+    uint4                 u_miscFlags;
+    float4                u_clipPlanes[6];
+    D3D11Light            u_lights[8];
+};
+
+VSOutput main(VSInput input)
+{
+    float2 corner;
+    float2 uv;
+    if (input.vid == 0u || input.vid == 5u)
+    {
+        corner = float2(-1.0, 1.0);
+        uv = float2(input.uvRect.x, input.uvRect.y);
+    }
+    else if (input.vid == 1u)
+    {
+        corner = float2(-1.0, -1.0);
+        uv = float2(input.uvRect.x, input.uvRect.w);
+    }
+    else if (input.vid == 2u || input.vid == 3u)
+    {
+        corner = float2(1.0, -1.0);
+        uv = float2(input.uvRect.z, input.uvRect.w);
+    }
+    else
+    {
+        corner = float2(1.0, 1.0);
+        uv = float2(input.uvRect.z, input.uvRect.y);
+    }
+
+    float4 cameraPos = float4(
+        input.center.x + corner.x * input.axes.x + corner.y * input.axes.z,
+        input.center.y + corner.x * input.axes.y + corner.y * input.axes.w,
+        input.center.z,
+        1.0);
+    float4 clipPos = mul(u_projection, cameraPos);
+
+    if (u_viewport.z > 0.0 && u_viewport.w > 0.0)
+    {
+        clipPos.x += clipPos.w / u_viewport.z;
+        clipPos.y -= clipPos.w / u_viewport.w;
+    }
+
+    float fogFactor = 1.0;
+    if (u_fogFlags.x != 0u)
+    {
+        float dist = (u_fogFlags.z != 0u) ? length(cameraPos.xyz) : abs(cameraPos.z);
+        uint fogMode = u_fogFlags.y;
+        if (fogMode == 3u)
+        {
+            float fogStart = u_fogParams.x;
+            float fogEnd   = u_fogParams.y;
+            fogFactor = (fogEnd == fogStart)
+                ? ((dist <= fogEnd) ? 1.0 : 0.0)
+                : ((fogEnd - dist) / (fogEnd - fogStart));
+        }
+        else if (fogMode == 1u)
+        {
+            fogFactor = exp(-u_fogParams.z * dist);
+        }
+        else if (fogMode == 2u)
+        {
+            float dd = u_fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+    }
+
+    float clipDistances[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    if (u_miscFlags.y != 0u)
+    {
+        for (int p = 0; p < 6; ++p)
+        {
+            if ((u_miscFlags.y & (1u << p)) != 0u)
+            {
+                clipDistances[p] = dot(cameraPos, u_clipPlanes[p]);
+            }
+        }
+    }
+
+    VSOutput output;
+    output.position = clipPos;
+    output.color    = input.color;
+    output.specular = float4(0.0, 0.0, 0.0, 0.0);
+    output.uv0      = float4(uv.x, uv.y, 0.0, 1.0);
+    output.uv1      = float4(0.0, 0.0, 0.0, 1.0);
+    output.uv2      = float4(0.0, 0.0, 0.0, 1.0);
+    output.uv3      = float4(0.0, 0.0, 0.0, 1.0);
     output.fog      = fogFactor;
     output.clip0    = float4(clipDistances[0], clipDistances[1], clipDistances[2], clipDistances[3]);
     output.clip1    = float2(clipDistances[4], clipDistances[5]);
@@ -2004,6 +2144,11 @@ const char *getFfpVertexShaderHlsl()
 const char *getFfpInstancedVertexShaderHlsl()
 {
 	return kFfpInstancedVertexShaderHlsl;
+}
+
+const char *getFfpBillboardVertexShaderHlsl()
+{
+	return kFfpBillboardVertexShaderHlsl;
 }
 
 const char *getCombinerPixelShaderHlsl()

@@ -658,10 +658,12 @@ struct D3D11Backend::Impl
 	ID3D11VertexShader *canonicalVS = nullptr;
 	ID3D11VertexShader *ffpVS = nullptr;
 	ID3D11VertexShader *ffpInstancedVS = nullptr;
+	ID3D11VertexShader *ffpBillboardVS = nullptr;
 	ID3D11PixelShader *combinerPS = nullptr;
 	std::vector<uint8_t> ffpVSBytecode;
 	std::vector<uint8_t> ffpInstancedVSBytecode;
 	ID3D11InputLayout *canonicalInputLayout = nullptr;
+	ID3D11InputLayout *ffpBillboardInputLayout = nullptr;
 	ID3D11Buffer *dummyAttrVB = nullptr;
 	ID3D11Buffer *vsCB = nullptr;
 	ID3D11Buffer *vsCustomConstCB = nullptr;
@@ -1039,10 +1041,12 @@ struct D3D11Backend::Impl
 	bool createShadersAndSharedResources()
 	{
 		std::vector<uint8_t> canonDxbc;
+		std::vector<uint8_t> billboardDxbc;
 		std::vector<uint8_t> psDxbc;
 		if (!compileOrGetCachedDxbc("canon_vs", getCanonicalVertexShaderHlsl(), "vs_4_0", canonDxbc) ||
 			!compileOrGetCachedDxbc("ffp_vs", getFfpVertexShaderHlsl(), "vs_4_0", ffpVSBytecode) ||
 			!compileOrGetCachedDxbc("ffp_instanced_vs", getFfpInstancedVertexShaderHlsl(), "vs_4_0", ffpInstancedVSBytecode) ||
+			!compileOrGetCachedDxbc("ffp_billboard_vs", getFfpBillboardVertexShaderHlsl(), "vs_4_0", billboardDxbc) ||
 			!compileOrGetCachedDxbc("combiner_ps", getCombinerPixelShaderHlsl(), "ps_4_0", psDxbc))
 		{
 			return false;
@@ -1051,9 +1055,27 @@ struct D3D11Backend::Impl
 		if (FAILED(device->CreateVertexShader(canonDxbc.data(), canonDxbc.size(), nullptr, &canonicalVS)) ||
 			FAILED(device->CreateVertexShader(ffpVSBytecode.data(), ffpVSBytecode.size(), nullptr, &ffpVS)) ||
 			FAILED(device->CreateVertexShader(ffpInstancedVSBytecode.data(), ffpInstancedVSBytecode.size(), nullptr, &ffpInstancedVS)) ||
+			FAILED(device->CreateVertexShader(billboardDxbc.data(), billboardDxbc.size(), nullptr, &ffpBillboardVS)) ||
 			FAILED(device->CreatePixelShader(psDxbc.data(), psDxbc.size(), nullptr, &combinerPS)))
 		{
 			setError("Failed to create D3D11 shader objects");
+			return false;
+		}
+
+		static constexpr D3D11_INPUT_ELEMENT_DESC kBillboardElements[] = {
+			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT,   0,  0u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+			{ "COLOR",    0, DXGI_FORMAT_B8G8R8A8_UNORM,    0, 12u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+			{ "TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+			{ "TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+		};
+		if (FAILED(device->CreateInputLayout(
+				kBillboardElements,
+				static_cast<UINT>(std::size(kBillboardElements)),
+				billboardDxbc.data(),
+				billboardDxbc.size(),
+				&ffpBillboardInputLayout)))
+		{
+			setError("Failed to create billboard D3D11 input layout");
 			return false;
 		}
 
@@ -1666,11 +1688,15 @@ struct D3D11Backend::Impl
 		const RHI::GfxDrawBindings &bindings,
 		const RHI::GfxVertexUniforms *vertexUniforms,
 		RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader,
-		bool instanced = false)
+		uint8_t instancingMode = 0u)
 	{
-		ID3D11VertexShader *targetVS = isFfp ? (instanced ? ffpInstancedVS : ffpVS) : canonicalVS;
+		ID3D11VertexShader *targetVS = isFfp
+			? (instancingMode == 2u ? ffpBillboardVS : (instancingMode == 1u ? ffpInstancedVS : ffpVS))
+			: canonicalVS;
 		ID3D11InputLayout *inputLayout = isFfp
-			? (vertexLayout ? getOrCreateFfpInputLayout(*vertexLayout, instanced) : nullptr)
+			? (instancingMode == 2u
+				? ffpBillboardInputLayout
+				: (vertexLayout ? getOrCreateFfpInputLayout(*vertexLayout, instancingMode == 1u) : nullptr))
 			: canonicalInputLayout;
 		bool usingCustomVS = false;
 		if (isFfp && customVertexShader != RHI::kInvalidVertexShader)
@@ -1962,10 +1988,12 @@ struct D3D11Backend::Impl
 		safeRelease(vsCB);
 		safeRelease(psCB);
 		safeRelease(dummyAttrVB);
+		safeRelease(ffpBillboardInputLayout);
 		safeRelease(canonicalInputLayout);
 		ffpVSBytecode.clear();
 		ffpInstancedVSBytecode.clear();
 		safeRelease(combinerPS);
+		safeRelease(ffpBillboardVS);
 		safeRelease(ffpInstancedVS);
 		safeRelease(ffpVS);
 		safeRelease(canonicalVS);
@@ -2267,6 +2295,7 @@ bool D3D11Backend::initializeAdapter()
 	info.supportsMSAA4x = true; // Mandatory for R8G8B8A8_UNORM on FL10_0+, verified on device creation.
 	info.supportsGpuFixedFunction = true;
 	info.supportsGpuInstancing = true;
+	info.supportsGpuBillboardInstancing = true;
 	info.supportsZBias = true;
 	info.supportsBlendOp = true;
 	info.supportsBorderAddress = true;
@@ -3629,6 +3658,52 @@ bool D3D11Backend::drawVertices(
 	return true;
 }
 
+bool D3D11Backend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_impl->deviceReady || !m_impl->context || !m_impl->ffpBillboardVS || !m_impl->ffpBillboardInputLayout ||
+		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+
+	RHI::GfxVertexLayout dummyLayout;
+	dummyLayout.fvfKey = 0x42u;
+	dummyLayout.stride = static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	dummyLayout.attributeCount = 1u;
+	dummyLayout.attributes[0].semantic = RHI::GfxVertexAttrSemantic::Diffuse;
+	dummyLayout.attributes[0].format = RHI::GfxVertexAttrFormat::ColorBGRA8;
+	dummyLayout.attributes[0].offset = 12u;
+
+	if (!m_impl->bindCommonState(true, draw.pipeline, &dummyLayout, draw.bindings, draw.vertexUniforms, RHI::kInvalidVertexShader, 2u))
+	{
+		return false;
+	}
+
+	const uint32_t instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	uint32_t instOffset = 0u;
+	if (!m_impl->appendDynamicData(
+			m_impl->instanceVB,
+			m_impl->instanceVBCapacity,
+			m_impl->instanceVBOffset,
+			D3D11_BIND_VERTEX_BUFFER,
+			draw.instances,
+			instBytes,
+			16u,
+			instOffset))
+	{
+		return false;
+	}
+
+	m_impl->bindVertexBuffer0(m_impl->instanceVB, static_cast<UINT>(sizeof(RHI::GfxBillboardInstanceData)), instOffset, false);
+	m_impl->context->DrawInstanced(6u, draw.instanceCount, 0u, 0u);
+
+	if (m_impl->activeTarget.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
+	{
+		m_impl->msaaNeedsResolve = true;
+	}
+	return true;
+}
+
 bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 {
 	if (!m_impl->deviceReady || !m_impl->renderPassActive || draw.vertexBuffer == RHI::kInvalidBuffer)
@@ -3659,7 +3734,7 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		draw.instanceCount > 1u &&
 		m_impl->ffpInstancedVS != nullptr);
 
-	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, instanced))
+	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, instanced ? 1u : 0u))
 	{
 		return false;
 	}
@@ -3732,6 +3807,52 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	{
 		m_impl->context->Draw(draw.vertexCount, 0u);
 	}
+
+	if (m_impl->activeTarget.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
+	{
+		m_impl->msaaNeedsResolve = true;
+	}
+	return true;
+}
+
+bool D3D11Backend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_impl->deviceReady || !m_impl->context || !m_impl->ffpBillboardVS || !m_impl->ffpBillboardInputLayout ||
+		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+
+	RHI::GfxVertexLayout dummyLayout;
+	dummyLayout.fvfKey = 0x42u;
+	dummyLayout.stride = static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	dummyLayout.attributeCount = 1u;
+	dummyLayout.attributes[0].semantic = RHI::GfxVertexAttrSemantic::Diffuse;
+	dummyLayout.attributes[0].format = RHI::GfxVertexAttrFormat::ColorBGRA8;
+	dummyLayout.attributes[0].offset = 12u;
+
+	if (!m_impl->bindCommonState(true, draw.pipeline, &dummyLayout, draw.bindings, draw.vertexUniforms, RHI::kInvalidVertexShader, 2u))
+	{
+		return false;
+	}
+
+	const uint32_t instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	uint32_t instOffset = 0u;
+	if (!m_impl->appendDynamicData(
+			m_impl->instanceVB,
+			m_impl->instanceVBCapacity,
+			m_impl->instanceVBOffset,
+			D3D11_BIND_VERTEX_BUFFER,
+			draw.instances,
+			instBytes,
+			16u,
+			instOffset))
+	{
+		return false;
+	}
+
+	m_impl->bindVertexBuffer0(m_impl->instanceVB, static_cast<UINT>(sizeof(RHI::GfxBillboardInstanceData)), instOffset, false);
+	m_impl->context->DrawInstanced(6u, draw.instanceCount, 0u, 0u);
 
 	if (m_impl->activeTarget.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
 	{

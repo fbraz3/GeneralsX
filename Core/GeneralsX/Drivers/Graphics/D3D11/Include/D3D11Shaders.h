@@ -132,6 +132,7 @@ D3D11CombinerUniformBlock packD3D11CombinerUniformBlock(const RHI::GfxDrawBindin
 const char *getCanonicalVertexShaderHlsl();
 const char *getFfpVertexShaderHlsl();
 const char *getFfpInstancedVertexShaderHlsl();
+const char *getFfpBillboardVertexShaderHlsl();
 const char *getCombinerPixelShaderHlsl();
 bool translateD3D8PixelShaderToHlsl(const uint32_t *bytecode, uint32_t dwordCount, std::string &outHlsl, std::string *outError = nullptr);
 bool translateD3D8VertexShaderToHlsl(

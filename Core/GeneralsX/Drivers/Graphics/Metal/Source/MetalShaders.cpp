@@ -539,12 +539,13 @@ vertex VertexOut ffp_instanced_vs(
     bool hasSpecular    = (fvfFlags & 8u) != 0u;
 
     float4 localPos = float4(in.position.xyz, 1.0f);
-    float4 worldPos = float4(
-        dot(inst.row0, localPos),
-        dot(inst.row1, localPos),
-        dot(inst.row2, localPos),
-        1.0f);
-    float4 cameraPos = u_vs.view * worldPos;
+    // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 inst.row0..2 carry CPU-premultiplied worldView rows; reuse u_vs.worldView 4th row for bit-exact depth parity with ffp_vs.
+    float4x4 instWorldView = float4x4(
+        float4(inst.row0.x, inst.row1.x, inst.row2.x, u_vs.worldView[0].w),
+        float4(inst.row0.y, inst.row1.y, inst.row2.y, u_vs.worldView[1].w),
+        float4(inst.row0.z, inst.row1.z, inst.row2.z, u_vs.worldView[2].w),
+        float4(inst.row0.w, inst.row1.w, inst.row2.w, u_vs.worldView[3].w));
+    float4 cameraPos = instWorldView * localPos;
     float4 clipPos   = u_vs.projection * cameraPos;
 
     float hpW = (u_vs.physicalViewport.x > 0.0f) ? u_vs.physicalViewport.x : u_vs.viewport.z;
@@ -598,15 +599,10 @@ vertex VertexOut ffp_instanced_vs(
         float3 cf2 = cross(r0, r1);
         float det = dot(r0, cf0);
         float invDet = (abs(det) > 1.0e-12f) ? (1.0f / det) : 1.0f;
-        float3 worldNormal = float3(
+        camNormal = float3(
             dot(cf0, in.normal),
             dot(cf1, in.normal),
             dot(cf2, in.normal)) * invDet;
-        float3x3 normalMat3 = float3x3(
-            u_vs.normalMatrix[0].xyz,
-            u_vs.normalMatrix[1].xyz,
-            u_vs.normalMatrix[2].xyz);
-        camNormal = normalMat3 * worldNormal;
         if (u_vs.lightFlags.z != 0u ||
             (u_vs.texCoordIndex.x & 0xffff0000u) != 0u ||
             (u_vs.texCoordIndex.y & 0xffff0000u) != 0u ||
@@ -712,9 +708,114 @@ vertex VertexOut ffp_instanced_vs(
     out.fog      = fogFactor;
     for (int p = 0; p < 6; ++p)
     {
-        if (!preTransformed && (u_vs.miscFlags.y & (1u << p)) != 0u)
+        out.clipDist[p] = 1.0f;
+    }
+    out.pointSize = 1.0f;
+    return out;
+}
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion shader
+struct MetalBillboardInstanceData
+{
+    float  cx;
+    float  cy;
+    float  cz;
+    uint   color;
+    float4 uvRect;
+    float4 axes;
+};
+
+vertex VertexOut ffp_billboard_vs(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant MetalVertexUniforms &u_vs [[buffer(2)]],
+    constant MetalBillboardInstanceData *instances [[buffer(3)]])
+{
+    MetalBillboardInstanceData inst = instances[iid];
+    float2 corner;
+    float2 uv;
+    if (vid == 0u || vid == 5u)
+    {
+        corner = float2(-1.0f, 1.0f);
+        uv = float2(inst.uvRect.x, inst.uvRect.y);
+    }
+    else if (vid == 1u)
+    {
+        corner = float2(-1.0f, -1.0f);
+        uv = float2(inst.uvRect.x, inst.uvRect.w);
+    }
+    else if (vid == 2u || vid == 3u)
+    {
+        corner = float2(1.0f, -1.0f);
+        uv = float2(inst.uvRect.z, inst.uvRect.w);
+    }
+    else
+    {
+        corner = float2(1.0f, 1.0f);
+        uv = float2(inst.uvRect.z, inst.uvRect.y);
+    }
+
+    float4 cameraPos = float4(
+        inst.cx + corner.x * inst.axes.x + corner.y * inst.axes.z,
+        inst.cy + corner.x * inst.axes.y + corner.y * inst.axes.w,
+        inst.cz,
+        1.0f);
+    float4 clipPos = u_vs.projection * cameraPos;
+
+    float hpW = (u_vs.physicalViewport.x > 0.0f) ? u_vs.physicalViewport.x : u_vs.viewport.z;
+    float hpH = (u_vs.physicalViewport.y > 0.0f) ? u_vs.physicalViewport.y : u_vs.viewport.w;
+    if (hpW > 0.0f && hpH > 0.0f)
+    {
+        clipPos.x += clipPos.w / hpW;
+        clipPos.y -= clipPos.w / hpH;
+    }
+
+    uint c = inst.color;
+    float4 outColor = float4(
+        float((c >> 16u) & 0xffu),
+        float((c >> 8u) & 0xffu),
+        float(c & 0xffu),
+        float((c >> 24u) & 0xffu)) * (1.0f / 255.0f);
+
+    float fogFactor = 1.0f;
+    if (u_vs.fogFlags.x != 0u)
+    {
+        float dist = (u_vs.fogFlags.z != 0u) ? length(cameraPos.xyz) : abs(cameraPos.z);
+        uint fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u)
         {
-            out.clipDist[p] = dot(worldPos, u_vs.clipPlanes[p]);
+            float fogStart = u_vs.fogParams.x;
+            float fogEnd   = u_vs.fogParams.y;
+            fogFactor = (fogEnd == fogStart)
+                ? ((dist <= fogEnd) ? 1.0f : 0.0f)
+                : ((fogEnd - dist) / (fogEnd - fogStart));
+        }
+        else if (fogMode == 1u)
+        {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        }
+        else if (fogMode == 2u)
+        {
+            float dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        fogFactor = clamp(fogFactor, 0.0f, 1.0f);
+    }
+
+    VertexOut out;
+    out.position = clipPos;
+    out.color    = outColor;
+    out.specular = float4(0.0f);
+    out.uv0      = float4(uv.x, uv.y, 0.0f, 1.0f);
+    out.uv1      = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out.uv2      = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out.uv3      = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out.fog      = fogFactor;
+    for (int p = 0; p < 6; ++p)
+    {
+        if ((u_vs.miscFlags.y & (1u << p)) != 0u)
+        {
+            out.clipDist[p] = dot(cameraPos, u_vs.clipPlanes[p]);
         }
         else
         {

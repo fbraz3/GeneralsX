@@ -221,6 +221,20 @@ struct RigidInstanceMatrix
 static_assert(sizeof(RigidInstanceMatrix) == 48);
 
 /**
+ * Backend-agnostic per-instance camera-space billboard quad data.
+ * GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion hook
+ */
+struct BillboardInstance
+{
+	float center[3];
+	uint32_t color;
+	float uvRect[4];
+	float axes[4];
+};
+
+static_assert(sizeof(BillboardInstance) == 48);
+
+/**
  * Optional hook registered by D3D8Frontend devices so WW3D2 can submit instanced rigid draws
  * without depending on IGfxBackend headers or COM QueryInterface extensions.
  */
@@ -237,6 +251,11 @@ struct InstancedDrawHook
 		uint32_t primCount,
 		const RigidInstanceMatrix *instances,
 		uint32_t instanceCount) = nullptr;
+	bool (*supportsGpuBillboardInstancing)(void *deviceToken) = nullptr;
+	bool (*drawBillboardsInstanced)(
+		void *deviceToken,
+		const BillboardInstance *instances,
+		uint32_t instanceCount) = nullptr;
 };
 
 void registerInstancedDrawHook(const InstancedDrawHook &hook);
@@ -250,6 +269,11 @@ bool drawIndexedInstanced(
 	uint32_t startIndex,
 	uint32_t primCount,
 	const RigidInstanceMatrix *instances,
+	uint32_t instanceCount);
+bool supportsGpuBillboardInstancing(void *d3d8Device);
+bool drawBillboardsInstanced(
+	void *d3d8Device,
+	const BillboardInstance *instances,
 	uint32_t instanceCount);
 
 /**

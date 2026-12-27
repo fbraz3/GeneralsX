@@ -39,6 +39,7 @@
 #include "WW3D2/camera.h"
 #include "WW3D2/textureatlas.h"
 #include <Utility/algorithm_adapter.h>
+#include <cmath>
 
 
 //------------------------------------------------------------------------------ Performance Timers
@@ -253,56 +254,61 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		if (sys->isUsingDrawables())
 			continue;
 
-		// TheSuperHackers @performance Mauller 16/08/2026 Skip processing particle system if no particles are in view.
-		UnsignedInt particleCount = 0;
-		for (Particle* vp = sys->getFirstParticle(); vp; vp = vp->m_systemNext)
-		{
-			const Coord3D* pos = vp->getPosition();
-			const Real psize = vp->getSize();
-
-			//Test if particle is at the screen or terrain edges.
-			if (WWMath::Fabsf_Legacy(pos->x - bcX) > (beX + psize) ||
-				WWMath::Fabsf_Legacy(pos->y - bcY) > (beY + psize) ||
-				WWMath::Fabsf_Legacy(pos->z - bcZ) > (beZ + psize))
-			{
-				vp->setIsCulled(true);
-				continue;
-			}
-
-			vp->setIsCulled(false);
-			particleCount++;
-		}
-
-		// Particle system has no particles on screen
-		if (particleCount == 0)
+		Particle *firstParticle = sys->getFirstParticle();
+		if (!firstParticle)
 			continue;
 
-		// Handle smudge type particles
+		// Handle smudge type particles (preserve explicit isCulled flags for TheSmudgeManager).
 		if (sys->isUsingSmudge())
 		{
 			if (!drawSmudge)
 				continue;
 
-			for (Particle *p = sys->getFirstParticle(); p; p = p->m_systemNext)
+			UnsignedInt smudgeCount = 0;
+			for (Particle *p = firstParticle; p; p = p->m_systemNext)
 			{
-				if (p->isCulled())
+				const Coord3D *pos = p->getPosition();
+				const Real psize = p->getSize();
+				if (std::fabsf(pos->x - bcX) > (beX + psize) ||
+					std::fabsf(pos->y - bcY) > (beY + psize) ||
+					std::fabsf(pos->z - bcZ) > (beZ + psize))
+				{
+					p->setIsCulled(true);
 					continue;
-
+				}
+				p->setIsCulled(false);
+				smudgeCount++;
 				if (Smudge *smudge = TheSmudgeManager->findSmudge(p))
 				{
-					// The particle is in view. Draw the smudge!
 					smudge->m_draw = true;
 				}
 			}
+			(void)smudgeCount;
 			continue;
 		}
 
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 fuse visibility culling & emission into a single pass.
+		// Check first visible particle lazily before touching texture/atlas caches.
+		Particle *firstVisible = nullptr;
+		for (Particle *vp = firstParticle; vp; vp = vp->m_systemNext)
+		{
+			const Coord3D *pos = vp->getPosition();
+			const Real psize = vp->getSize();
+			if (std::fabsf(pos->x - bcX) <= (beX + psize) &&
+				std::fabsf(pos->y - bcY) <= (beY + psize) &&
+				std::fabsf(pos->z - bcZ) <= (beZ + psize))
+			{
+				firstVisible = vp;
+				break;
+			}
+		}
+		if (!firstVisible)
+			continue;
+
 		// TheSuperHackers @performance Ronin/Mauller 09/08/2026 Implement batched rendering for similar particles.
-		// Particles with the same properties will now be batched onto a single texture surface before being drawn.
-		// If a different particle type appears before the batch is filled, the previous batch will be drawn first.
-		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Cache resolved TextureClass* per ParticleSystemTemplate (name-guarded).
-		// Note: TextureAtlasClass::Find_Or_Insert MUST still run per frame because atlas locations expire on page eviction.
+		// GeneralsX @performance Mr. Meeseeks 26/12/2026 Cache resolved TextureClass* AND atlas location keyed by atlas generation.
 		RefCountPtr<TextureClass> texture;
+		CachedParticleTexture *cachedEntry = nullptr;
 		const ParticleSystemTemplate *sysTemplate = sys->getTemplate();
 		const AsciiString &texName = sys->getParticleTypeName();
 		if (sysTemplate != nullptr)
@@ -310,7 +316,8 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			auto cacheIt = m_particleTextureCache.find(sysTemplate);
 			if (cacheIt != m_particleTextureCache.end() && cacheIt->second.name == texName)
 			{
-				texture = cacheIt->second.texture;
+				cachedEntry = &cacheIt->second;
+				texture = cachedEntry->texture;
 			}
 			else
 			{
@@ -318,6 +325,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 				CachedParticleTexture &entry = m_particleTextureCache[sysTemplate];
 				entry.name = texName;
 				entry.texture = texture;
+				entry.atlasGeneration = 0u;
+				entry.atlasLocation = TextureAtlasClass::TextureLocation::Create_Invalid();
+				cachedEntry = &entry;
 			}
 		}
 		else
@@ -325,20 +335,38 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			texture.Assign_No_Add_Ref(W3DDisplay::m_assetManager->Get_Texture(texName.str()));
 		}
 
-		// TheSuperHackers @performance stephanmeesters 21/11/2026 Find or insert the texture into a common texture atlas
-		// so that particles with different textures can join the same batch. Secondly, a shared blend mode is used such that
-		// both additive and alpha particles can join the same batch. To this end, alpha particles must use a premultiplied alpha texture.
+		// TheSuperHackers @performance stephanmeesters 21/11/2026 Find or insert the texture into a common texture atlas.
 		const ParticleSystemInfo::ParticleShaderType shaderType = sys->getShaderType();
 		RectClass uvRect(0.0f, 0.0f, 1.0f, 1.0f);
 		Bool useTextureAtlas = FALSE;
 		if (canUseTextureAtlas(*sys) && texture.Peek() != nullptr)
 		{
-			const TextureAtlasClass::TextureLocation location = m_textureAtlas->Find_Or_Insert(*texture.Peek(), shaderType == ParticleSystemInfo::ALPHA);
-			if (location.page != nullptr)
+			const Bool premultiply = (shaderType == ParticleSystemInfo::ALPHA);
+			const uint32_t atlasGen = m_textureAtlas->Get_Generation();
+			if (cachedEntry != nullptr &&
+				cachedEntry->atlasLocation.page != nullptr &&
+				cachedEntry->atlasGeneration == atlasGen &&
+				cachedEntry->atlasPremultiply == premultiply)
 			{
-				texture = location.page;
-				uvRect = location.uvRect;
+				texture = cachedEntry->atlasLocation.page;
+				uvRect = cachedEntry->atlasLocation.uvRect;
 				useTextureAtlas = TRUE;
+			}
+			else
+			{
+				const TextureAtlasClass::TextureLocation location = m_textureAtlas->Find_Or_Insert(*texture.Peek(), premultiply);
+				if (cachedEntry != nullptr)
+				{
+					cachedEntry->atlasGeneration = atlasGen;
+					cachedEntry->atlasPremultiply = premultiply;
+					cachedEntry->atlasLocation = location;
+				}
+				if (location.page != nullptr)
+				{
+					texture = location.page;
+					uvRect = location.uvRect;
+					useTextureAtlas = TRUE;
+				}
 			}
 		}
 
@@ -365,23 +393,24 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		Real *sizeArray = m_sizeBuffer->Get_Array();
 		Vector4 *RGBAArray = m_RGBABuffer->Get_Array();
 		uint8 *angleArray = m_angleBuffer->Get_Array();
-		const Coord3D *pos;
-		Real psize;
+		const UnsignedInt groupLimit = sys->isUsingStreak() ? static_cast<UnsignedInt>(MAX_STREAK_POINTS) : static_cast<UnsignedInt>(MAX_POINTS_PER_GROUP);
+		const Bool isFieldSys = (sys->getPriority() == AREA_EFFECT && sys->isFieldParticle());
 
-
-
-		//set-up all the per-particle
-		for (Particle *p = sys->getFirstParticle(); p; p = p->m_systemNext)
+		// Emit visible particles starting from firstVisible (already proven in view).
+		for (Particle *p = firstVisible; p; p = p->m_systemNext)
 		{
-			if (p->isCulled())
+			const Coord3D *pos = p->getPosition();
+			const Real psize = p->getSize();
+			if (p != firstVisible &&
+				(std::fabsf(pos->x - bcX) > (beX + psize) ||
+				 std::fabsf(pos->y - bcY) > (beY + psize) ||
+				 std::fabsf(pos->z - bcZ) > (beZ + psize)))
+			{
 				continue;
+			}
 
-			pos = p->getPosition();
-			psize = p->getSize();
+			m_fieldParticleCount += isFieldSys;
 
-			m_fieldParticleCount += ( sys->getPriority() == AREA_EFFECT && sys->isFieldParticle() );
-
-			//@todo lorenzen sez: use pointer arithmetic for these arrays
 			personalities[pointCount] = p->getPersonality();
 
 			posArray[pointCount].X = pos->x;
@@ -395,15 +424,13 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			m_uvRects[pointCount] = uvRect;
 			angleArray[pointCount] = (uint8)(p->getAngle() * 255.0f / (2.0f * PI));
 
-			if (++pointCount == MAX_POINTS_PER_GROUP)
+			if (++pointCount == groupLimit)
 			{
 				if (!canBatch)
 				{
 					break;
 				}
 
-				// TheSuperHackers @info The Buffer is full mid-system so draw what we have and carry on with the SAME system.
-				// This prevents particles being dropped. Bank the stats first as the flush resets count to 0.
 				m_onScreenParticleCount += (pointCount - startCount);
 				flushParticleBatch(rinfo, pointCount);
 				initializeBatch(*sys, texture, shader);

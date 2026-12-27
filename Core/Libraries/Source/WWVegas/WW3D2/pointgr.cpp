@@ -53,14 +53,18 @@
 #include "camera.h"
 #include "dx8fvf.h"
 #include "sortingrenderer.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 
 #include <Utility/algorithm_adapter.h>
+#include <vector>
 
 // Upgraded to DX8 2/2/01 HY
 
 // static data members
 Vector3 PointGroupClass::_TriVertexLocationOrientationTable[256][3];
 Vector3 PointGroupClass::_QuadVertexLocationOrientationTable[256][4];
+float   PointGroupClass::_QuadHalfCosTable[256];
+float   PointGroupClass::_QuadHalfSinTable[256];
 Vector2 *PointGroupClass::_TriVertexUVFrameTable[5] = { nullptr, nullptr, nullptr, nullptr, nullptr};
 Vector2 *PointGroupClass::_QuadVertexUVFrameTable[5] = { nullptr, nullptr, nullptr, nullptr, nullptr};
 VertexMaterialClass *PointGroupClass::PointMaterial=nullptr;
@@ -491,6 +495,97 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
 	Matrix4x4 view;
 	Renderer::Get_Transform(RenderTransform_View,view);
 
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion fast path
+	if (PointMode == QUADS && Billboard && Get_Flag(TRANSFORM) && DX8Wrapper::Supports_Gpu_Billboard_Instancing())
+	{
+		static std::vector<GeneralsX::Graphics::BillboardInstance> s_billboardScratch;
+		s_billboardScratch.resize(static_cast<size_t>(PointCount));
+
+		const bool sort = Shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO &&
+		                  Shader.Get_Alpha_Test() == ShaderClass::ALPHATEST_DISABLE &&
+		                  WW3D::Is_Sorting_Enabled();
+		const bool useGradient = (Shader.Get_Primary_Gradient() != ShaderClass::GRADIENT_DISABLE);
+		const unsigned int defaultPackedColor = useGradient
+			? DX8Wrapper::Convert_Color_Clamp(Vector4(DefaultPointColor[0], DefaultPointColor[1], DefaultPointColor[2], DefaultPointAlpha))
+			: 0xFFFFFFFFu;
+		const unsigned int frameMask = ~(0xFFFFFFFFu << (FrameRowColumnCountLog2 + FrameRowColumnCountLog2));
+		const Vector2 *uvTable = _QuadVertexUVFrameTable[FrameRowColumnCountLog2];
+		const Vector2 *defaultUv = uvTable + ((DefaultPointFrame & frameMask) * 4u);
+		const float defU0 = defaultUv[0].X;
+		const float defV0 = defaultUv[0].Y;
+		const float defU1 = defaultUv[2].X;
+		const float defV1 = defaultUv[2].Y;
+
+		const float v00 = view[0][0], v01 = view[0][1], v02 = view[0][2], v03 = view[0][3];
+		const float v10 = view[1][0], v11 = view[1][1], v12 = view[1][2], v13 = view[1][3];
+		const float v20 = view[2][0], v21 = view[2][1], v22 = view[2][2], v23 = view[2][3];
+
+		GeneralsX::Graphics::BillboardInstance *dst = s_billboardScratch.data();
+		for (int i = 0; i < PointCount; ++i)
+		{
+			const Vector3 &p = current_loc[i];
+			dst[i].center[0] = v00 * p.X + v01 * p.Y + v02 * p.Z + v03;
+			dst[i].center[1] = v10 * p.X + v11 * p.Y + v12 * p.Z + v13;
+			dst[i].center[2] = v20 * p.X + v21 * p.Y + v22 * p.Z + v23;
+			dst[i].color = (useGradient && current_diffuse)
+				? DX8Wrapper::Convert_Color_Clamp(current_diffuse[i])
+				: defaultPackedColor;
+
+			if (TextureUVRects)
+			{
+				const RectClass &rect = TextureUVRects[i];
+				dst[i].uvRect[0] = rect.Left;
+				dst[i].uvRect[1] = rect.Top;
+				dst[i].uvRect[2] = rect.Right;
+				dst[i].uvRect[3] = rect.Bottom;
+			}
+			else if (current_frame)
+			{
+				const Vector2 *uv = uvTable + ((current_frame[i] & frameMask) * 4u);
+				dst[i].uvRect[0] = uv[0].X;
+				dst[i].uvRect[1] = uv[0].Y;
+				dst[i].uvRect[2] = uv[2].X;
+				dst[i].uvRect[3] = uv[2].Y;
+			}
+			else
+			{
+				dst[i].uvRect[0] = defU0;
+				dst[i].uvRect[1] = defV0;
+				dst[i].uvRect[2] = defU1;
+				dst[i].uvRect[3] = defV1;
+			}
+
+			const float sz = current_size ? current_size[i] : DefaultPointSize;
+			const unsigned char orient = current_orient ? current_orient[i] : DefaultPointOrientation;
+			const float rx = _QuadHalfCosTable[orient] * sz;
+			const float ry = _QuadHalfSinTable[orient] * sz;
+			dst[i].axes[0] = rx;
+			dst[i].axes[1] = ry;
+			dst[i].axes[2] = -ry;
+			dst[i].axes[3] = rx;
+		}
+
+		Matrix4x4 identity(true);
+		Renderer::Set_Transform(RenderTransform_World, identity);
+		Renderer::Set_Transform(RenderTransform_View, identity);
+		Renderer::Set_Material(PointMaterial);
+		Renderer::Set_Shader(Shader);
+		Renderer::Set_Texture(0, Texture);
+
+		if (sort)
+		{
+			SortingRendererClass::Insert_Billboards(dst, static_cast<unsigned>(PointCount));
+			Renderer::Set_Transform(RenderTransform_View, view);
+			return;
+		}
+		if (DX8Wrapper::Draw_Billboards_Instanced(dst, static_cast<unsigned>(PointCount)))
+		{
+			Renderer::Set_Transform(RenderTransform_View, view);
+			return;
+		}
+		Renderer::Set_Transform(RenderTransform_View, view);
+	}
+
 	// Transform the point locations from worldspace to camera space if needed
 	// (i.e. if they are not already in camera space):
 
@@ -529,14 +624,28 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
 	if (TextureUVRects)
 	{
 		WWASSERT(APT == nullptr);
-		const int verts_per_point = (PointMode == QUADS) ? 4 : 3;
-		for (int point = 0, vert = 0; point < PointCount; ++point)
+		if (PointMode == QUADS)
 		{
-			const RectClass& rect = TextureUVRects[point];
-			for (const int end = vert + verts_per_point; vert < end; ++vert)
+			for (int point = 0, vert = 0; point < PointCount; ++point, vert += 4)
 			{
-				VertexUV[vert].Set(rect.Left + VertexUV[vert].X * rect.Width(),
-				                   rect.Top + VertexUV[vert].Y * rect.Height());
+				const RectClass& rect = TextureUVRects[point];
+				VertexUV[vert + 0].Set(rect.Left, rect.Top);
+				VertexUV[vert + 1].Set(rect.Left, rect.Bottom);
+				VertexUV[vert + 2].Set(rect.Right, rect.Bottom);
+				VertexUV[vert + 3].Set(rect.Right, rect.Top);
+			}
+		}
+		else
+		{
+			const int verts_per_point = 3;
+			for (int point = 0, vert = 0; point < PointCount; ++point)
+			{
+				const RectClass& rect = TextureUVRects[point];
+				for (const int end = vert + verts_per_point; vert < end; ++vert)
+				{
+					VertexUV[vert].Set(rect.Left + VertexUV[vert].X * rect.Width(),
+					                   rect.Top + VertexUV[vert].Y * rect.Height());
+				}
 			}
 		}
 	}
@@ -583,26 +692,40 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
 		// Copy in the data to the VB
 		{
 			DynamicVBAccessClass::WriteLockClass Lock(&PointVerts);
-			int i;
 			unsigned char *vb=(unsigned char*)Lock.Get_Formatted_Vertex_Array();
 			const FVFInfoClass& fvfinfo=PointVerts.FVF_Info();
+			const unsigned locOffset = fvfinfo.Get_Location_Offset();
+			const unsigned diffOffset = fvfinfo.Get_Diffuse_Offset();
+			const unsigned uvOffset = fvfinfo.Get_Tex_Offset(0);
+			const unsigned fvfSize = fvfinfo.Get_FVF_Size();
+			const unsigned defaultColor = DX8Wrapper::Convert_Color_Clamp(
+				Vector4(DefaultPointColor[0], DefaultPointColor[1], DefaultPointColor[2], DefaultPointAlpha));
+			const int vertsPerPoint = (PointMode == QUADS) ? 4 : 3;
 
-			for (i = current; i < current + delta; i++)
+			if (current_diffuse)
 			{
-				/// @todo lorenzen sez: use pointer arithmetic throughout this block
-				/// @todo lorenzen sez: delare thes locals outside this loop
-				/// @todo lorenzen sez: use a fast while loop
-				// Copy Locations
-				*(Vector3*)(vb+fvfinfo.Get_Location_Offset())=VertexLoc[i];
-				if (current_diffuse) {
-					unsigned color=DX8Wrapper::Convert_Color_Clamp(VertexDiffuse[i]);
-					*(unsigned int*)(vb+fvfinfo.Get_Diffuse_Offset())=color;
+				unsigned cachedColor = 0u;
+				for (int i = current; i < current + delta; i++)
+				{
+					if (i == current || (i % vertsPerPoint) == 0)
+					{
+						cachedColor = DX8Wrapper::Convert_Color_Clamp(VertexDiffuse[i]);
+					}
+					*(Vector3*)(vb + locOffset) = VertexLoc[i];
+					*(unsigned int*)(vb + diffOffset) = cachedColor;
+					*(Vector2*)(vb + uvOffset) = VertexUV[i];
+					vb += fvfSize;
 				}
-				else
-					*(unsigned int*)(vb+fvfinfo.Get_Diffuse_Offset())=
-						DX8Wrapper::Convert_Color_Clamp(Vector4(DefaultPointColor[0],DefaultPointColor[1],DefaultPointColor[2],DefaultPointAlpha));
-				*(Vector2*)(vb+fvfinfo.Get_Tex_Offset(0))=VertexUV[i];
-				vb+=fvfinfo.Get_FVF_Size();
+			}
+			else
+			{
+				for (int i = current; i < current + delta; i++)
+				{
+					*(Vector3*)(vb + locOffset) = VertexLoc[i];
+					*(unsigned int*)(vb + diffOffset) = defaultColor;
+					*(Vector2*)(vb + uvOffset) = VertexUV[i];
+					vb += fvfSize;
+				}
 			}
 		}
 
@@ -985,7 +1108,9 @@ void PointGroupClass::Update_Arrays(
 	*/
 
 	unsigned int frame_mask = ~(0xFFFFFFFF << (FrameRowColumnCountLog2 + FrameRowColumnCountLog2));// To ensure frames in range
-	if (point_frame) {
+	if (TextureUVRects && PointMode == QUADS) {
+		// Final atlas UVs are written directly in Render().
+	} else if (point_frame) {
 
 	/// @todo lorenzen sez: use pointer arithmetic below
 
@@ -1088,6 +1213,8 @@ void PointGroupClass::_Init()
 	for (i = 0; i < 256; i++) {
 		float c = WWMath::Fast_Cos(angle);
 		float s = WWMath::Fast_Sin(angle);
+		_QuadHalfCosTable[i] = 0.5f * c;
+		_QuadHalfSinTable[i] = 0.5f * s;
 		for (j = 0; j < 3; j++) {
 			_TriVertexLocationOrientationTable[i][j].X = tri_locs[j].X * c - tri_locs[j].Y * s;
 			_TriVertexLocationOrientationTable[i][j].Y = tri_locs[j].X * s + tri_locs[j].Y * c;
