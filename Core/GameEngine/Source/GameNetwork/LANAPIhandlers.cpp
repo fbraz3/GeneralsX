@@ -365,6 +365,11 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 	fillInLANMessage( &reply );
 	if (!m_inLobby && m_currentGame && AmIHost())
 	{
+		// GeneralsX @bugfix Captain97r 27/12/2026 A delayed 60 Hz request may recover an existing slot after fallback.
+		const Bool stamped = msg->GameToJoin.fallbackProfile == LANMessage::native60Profile;
+		const Int roomRate = m_currentGame->getSimulationRate();
+		const Bool canJoinAtRate = simulationRate == roomRate || (simulationRate == BaseFps && m_currentGame->canFallBack());
+		const Bool retryOnly = stamped && simulationRate == 60 && roomRate == BaseFps;
 		if (m_currentGame->isGameInProgress())
 		{
 			reply.messageType = LANMessage::MSG_JOIN_DENY;
@@ -377,8 +382,8 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 		}
 		// GeneralsX @feature Captain97r 26/11/2026 Reject mismatched simulation profiles before assigning a lobby slot.
 		else if (!simulationRate ||
-			(msg->GameToJoin.fallbackProfile == LANMessage::native60Profile && msg->GameToJoin.roomSeed != m_currentGame->getSeed()) ||
-			(simulationRate != m_currentGame->getSimulationRate() && !(simulationRate == BaseFps && m_currentGame->canFallBack())) ||
+			(stamped && msg->GameToJoin.roomSeed != m_currentGame->getSeed()) ||
+			(!canJoinAtRate && !retryOnly) ||
 			msg->messageType != LANMessage::joinRequest(simulationRate))
 		{
 			reply.messageType = LANMessage::MSG_JOIN_DENY;
@@ -493,6 +498,12 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 						reply.GameJoined.slotPosition = player;
 						reply.GameJoined.gameIP = replyGameIP;
 						reply.GameJoined.playerIP = senderIP;
+						// GeneralsX @bugfix Captain97r 27/12/2026 Confirm the new rate only to the same admitted guest.
+						if (retryOnly)
+						{
+							reply.GameJoined.fallbackProfile = LANMessage::native60Profile;
+							reply.GameJoined.roomSeed = m_currentGame->getSeed();
+						}
 						slot->setLastHeard(timeGetTime());
 						canJoin = false;
 						DEBUG_LOG(("LANAPI::handleRequestJoin - repeated join from accepted player, resending accept."));
@@ -510,6 +521,18 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 					DEBUG_LOG(("LANAPI::handleRequestJoin - join denied because of duplicate names."));
 					break;
 				}
+			}
+
+			// GeneralsX @bugfix Captain97r 27/12/2026 A stale 60 Hz request must never claim a new slot in a 30 Hz room.
+			if (canJoin && retryOnly)
+			{
+				reply.messageType = LANMessage::MSG_JOIN_DENY;
+				reply.GameNotJoined.reason = LANAPIInterface::RET_SIMULATION_MISMATCH;
+				CopyWcharToWindowsWideChar(reply.GameNotJoined.gameName, m_currentGame->getName().str(),
+					ARRAY_SIZE(reply.GameNotJoined.gameName) - 1);
+				reply.GameNotJoined.gameIP = replyGameIP;
+				reply.GameNotJoined.playerIP = senderIP;
+				canJoin = false;
 			}
 
 			// TheSuperHackers @bugfix Stubbjax 26/09/2025 Players can now join open slots regardless of starting spots on the map.
@@ -586,6 +609,22 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 	RequestGameOptions(GenerateGameOptionsString(), true);
 }
 
+// GeneralsX @bugfix Captain97r 27/12/2026 A pending guest missed the original approval and the subsequent room updates.
+Bool LANAPI::acceptJoinRate(const LANMessage &reply, LANGameInfo &room, Int rate) const
+{
+	if (!rate || room.getSimulationRate() != m_joinRate)
+		return false;
+	if (rate == m_joinRate)
+		return true;
+	if (m_joinRate != 60 || rate != BaseFps || reply.GameJoined.fallbackProfile != LANMessage::native60Profile ||
+		reply.GameJoined.roomSeed != room.getSeed())
+		return false;
+
+	room.setSimulationRate(BaseFps);
+	room.setCRCInterval(networkCRCIntervalForRate(BaseFps), GameInfo::retailCRCInterval);
+	return true;
+}
+
 void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simulationRate )
 {
 	// GeneralsX @build GitHubCopilot 12/04/2026 Trace directed join-accept processing and pending action transitions for LAN/direct-connect debugging.
@@ -602,8 +641,7 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simula
 				msg->GameJoined.slotPosition <= 0 || msg->GameJoined.slotPosition >= MAX_SLOTS)
 				return;
 			LANGameInfo *room = LookupGame(m_joinName);
-			if (!room || room->getHostIP() != m_joinHost || !simulationRate || simulationRate != m_joinRate ||
-				room->getSimulationRate() != simulationRate)
+			if (!room || room->getHostIP() != m_joinHost || !acceptJoinRate(*msg, *room, simulationRate))
 			{
 				m_pendingAction = ACT_NONE;
 				m_expiration = 0;

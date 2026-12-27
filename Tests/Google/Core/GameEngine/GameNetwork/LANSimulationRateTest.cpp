@@ -116,6 +116,11 @@ public:
 			m_currentGame->getLANSlot(1)->setState(SLOT_PLAYER, m_name, guestIP);
 	}
 	void requestJoin() { RequestGameJoin(m_games, hostIP); }
+	// GeneralsX @bugfix Captain97r 27/12/2026 Test the real approval check without writing the user's LAN preferences.
+	Bool acceptRate(const LANMessage &reply)
+	{
+		return acceptJoinRate(reply, *m_games, reply.advertisedSimulationRate(reply.wireSize()));
+	}
 	UnsignedInt announcementTarget() const { return static_cast<LobbyTransport *>(m_transport)->announcementTarget; }
 	UnsignedInt source(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->sources[type]; }
 	LANMessage sent(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->packets[type]; }
@@ -129,6 +134,10 @@ public:
 	void receive(const LANMessage &message, UnsignedInt from)
 	{
 		TheLAN = this;
+		// GeneralsX @bugfix Captain97r 27/12/2026 Check the response to this packet, never a previous join.
+		auto &packets = static_cast<LobbyTransport *>(m_transport)->packets;
+		packets[LANMessage::MSG_JOIN_ACCEPT] = {};
+		packets[LANMessage::MSG_JOIN_DENY] = {};
 		// Run the actual packet filter immediately, suppressing periodic discovery and timeouts.
 		m_lastResendTime = timeGetTime();
 		m_lastUpdate = m_lastResendTime - 201;
@@ -243,6 +252,96 @@ LANMessage legacyJoin()
 	join.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
 	join.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
 	return join;
+}
+
+// GeneralsX @bugfix Captain97r 27/12/2026 Recover a lost approval without allocating another slot or resetting readiness.
+TEST_F(LANSimulationRate, RepeatJoinCompletesAfterAnotherGuestLowersTheRate)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	room->setSlot(2, OpenTestSlot());
+	guest.requestJoin();
+	const LANMessage join = guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ);
+	host.receive(join, guestIP);
+	ASSERT_EQ(guestIP, room->getIP(1));
+	ASSERT_EQ(60, room->getSimulationRate());
+
+	// Lose the first approval. An options broadcast cannot complete a pending join.
+	host.receive(legacyJoin(), legacyIP);
+	ASSERT_EQ(30, room->getSimulationRate());
+	ASSERT_EQ(legacyIP, room->getIP(2));
+	ASSERT_EQ(LANMessage::MSG_GAME_OPTIONS, host.sent(LANMessage::MSG_GAME_OPTIONS).messageType);
+	guest.receive(host.sent(LANMessage::MSG_GAME_OPTIONS), hostIP);
+	ASSERT_EQ(nullptr, guest.GetMyGame());
+	room->getLANSlot(2)->setAccept();
+
+	host.receive(join, guestIP);
+	const LANMessage reply = host.sent(LANMessage::MSG_JOIN_ACCEPT);
+	ASSERT_EQ(LANMessage::MSG_JOIN_ACCEPT, reply.messageType);
+	ASSERT_EQ(guestIP, reply.GameJoined.playerIP);
+	EXPECT_EQ(1, reply.GameJoined.slotPosition);
+	EXPECT_EQ(LANMessage::legacySize(), reply.wireSize());
+	EXPECT_TRUE(room->getLANSlot(2)->isAccepted());
+
+	LANMessage invalid = reply;
+	++invalid.GameJoined.roomSeed;
+	EXPECT_FALSE(guest.acceptRate(invalid));
+	invalid = reply;
+	invalid.GameJoined.fallbackProfile = 0;
+	EXPECT_FALSE(guest.acceptRate(invalid));
+	ASSERT_TRUE(guest.acceptRate(reply));
+	guest.enterRoom();
+	EXPECT_EQ(30, guest.GetMyGame()->getSimulationRate());
+	EXPECT_EQ(room->getCRCInterval(), guest.GetMyGame()->getCRCInterval());
+
+	TheLAN = &guest;
+	guest.RequestAccept();
+	host.receive(guest.sent(LANMessage::MSG_SET_ACCEPT), guestIP);
+	EXPECT_TRUE(host.ready);
+	host.RequestGameStart();
+	guest.receive(host.sent(LANMessage::MSG_GAME_START), hostIP);
+	EXPECT_EQ(1, guest.starts);
+}
+
+// GeneralsX @bugfix Captain97r 27/12/2026 A new or mismatched 60 Hz request cannot use the retry path.
+TEST_F(LANSimulationRate, RetryAfterFallbackRequiresTheSameRoomAndPlayer)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	room->setSlot(2, OpenTestSlot());
+	room->setSlot(3, OpenTestSlot());
+	guest.requestJoin();
+	const LANMessage join = guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ);
+	host.receive(join, guestIP);
+	host.receive(legacyJoin(), legacyIP);
+	ASSERT_EQ(30, room->getSimulationRate());
+
+	auto reject = [&](LANMessage msg, UnsignedInt ip) {
+		host.receive(msg, ip);
+		const LANMessage denial = host.sent(LANMessage::MSG_JOIN_DENY);
+		ASSERT_EQ(LANMessage::MSG_JOIN_DENY, denial.messageType);
+		EXPECT_EQ(ip, denial.GameNotJoined.playerIP);
+		EXPECT_NE(LANMessage::MSG_JOIN_ACCEPT, host.sent(LANMessage::MSG_JOIN_ACCEPT).messageType);
+		EXPECT_TRUE(room->getLANSlot(3)->isOpen());
+	};
+	reject(join, legacyIP);
+	LANMessage other = join;
+	++other.GameToJoin.roomSeed;
+	reject(other, guestIP);
+	other = join;
+	other.GameToJoin.fallbackProfile = 0;
+	reject(other, guestIP);
+	other = join;
+	other.GameToJoin.serial[0] = other.GameToJoin.serial[0] == '1' ? '2' : '1';
+	reject(other, guestIP);
+	other = join;
+	other.name[0] = 'X';
+	reject(other, guestIP);
+	room->setSlot(1, OpenTestSlot());
+	reject(join, guestIP);
+	EXPECT_TRUE(room->getLANSlot(1)->isOpen());
 }
 
 TEST_F(LANSimulationRate, FixedGuestPreventsFallback)

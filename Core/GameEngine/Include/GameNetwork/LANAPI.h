@@ -246,6 +246,9 @@ struct LANMessage
 			UnsignedInt gameIP;
 			UnsignedInt playerIP;
 			Int slotPosition;
+			// GeneralsX @bugfix Captain97r 27/12/2026 Identify a repeated approval after the room switches to 30 Hz.
+			uint32_t fallbackProfile;
+			Int roomSeed;
 		} GameJoined;
 
 		// GameNotJoined is sent with JOIN_DENY
@@ -451,6 +454,8 @@ protected:
 	void handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP, Int requesterRate );
 	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
+	// GeneralsX @bugfix Captain97r 27/12/2026 Validate the negotiated rate before entering the requested room.
+	Bool acceptJoinRate(const LANMessage &reply, LANGameInfo &room, Int rate) const;
 	void handleJoinAccept( LANMessage *msg, UnsignedInt senderIP, Int simulationRate );
 	void handleJoinDeny( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameLeave( LANMessage *msg, UnsignedInt senderIP );
