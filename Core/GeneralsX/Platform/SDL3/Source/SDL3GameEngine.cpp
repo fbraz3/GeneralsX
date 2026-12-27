@@ -216,6 +216,24 @@ void SDL3GameEngine::reset(void)
 	GameEngine::reset();
 }
 
+#if defined(__APPLE__)
+extern "C" {
+void *objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void *pool);
+}
+
+namespace {
+// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Drain per-frame Objective-C autoreleased objects on macOS (issue #543).
+struct ScopedAutoreleasePool {
+	void *pool;
+	ScopedAutoreleasePool() : pool(objc_autoreleasePoolPush()) {}
+	~ScopedAutoreleasePool() { objc_autoreleasePoolPop(pool); }
+	ScopedAutoreleasePool(const ScopedAutoreleasePool &) = delete;
+	ScopedAutoreleasePool &operator=(const ScopedAutoreleasePool &) = delete;
+};
+} // namespace
+#endif
+
 // GeneralsX @bugfix khiziresmars 20/12/2026 Set when pollSDL3Events() turns a quit request into
 // MSG_META_DEMO_INSTANT_QUIT, so the hidden-window idle loop in update() hands control back to
 // GameEngine::update() to process it. Reset at the start of every update().
@@ -226,6 +244,9 @@ static Bool s_quitMessageQueued = FALSE;
  */
 void SDL3GameEngine::update(void)
 {
+#if defined(__APPLE__)
+	ScopedAutoreleasePool frameAutoreleasePool;
+#endif
 	s_quitMessageQueued = FALSE;
 	pollSDL3Events();
 	GameEngine::update();
@@ -251,6 +272,9 @@ void SDL3GameEngine::update(void)
 	Uint64 lastAudioUpdateMs = SDL_GetTicks();
 	while (m_SDLWindow && (SDL_GetWindowFlags(m_SDLWindow) & notVisibleFlags) != 0)
 	{
+#if defined(__APPLE__)
+		ScopedAutoreleasePool idleAutoreleasePool;
+#endif
 		// A quit request polled during this update became MSG_META_DEMO_INSTANT_QUIT, which only
 		// GameEngine::update() processes. In a game it may only open the quit menu; the flag is reset at
 		// the start of every update(), so a declined quit does not keep the loop from idling later.
