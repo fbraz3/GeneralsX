@@ -277,7 +277,8 @@ void RecorderClass::cleanUpReplayFile()
 		strlcat(fname, m_fileName.str(), ARRAY_SIZE(fname));
 		DEBUG_LOG(("Saving replay to %s", fname));
 		AsciiString oldFname;
-		oldFname.format("%s%s", getReplayDir().str(), m_fileName.str());
+		// GeneralsX @bugfix Captain97r 12/12/2026 The session may have recorded in the other rate's directory.
+		oldFname.format("%s%s", getRecordingDir().str(), m_fileName.str());
 		CopyFile(oldFname.str(), fname, TRUE);
 
 #ifdef DEBUG_LOGGING
@@ -505,7 +506,10 @@ void RecorderClass::updateRecord()
 				maxFPS = msg->getArgument(3)->integer;
 
 			// GeneralsX @bugfix Captain97r 20/12/2026 Dispatch uses this rate even when the replay cannot be opened.
-			m_recordingSimulationRate = TheGameState->takeNewGameSimulationRate(originalGameMode);
+			// GeneralsX @feature Captain97r 12/12/2026 LAN replay headers and directories follow the host clock.
+			m_recordingSimulationRate = originalGameMode == GAME_LAN
+				? getNetworkSimulationRate()
+				: TheGameState->takeNewGameSimulationRate(originalGameMode);
 			startRecording(diff, originalGameMode, rankPoints, maxFPS);
 		} else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) {
 			if (m_file != nullptr) {
@@ -1841,7 +1845,9 @@ AsciiString RecorderClass::getLastReplayFileName()
 			}
 			full.format("%s%s_%d_%d", players.str(), mapName, game->getSeed(), game->getLocalSlotNum());
 			AsciiString testString;
-			testString.format("%s%s%s", getReplayDir().str(), full.str(), replayExtention);
+			// GeneralsX @bugfix Captain97r 12/12/2026 Check for collisions in this network session's directory.
+			const AsciiString dir = getReplayDir(getNetworkSimulationRate());
+			testString.format("%s%s%s", dir.str(), full.str(), replayExtention);
 
 			FILE *fp;
 			fp = fopen(testString.str(), "rb");
@@ -1857,7 +1863,7 @@ AsciiString RecorderClass::getLastReplayFileName()
 			while (test < 20)
 			{
 				fullPlusNum.format("%s_%d", full.str(), test);
-				testString.format("%s%s%s", getReplayDir().str(), fullPlusNum.str(), replayExtention);
+				testString.format("%s%s%s", dir.str(), fullPlusNum.str(), replayExtention);
 				fp = fopen(testString.str(), "rb");
 				if (fp)
 				{

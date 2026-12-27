@@ -236,7 +236,10 @@ void LANDisplayGameList( GameWindow *gameListbox, LANGameInfo *gameList )
 
 		while (gameList)
 		{
+			// GeneralsX @feature Captain97r 12/12/2026 Label the listing without modifying the wire room identifier.
 			UnicodeString txtGName;
+			if (gameList->getSimulationRate())
+				txtGName.format(L"[%d Hz] ", gameList->getSimulationRate());
 			if( gameList->isGameInProgress() )
 			{
 				txtGName.concat(L"[");
@@ -307,7 +310,7 @@ Bool ParseGameOptionsString(LANGameInfo *game, AsciiString options)
 		}
 	}
 
-	if (ParseAsciiStringToGameInfo(game, options))
+	if (ParseAsciiStringToGameInfo(game, options, game->getSimulationRate() == 60 ? 60 : BaseFps))
 	{
 		Int newLocalSlotNum = (game->isInGame()) ? game->getLocalSlotNum() : -1;
 		Bool isInGame = newLocalSlotNum >= 0;

@@ -27,6 +27,7 @@ set(COREI_GOOGLETEST_SRC
     GameEngine/GameLogic/PathfindTieBreakingTest.cpp
     GameEngine/GameNetwork/ConnectionTest.cpp
     GameEngine/GameNetwork/LANDiscoveryPeersTest.cpp
+    GameEngine/GameNetwork/LANSimulationRateTest.cpp
     GameEngineDevice/StdDevice/Common/StdLocalFileSystemTest.cpp
     Libraries/Compression/CompressionManagerTest.cpp
     Libraries/WWVegas/WW3D2/TextureAtlasTest.cpp

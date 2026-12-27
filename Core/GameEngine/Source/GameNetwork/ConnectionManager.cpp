@@ -1458,9 +1458,8 @@ void ConnectionManager::updateRunAhead(Int oldRunAhead, Int frameRate, Bool didS
 			if (newMinFps == minFps) {
 				newMinFps = minFps + 1;
 			}
-			if (newMinFps > LOGICFRAMES_PER_SECOND) {
-				newMinFps = LOGICFRAMES_PER_SECOND;
-			}
+			// GeneralsX @feature Captain97r 12/12/2026 Allow the slow peer to catch up only as far as the native room rate.
+			newMinFps = std::min(newMinFps, getNetworkSimulationRate());
 			msg2->setRunAhead(newRunAhead);
 			msg2->setFrameRate(newMinFps);
 
