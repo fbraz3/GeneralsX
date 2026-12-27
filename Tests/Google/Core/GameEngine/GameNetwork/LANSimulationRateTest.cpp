@@ -96,11 +96,13 @@ public:
 		TheLAN = this;
 		delete m_transport;
 		m_transport = new LobbyTransport;
+		m_transport->m_inBuffer[0].length = 0;
 		m_localIP = ip;
 		m_name = ip == hostIP ? L"HostPlayer01" : L"GuestPlayer1";
 		ResetGameStartTimer();
 		addGame(new LANGameInfo);
 		m_games->enterGame();
+		m_games->setLastHeard(timeGetTime());
 		m_games->setSeed(1);
 		m_games->setName(L"C000020100000001");
 		m_games->setMap("Maps\\Test\\Test.map");
@@ -130,32 +132,70 @@ public:
 	LANMessage sent(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->packets[type]; }
 	void OnGameJoin(ReturnType ret, LANGameInfo *) override { result = ret; }
 	void OnPlayerJoin(Int, UnicodeString) override {}
+	void OnGameList(LANGameInfo *) override {}
 	void OnGameOptions(UnsignedInt, Int, AsciiString) override { ++optionUpdates; }
 	void OnAccept(UnsignedInt, Bool status) override { ready = status; }
 	void OnGameStartTimer(Int) override {} // The real callback needs the localization service.
 	void OnGameStart() override { ++starts; }
 	void checkMOTD() override {}
-	void receive(const LANMessage &message, UnsignedInt from)
+	void expireJoin() { m_expiration = timeGetTime() - 1; }
+	void pollLobby()
 	{
 		TheLAN = this;
+		// Run an update immediately without refreshing the room or sending periodic announcements.
+		m_lastResendTime = timeGetTime();
+		m_lastUpdate = m_lastResendTime - 201;
+		update();
+	}
+	void receive(const LANMessage &message, UnsignedInt from)
+	{
 		// GeneralsX @bugfix Captain97r 27/12/2026 Check the response to this packet, never a previous join.
 		auto &packets = static_cast<LobbyTransport *>(m_transport)->packets;
 		packets[LANMessage::MSG_JOIN_ACCEPT] = {};
 		packets[LANMessage::MSG_JOIN_DENY] = {};
-		// Run the actual packet filter immediately, suppressing periodic discovery and timeouts.
-		m_lastResendTime = timeGetTime();
-		m_lastUpdate = m_lastResendTime - 201;
-		m_games->setLastHeard(m_lastResendTime);
-		m_games->setPlayerLastHeard(1, m_lastResendTime);
+		m_games->setPlayerLastHeard(1, timeGetTime());
 		auto &incoming = m_transport->m_inBuffer[0];
 		incoming.addr = from;
 		incoming.length = message.wireSize();
 		std::memcpy(incoming.data, &message, incoming.length);
 		m_transport->m_inBuffer[1].length = 0;
-		update();
+		pollLobby();
 		EXPECT_EQ(0, incoming.length);
 	}
 };
+
+// GeneralsX @bugfix Captain97r 28/12/2026 Discovery must not reset or prune a room while its approval is pending.
+TEST_F(LANSimulationRate, PendingJoinKeepsItsRoomUntilTimeout)
+{
+	LobbyPeer host(hostIP, 30), guest(guestIP, 60);
+	host.RequestGameAnnounce();
+	const LANMessage offer = host.sent(LANMessage::MSG_GAME_ANNOUNCE);
+	ASSERT_EQ(LANMessage::MSG_GAME_ANNOUNCE, offer.messageType);
+
+	guest.requestJoin();
+	LANGameInfo *room = guest.LookupGameByHost(hostIP);
+	ASSERT_NE(nullptr, room);
+	const UnsignedInt stale = timeGetTime() - 21000;
+	room->setLastHeard(stale);
+	guest.receive(offer, legacyIP);
+	ASSERT_EQ(room, guest.LookupGameByHost(hostIP));
+	EXPECT_EQ(stale, room->getLastHeard());
+
+	guest.receive(offer, hostIP);
+	ASSERT_EQ(room, guest.LookupGameByHost(hostIP));
+	EXPECT_NE(stale, room->getLastHeard());
+	EXPECT_EQ(60, room->getSimulationRate());
+
+	// The next announcement might never arrive. Release the stale room only after the join times out.
+	room->setLastHeard(stale);
+	guest.pollLobby();
+	ASSERT_EQ(room, guest.LookupGameByHost(hostIP));
+	guest.expireJoin();
+	guest.pollLobby();
+	EXPECT_EQ(LANAPI::RET_TIMEOUT, guest.result);
+	guest.pollLobby();
+	EXPECT_EQ(nullptr, guest.LookupGameByHost(hostIP));
+}
 
 // GeneralsX @bugfix Captain97r 27/12/2026 A Direct Connect reply is specific to the requesting client.
 TEST_F(LANSimulationRate, DirectConnectRepliesOnlyToTheRequestingGuest)
