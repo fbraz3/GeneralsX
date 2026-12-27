@@ -1243,6 +1243,9 @@ struct VulkanBackend::Impl
 	bool frameStarted = false;
 	uint32_t acquiredImageIndex = 0u;
 	bool hasAcquiredImage = false;
+	// GeneralsX @bugfix fbraz3 27/12/2026 Track last presented swapchain image for post-present readback (screenshots)
+	uint32_t lastPresentedImageIndex = 0u;
+	bool hasPresentedImage = false;
 	bool pendingReopenTarget = false;
 	RHI::GfxRenderTargetBinding savedTarget = {};
 	RHI::GfxViewport savedViewport = {};
@@ -2308,6 +2311,7 @@ struct VulkanBackend::Impl
 		swapchainViews.clear();
 		swapchainImages.clear();
 		swapchainLayouts.clear();
+		hasPresentedImage = false;
 	}
 
 	void destroySwapchainObjects()
@@ -3507,6 +3511,7 @@ struct VulkanBackend::Impl
 		presentQueueFamily = UINT32_MAX;
 		frameStarted = false;
 		hasAcquiredImage = false;
+		hasPresentedImage = false;
 		pendingReopenTarget = false;
 		renderPassActive = false;
 		activeRenderPass = VK_NULL_HANDLE;
@@ -4298,6 +4303,7 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_impl->completedFrameId = 0u;
 	m_impl->frameStarted = false;
 	m_impl->hasAcquiredImage = false;
+	m_impl->hasPresentedImage = false;
 	m_impl->pendingReopenTarget = false;
 	m_impl->renderPassActive = false;
 	m_impl->targetWidth = m_impl->swapchainDesc.width;
@@ -4360,6 +4366,7 @@ bool VulkanBackend::resetDevice(const RHI::GfxSwapchainDesc &desc)
 	if (!m_impl->swapchainDesc.height) m_impl->swapchainDesc.height = 768u;
 	m_impl->frameStarted = false;
 	m_impl->hasAcquiredImage = false;
+	m_impl->hasPresentedImage = false;
 	m_impl->pendingReopenTarget = false;
 	m_impl->renderPassActive = false;
 	m_impl->activeRenderPass = VK_NULL_HANDLE;
@@ -4964,14 +4971,19 @@ bool VulkanBackend::readbackTexture(
 
 	if (srcIsSwapchain)
 	{
-		if (!m_impl->hasAcquiredImage || !m_impl->swapchainSupportsTransferSrc ||
-			m_impl->acquiredImageIndex >= m_impl->swapchainImages.size())
+		// GeneralsX @bugfix fbraz3 27/12/2026 Allow readback from the last presented swapchain image
+		// when called outside beginFrame()/present() (e.g., F12/Ctrl+F12 screenshots in CommandXlat).
+		const bool useAcquired = m_impl->hasAcquiredImage;
+		const bool usePresented = !useAcquired && m_impl->hasPresentedImage;
+		const uint32_t imgIdx = useAcquired ? m_impl->acquiredImageIndex : m_impl->lastPresentedImageIndex;
+		if ((!useAcquired && !usePresented) || !m_impl->swapchainSupportsTransferSrc ||
+			imgIdx >= m_impl->swapchainImages.size() ||
+			m_impl->swapchainLayouts[imgIdx] == VK_IMAGE_LAYOUT_UNDEFINED)
 		{
 			return false;
 		}
 		m_impl->endActiveRenderPass();
 		m_impl->pendingReopenTarget = false;
-		const uint32_t imgIdx = m_impl->acquiredImageIndex;
 		srcImage = m_impl->swapchainImages[imgIdx];
 		srcFmt = m_impl->swapchainFormat;
 		srcLayoutPtr = &m_impl->swapchainLayouts[imgIdx];
@@ -5091,7 +5103,9 @@ bool VulkanBackend::readbackTexture(
 	m_impl->vk.vkCmdCopyImageToBuffer(m_impl->uploadCmdBuffer, srcImage,
 		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1u, &copy);
 
-	const VkImageLayout restored = srcIsSwapchain ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	const VkImageLayout restored = srcIsSwapchain
+		? (m_impl->hasAcquiredImage ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : origLayout)
+		: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	m_impl->cmdTransitionImage(m_impl->uploadCmdBuffer, srcImage, VK_IMAGE_ASPECT_COLOR_BIT,
 		srcMip, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, restored);
 	m_impl->vk.vkEndCommandBuffer(m_impl->uploadCmdBuffer);
@@ -6257,6 +6271,11 @@ bool VulkanBackend::present()
 		if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR)
 		{
 			m_impl->swapchainOutOfDate = true;
+		}
+		if (pres == VK_SUCCESS || pres == VK_SUBOPTIMAL_KHR)
+		{
+			m_impl->lastPresentedImageIndex = imgIdx;
+			m_impl->hasPresentedImage = true;
 		}
 
 		m_impl->frameStarted = false;
