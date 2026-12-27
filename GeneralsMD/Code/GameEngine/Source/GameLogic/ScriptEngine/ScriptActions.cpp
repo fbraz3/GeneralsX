@@ -7192,7 +7192,9 @@ void ScriptActions::executeAction( ScriptAction *pAction )
 			doSetStoppingDistance(pAction->getParameter(0)->getString(), pAction->getParameter(1)->getReal());
 			return;
 		case ScriptAction::SET_FPS_LIMIT:
-			if (!pAction->getParameter(0)->getInt())
+			// GeneralsX @bugfix fullhead 27/12/2026 Maps restore normal speed after a cutscene with 0 or with the retail 30 FPS.
+			// Rendering is decoupled from the 30 Hz logic now, so both mean the user's limit. Lower values still slow cutscenes down.
+			if (pAction->getParameter(0)->getInt() <= 0 || pAction->getParameter(0)->getInt() >= BaseFps)
 			{
 				TheFramePacer->setFramesPerSecondLimit(TheGlobalData->m_framesPerSecondLimit);
 			}
