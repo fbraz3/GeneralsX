@@ -99,10 +99,21 @@ cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMU
 cmake --build build/linux64-60hz --target z_generals g_generals
 ```
 
-The LAN list shows each host's rate. Joining a room, including through Direct
-Connect, uses that rate for the match and its replay. Your own preference stays
-unchanged. Fixed-rate clients need a room at their rate and compatible game
-files. GeneralsOnline still uses the build rate.
+The LAN list shows each room's rate. The match and its replay use the rate
+agreed in the room, including through Direct Connect. Your saved preference
+stays unchanged.
+
+A 60 Hz room can switch to 30 Hz when it admits a compatible guest who
+requests 30 Hz. The countdown stops and players must accept again. The room
+stays at 30 Hz until closed. Clients that support this negotiation follow a
+60 Hz host even if their own preference is 30 Hz.
+
+Older builds with host rate selection but without fallback support see the
+offer as a 30 Hz room. Joining from one of those builds also requests 30 Hz.
+An older 60 Hz-only client can join through Direct Connect and locks the room
+to 60 Hz. If the offer does not fit, the host advertises a regular 60 Hz room.
+Existing compatibility checks still apply, including the executable checksum
+in Generals. GeneralsOnline still uses the build rate.
 
 Both builds load retail 30 Hz and same-edition 60 Hz saves and replays. Each file
 selects its own simulation rate without changing the preference for new games.

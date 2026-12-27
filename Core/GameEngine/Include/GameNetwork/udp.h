@@ -102,7 +102,8 @@ class UDP
                   ~UDP();
   Int           Bind(UnsignedInt IP,UnsignedShort port);
   Int           Bind(const char *Host,UnsignedShort port);
-  Int           Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedShort port);
+  // GeneralsX @bugfix Captain97r 27/12/2026 Allow a wildcard LAN socket to send from the room's selected address.
+  Int           Write(const unsigned char *msg, UnsignedInt len, UnsignedInt IP, UnsignedShort port, UnsignedInt sourceIP = 0);
   Int           Read(unsigned char *msg,UnsignedInt len,sockaddr_in *from);
   sockStat         GetStatus();
   void             ClearStatus();

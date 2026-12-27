@@ -2,27 +2,51 @@
 #include "Precompiled/PreRTS.h"
 #include <gtest/gtest.h>
 #include <cstring>
+#include <memory>
 
+#include "../Common/FileSystemTestFixture.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
+#include "Common/MultiplayerSettings.h"
+#include "Common/PlayerTemplate.h"
 #include "GameClient/MapUtil.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
 
 namespace {
 // GeneralsX @feature Captain97r 12/12/2026 Exercise the LAN lobby without a socket or a running game.
-struct SavedLobbyGlobals
+class LANSimulationRate : public FileSystemTestFixture
 {
-	GlobalData *data = TheWritableGlobalData;
-	GameState *gameState = TheGameState;
-	MapCache *maps = TheMapCache;
-	LANAPI *lan = TheLAN;
-	~SavedLobbyGlobals()
+	GlobalData *previousData = TheWritableGlobalData;
+	GameState *previousState = TheGameState;
+	MapCache *previousMaps = TheMapCache;
+	MultiplayerSettings *previousSettings = TheMultiplayerSettings;
+	PlayerTemplateStore *previousTemplates = ThePlayerTemplateStore;
+	LANAPI *previousLAN = TheLAN;
+	GlobalData data;
+	GameState gameState;
+	MapCache maps;
+	MultiplayerSettings settings;
+	PlayerTemplateStore templates;
+	void SetUp() override
 	{
-		TheWritableGlobalData = data;
-		TheGameState = gameState;
-		TheMapCache = maps;
-		TheLAN = lan;
+		// The options parser validates the host's map path using the platform file system.
+		FileSystemTestFixture::SetUp();
+		TheWritableGlobalData = &data;
+		TheGameState = &gameState;
+		TheMapCache = &maps;
+		TheMultiplayerSettings = &settings;
+		ThePlayerTemplateStore = &templates;
+	}
+	void TearDown() override
+	{
+		TheWritableGlobalData = previousData;
+		TheGameState = previousState;
+		TheMapCache = previousMaps;
+		TheMultiplayerSettings = previousSettings;
+		ThePlayerTemplateStore = previousTemplates;
+		TheLAN = previousLAN;
+		FileSystemTestFixture::TearDown();
 	}
 };
 
@@ -30,8 +54,11 @@ class LobbyTransport : public Transport
 {
 public:
 	LANMessage packets[LANMessage::MSG_REQUEST_JOIN_60HZ + 1]{};
+	// GeneralsX @bugfix Captain97r 27/12/2026 Check outgoing room identities independently of the test host's routes.
+	UnsignedInt sources[LANMessage::MSG_REQUEST_JOIN_60HZ + 1]{};
+	UnsignedInt announcementTarget = 0;
 	Bool update() override { return true; }
-	Bool queueSend(UnsignedInt, UnsignedShort, const UnsignedByte *data, Int length) override
+	Bool queueSendFrom(UnsignedInt sourceIP, UnsignedInt targetIP, UnsignedShort, const UnsignedByte *data, Int length) override
 	{
 		if (length != LANMessage::legacySize() && length != sizeof(LANMessage))
 			return false;
@@ -39,11 +66,14 @@ public:
 		std::memcpy(&message, data, length);
 		EXPECT_EQ(length, message.wireSize());
 		packets[message.messageType] = message;
+		sources[message.messageType] = sourceIP;
+		if (message.messageType == LANMessage::MSG_GAME_ANNOUNCE)
+			announcementTarget = targetIP;
 		return true;
 	}
 };
 
-constexpr UnsignedInt hostIP = 0xc0000201, guestIP = 0xc0000202;
+constexpr UnsignedInt hostIP = 0xc0000201, guestIP = 0xc0000202, legacyIP = 0xc0000203;
 
 // An open slot normally fetches its label from the running game's localization service.
 struct OpenTestSlot : LANGameSlot
@@ -55,6 +85,7 @@ class LobbyPeer : public LANAPI
 {
 public:
 	Int starts = 0;
+	Int optionUpdates = 0;
 	Bool ready = false;
 	ReturnType result = RET_UNKNOWN;
 	LobbyPeer(UnsignedInt ip, Int rate)
@@ -67,32 +98,47 @@ public:
 		ResetGameStartTimer();
 		addGame(new LANGameInfo);
 		m_games->enterGame();
+		m_games->setSeed(1);
 		m_games->setName(L"C000020100000001");
 		m_games->setMap("Maps\\Test\\Test.map");
 		m_games->getLANSlot(0)->setState(SLOT_PLAYER, L"HostPlayer01", hostIP);
 		m_games->setSlot(1, OpenTestSlot());
 		m_games->setSimulationRate(rate);
+		m_games->setCRCInterval(networkCRCIntervalForRate(rate), GameInfo::crcIntervalForRate(rate));
 		if (ip == hostIP)
 			enterRoom();
 	}
 	void enterRoom()
 	{
 		m_currentGame = m_games;
+		m_pendingAction = ACT_NONE;
 		m_inLobby = false;
 		if (m_localIP == guestIP)
 			m_currentGame->getLANSlot(1)->setState(SLOT_PLAYER, m_name, guestIP);
 	}
 	void requestJoin() { RequestGameJoin(m_games, hostIP); }
+	// GeneralsX @bugfix Captain97r 27/12/2026 Test the real approval check without writing the user's LAN preferences.
+	Bool acceptRate(const LANMessage &reply)
+	{
+		return acceptJoinRate(reply, *m_games, reply.advertisedSimulationRate(reply.wireSize()));
+	}
+	UnsignedInt announcementTarget() const { return static_cast<LobbyTransport *>(m_transport)->announcementTarget; }
+	UnsignedInt source(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->sources[type]; }
 	LANMessage sent(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->packets[type]; }
 	void OnGameJoin(ReturnType ret, LANGameInfo *) override { result = ret; }
 	void OnPlayerJoin(Int, UnicodeString) override {}
-	void OnGameOptions(UnsignedInt, Int, AsciiString) override {}
+	void OnGameOptions(UnsignedInt, Int, AsciiString) override { ++optionUpdates; }
 	void OnAccept(UnsignedInt, Bool status) override { ready = status; }
+	void OnGameStartTimer(Int) override {} // The real callback needs the localization service.
 	void OnGameStart() override { ++starts; }
 	void checkMOTD() override {}
 	void receive(const LANMessage &message, UnsignedInt from)
 	{
 		TheLAN = this;
+		// GeneralsX @bugfix Captain97r 27/12/2026 Check the response to this packet, never a previous join.
+		auto &packets = static_cast<LobbyTransport *>(m_transport)->packets;
+		packets[LANMessage::MSG_JOIN_ACCEPT] = {};
+		packets[LANMessage::MSG_JOIN_DENY] = {};
 		// Run the actual packet filter immediately, suppressing periodic discovery and timeouts.
 		m_lastResendTime = timeGetTime();
 		m_lastUpdate = m_lastResendTime - 201;
@@ -108,15 +154,45 @@ public:
 	}
 };
 
-TEST(LANSimulationRate, JoinReadyAndStartUseTheRoomRate)
+// GeneralsX @bugfix Captain97r 27/12/2026 A Direct Connect reply is specific to the requesting client.
+TEST_F(LANSimulationRate, DirectConnectRepliesOnlyToTheRequestingGuest)
 {
-	SavedLobbyGlobals restoreOnExit;
-	GlobalData data;
-	TheWritableGlobalData = &data;
-	GameState gameState;
-	TheGameState = &gameState;
-	MapCache maps;
-	TheMapCache = &maps;
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	host.GetMyGame()->allowFallback(true);
+	host.GetMyGame()->setIsDirectConnect(true);
+	guest.RequestGameJoinDirectConnect(hostIP);
+	const LANMessage request = guest.sent(LANMessage::MSG_REQUEST_GAME_INFO);
+	ASSERT_EQ(LANMessage::MSG_REQUEST_GAME_INFO, request.messageType);
+	host.receive(request, guestIP);
+	EXPECT_EQ(guestIP, host.announcementTarget());
+	const LANMessage reply = host.sent(LANMessage::MSG_GAME_ANNOUNCE);
+	EXPECT_EQ(60, reply.advertisedSimulationRate(reply.wireSize()));
+}
+
+TEST_F(LANSimulationRate, RoomControlsUseSlotAddressesWhileDiscoveryAndJoinFollowTheRoute)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	guest.RequestLocations();
+	ASSERT_EQ(LANMessage::MSG_REQUEST_LOCATIONS, guest.sent(LANMessage::MSG_REQUEST_LOCATIONS).messageType);
+	EXPECT_EQ(0u, guest.source(LANMessage::MSG_REQUEST_LOCATIONS));
+	guest.requestJoin();
+	host.receive(guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ), guestIP);
+	ASSERT_EQ(guestIP, host.GetMyGame()->getIP(1));
+	EXPECT_EQ(0u, guest.source(LANMessage::MSG_REQUEST_JOIN_60HZ));
+
+	TheLAN = &guest;
+	guest.enterRoom();
+	guest.RequestAccept();
+	EXPECT_EQ(guestIP, guest.source(LANMessage::MSG_SET_ACCEPT));
+	TheLAN = &host;
+	host.RequestGameStartTimer(3);
+	EXPECT_EQ(hostIP, host.source(LANMessage::MSG_GAME_START_TIMER));
+	host.RequestGameStart();
+	EXPECT_EQ(hostIP, host.source(LANMessage::MSG_GAME_START));
+}
+
+TEST_F(LANSimulationRate, JoinReadyAndStartUseTheRoomRate)
+{
 	for (const Int rate : {30, 60})
 	{
 		SCOPED_TRACE(rate);
@@ -165,5 +241,230 @@ TEST(LANSimulationRate, JoinReadyAndStartUseTheRoomRate)
 		guest.receive(start, hostIP);
 		EXPECT_EQ(1, guest.starts);
 	}
+}
+
+// GeneralsX @feature Captain97r 12/12/2026 A legacy join has no fallback capability stamp.
+LANMessage legacyJoin()
+{
+	LANMessage join{};
+	join.messageType = LANMessage::MSG_REQUEST_JOIN;
+	CopyWcharToWindowsWideChar(join.name, L"GuestPlayer2", g_lanPlayerNameLength);
+	join.GameToJoin.gameIP = hostIP;
+	join.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
+	join.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
+	return join;
+}
+
+// GeneralsX @bugfix Captain97r 27/12/2026 Recover a lost approval without allocating another slot or resetting readiness.
+TEST_F(LANSimulationRate, RepeatJoinCompletesAfterAnotherGuestLowersTheRate)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	room->setSlot(2, OpenTestSlot());
+	guest.requestJoin();
+	const LANMessage join = guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ);
+	host.receive(join, guestIP);
+	ASSERT_EQ(guestIP, room->getIP(1));
+	ASSERT_EQ(60, room->getSimulationRate());
+
+	// Lose the first approval. An options broadcast cannot complete a pending join.
+	host.receive(legacyJoin(), legacyIP);
+	ASSERT_EQ(30, room->getSimulationRate());
+	ASSERT_EQ(legacyIP, room->getIP(2));
+	ASSERT_EQ(LANMessage::MSG_GAME_OPTIONS, host.sent(LANMessage::MSG_GAME_OPTIONS).messageType);
+	guest.receive(host.sent(LANMessage::MSG_GAME_OPTIONS), hostIP);
+	ASSERT_EQ(nullptr, guest.GetMyGame());
+	room->getLANSlot(2)->setAccept();
+
+	host.receive(join, guestIP);
+	const LANMessage reply = host.sent(LANMessage::MSG_JOIN_ACCEPT);
+	ASSERT_EQ(LANMessage::MSG_JOIN_ACCEPT, reply.messageType);
+	ASSERT_EQ(guestIP, reply.GameJoined.playerIP);
+	EXPECT_EQ(1, reply.GameJoined.slotPosition);
+	EXPECT_EQ(LANMessage::legacySize(), reply.wireSize());
+	EXPECT_TRUE(room->getLANSlot(2)->isAccepted());
+
+	LANMessage invalid = reply;
+	++invalid.GameJoined.roomSeed;
+	EXPECT_FALSE(guest.acceptRate(invalid));
+	invalid = reply;
+	invalid.GameJoined.fallbackProfile = 0;
+	EXPECT_FALSE(guest.acceptRate(invalid));
+	ASSERT_TRUE(guest.acceptRate(reply));
+	guest.enterRoom();
+	EXPECT_EQ(30, guest.GetMyGame()->getSimulationRate());
+	EXPECT_EQ(room->getCRCInterval(), guest.GetMyGame()->getCRCInterval());
+
+	TheLAN = &guest;
+	guest.RequestAccept();
+	host.receive(guest.sent(LANMessage::MSG_SET_ACCEPT), guestIP);
+	EXPECT_TRUE(host.ready);
+	host.RequestGameStart();
+	guest.receive(host.sent(LANMessage::MSG_GAME_START), hostIP);
+	EXPECT_EQ(1, guest.starts);
+}
+
+// GeneralsX @bugfix Captain97r 27/12/2026 A new or mismatched 60 Hz request cannot use the retry path.
+TEST_F(LANSimulationRate, RetryAfterFallbackRequiresTheSameRoomAndPlayer)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	room->setSlot(2, OpenTestSlot());
+	room->setSlot(3, OpenTestSlot());
+	guest.requestJoin();
+	const LANMessage join = guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ);
+	host.receive(join, guestIP);
+	host.receive(legacyJoin(), legacyIP);
+	ASSERT_EQ(30, room->getSimulationRate());
+
+	auto reject = [&](LANMessage msg, UnsignedInt ip) {
+		host.receive(msg, ip);
+		const LANMessage denial = host.sent(LANMessage::MSG_JOIN_DENY);
+		ASSERT_EQ(LANMessage::MSG_JOIN_DENY, denial.messageType);
+		EXPECT_EQ(ip, denial.GameNotJoined.playerIP);
+		EXPECT_NE(LANMessage::MSG_JOIN_ACCEPT, host.sent(LANMessage::MSG_JOIN_ACCEPT).messageType);
+		EXPECT_TRUE(room->getLANSlot(3)->isOpen());
+	};
+	reject(join, legacyIP);
+	LANMessage other = join;
+	++other.GameToJoin.roomSeed;
+	reject(other, guestIP);
+	other = join;
+	other.GameToJoin.fallbackProfile = 0;
+	reject(other, guestIP);
+	other = join;
+	other.GameToJoin.serial[0] = other.GameToJoin.serial[0] == '1' ? '2' : '1';
+	reject(other, guestIP);
+	other = join;
+	other.name[0] = 'X';
+	reject(other, guestIP);
+	room->setSlot(1, OpenTestSlot());
+	reject(join, guestIP);
+	EXPECT_TRUE(room->getLANSlot(1)->isOpen());
+}
+
+TEST_F(LANSimulationRate, FixedGuestPreventsFallback)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	room->setSlot(2, OpenTestSlot());
+	guest.requestJoin();
+	LANMessage fixed = guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ);
+	fixed.GameToJoin.fallbackProfile = 0;
+	host.receive(fixed, guestIP);
+	ASSERT_EQ(guestIP, room->getIP(1));
+	EXPECT_FALSE(room->canFallBack());
+	host.receive(legacyJoin(), legacyIP);
+	EXPECT_EQ(LANAPI::RET_CRC_MISMATCH, host.sent(LANMessage::MSG_JOIN_DENY).GameNotJoined.reason);
+	EXPECT_TRUE(room->getLANSlot(2)->isOpen());
+	EXPECT_EQ(60, room->getSimulationRate());
+}
+
+TEST_F(LANSimulationRate, ExistingGuestFollowsOnlyAValidatedHostDowngrade)
+{
+	LobbyPeer host(hostIP, 60), guest(guestIP, 60);
+	LANGameInfo *room = host.GetMyGame();
+	room->allowFallback(true);
+	// Maverick slots can be serialized and parsed without a localization service.
+	for (Int i = 3; i < MAX_SLOTS; ++i)
+		room->getLANSlot(i)->setState(SLOT_MAVERICK_AI);
+	guest.requestJoin();
+	host.receive(guest.sent(LANMessage::MSG_REQUEST_JOIN_60HZ), guestIP);
+	ASSERT_EQ(guestIP, room->getIP(1));
+	ASSERT_TRUE(room->canFallBack());
+	guest.enterRoom();
+	guest.GetMyGame()->allowFallback(true);
+	guest.GetMyGame()->getLANSlot(1)->setAccept();
+
+	host.receive(legacyJoin(), legacyIP);
+	EXPECT_EQ(LANAPI::RET_GAME_FULL, host.sent(LANMessage::MSG_JOIN_DENY).GameNotJoined.reason);
+	ASSERT_EQ(60, room->getSimulationRate());
+	room->setSlot(2, OpenTestSlot());
+	host.receive(legacyJoin(), legacyIP);
+	ASSERT_EQ(legacyIP, room->getIP(2));
+	ASSERT_EQ(30, room->getSimulationRate());
+	EXPECT_EQ(networkCRCIntervalForRate(30), room->getCRCInterval());
+	EXPECT_EQ(LANMessage::legacySize(), host.sent(LANMessage::MSG_JOIN_ACCEPT).wireSize());
+
+	const LANMessage options = host.sent(LANMessage::MSG_GAME_OPTIONS);
+	ASSERT_EQ(LANMessage::MSG_GAME_OPTIONS, options.messageType);
+	EXPECT_EQ(hostIP, host.source(LANMessage::MSG_GAME_OPTIONS));
+	guest.receive(options, legacyIP);
+	LANMessage invalid = options;
+	++invalid.GameOptions.roomSeed;
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	invalid.GameOptions.fallbackProfile = 0;
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	char *seed = std::strstr(invalid.GameOptions.options, "SD=1;");
+	ASSERT_NE(nullptr, seed);
+	seed[3] = '2';
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	invalid.GameOptions.options[0] = 0;
+	guest.receive(invalid, hostIP);
+	std::memset(invalid.GameOptions.options, 'x', sizeof(invalid.GameOptions.options));
+	guest.receive(invalid, hostIP);
+	EXPECT_EQ(60, guest.GetMyGame()->getSimulationRate());
+	EXPECT_TRUE(guest.GetMyGame()->getLANSlot(1)->isAccepted());
+	EXPECT_EQ(0, guest.optionUpdates);
+
+	guest.receive(options, hostIP);
+	ASSERT_EQ(30, guest.GetMyGame()->getSimulationRate());
+	EXPECT_EQ(room->getCRCInterval(), guest.GetMyGame()->getCRCInterval());
+	EXPECT_FALSE(guest.GetMyGame()->getLANSlot(1)->isAccepted());
+	invalid = options;
+	++invalid.GameOptions.roomSeed;
+	guest.receive(invalid, hostIP);
+	invalid = options;
+	invalid.setSimulationRate(60);
+	guest.receive(invalid, hostIP);
+	EXPECT_EQ(1, guest.optionUpdates);
+	EXPECT_EQ(30, guest.GetMyGame()->getSimulationRate());
+
+	TheLAN = &host;
+	host.RequestGameStart();
+	const LANMessage start = host.sent(LANMessage::MSG_GAME_START);
+	invalid = start;
+	++invalid.StartTimer.roomSeed;
+	guest.receive(invalid, hostIP);
+	invalid = start;
+	invalid.setSimulationRate(60);
+	guest.receive(invalid, hostIP);
+	EXPECT_EQ(0, guest.starts);
+	guest.receive(start, hostIP);
+	EXPECT_EQ(1, guest.starts);
+}
+
+// GeneralsX @bugfix Captain97r 27/12/2026 Repeated failures on one address must leave space for ordinary discovery.
+TEST_F(LANSimulationRate, FailedRoomDatagramsReleaseTheirQueueSlots)
+{
+	auto transport = std::make_unique<Transport>();
+	constexpr UnsignedInt loopback = 0x7f000001;
+	const UnsignedByte data[] = {1, 2, 3, 4};
+	ASSERT_TRUE(transport->init(loopback, 0));
+	transport->setLatency(false);
+	// A zero destination port makes UDP::Write fail before it sends anything to the network.
+	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	for (Int i = 1; i < MAX_MESSAGES; ++i)
+		ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[0].length, 0);
+	for (Int i = 1; i < MAX_MESSAGES; ++i)
+		EXPECT_EQ(0, transport->m_outBuffer[i].length);
+
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->doSend());
+	EXPECT_GT(transport->m_outBuffer[1].length, 0);
 }
 } // namespace

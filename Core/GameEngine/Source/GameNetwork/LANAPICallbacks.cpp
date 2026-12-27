@@ -222,6 +222,8 @@ void LANAPI::OnGameStart()
 		pref.write();
 
 		m_isInLANMenu = FALSE;
+		// GeneralsX @bugfix Captain97r 12/12/2026 Lock the agreed rate before the transfer loop can pump messages.
+		m_currentGame->allowFallback(false);
 
 		//m_currentGame->startGame(0);
 
