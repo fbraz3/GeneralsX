@@ -2218,6 +2218,9 @@ W3DProjectedShadow* W3DProjectedShadowManager::createDecalShadow(Shadow::ShadowT
 
 void W3DProjectedShadowManager::removeShadow (W3DProjectedShadow *shadow)
 {
+	if (!shadow)
+		return;
+
 	W3DProjectedShadow *prev_shadow=nullptr;
 	W3DProjectedShadow *next_shadow=nullptr;
 
@@ -2232,12 +2235,16 @@ void W3DProjectedShadowManager::removeShadow (W3DProjectedShadow *shadow)
 				else
 					m_decalList=shadow->m_next;
 
+				shadow->m_next = nullptr;
 				updateShadowNumbers(shadow->m_type, -1);
 				delete shadow;
 				return;
 			}
 		}
 	}
+
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Reset prev_shadow before scanning m_shadowList to prevent dangling head and list cycle (issue #540).
+	prev_shadow = nullptr;
 
 	//search for this shadow
 	for( next_shadow = m_shadowList; next_shadow; prev_shadow=next_shadow, next_shadow = next_shadow->m_next )
@@ -2249,6 +2256,7 @@ void W3DProjectedShadowManager::removeShadow (W3DProjectedShadow *shadow)
 			else
 				m_shadowList=shadow->m_next;
 
+			shadow->m_next = nullptr;
 			updateShadowNumbers(shadow->m_type, -1);
 			delete shadow;
 			return;
@@ -2311,6 +2319,7 @@ void W3DProjectedShadow::getRenderCost(RenderCost & rc) const
 
 W3DProjectedShadow::W3DProjectedShadow()
 {
+	m_robj = nullptr;
 	m_diffuse=0xffffffff;
 	m_shadowProjector=nullptr;
 	m_lastObjPosition.Set(0,0,0);
@@ -2319,8 +2328,10 @@ W3DProjectedShadow::W3DProjectedShadow()
 	m_decalOffsetU = 0.0f;
 	m_decalOffsetV = 0.0f;
 	m_decalCenterU = 0.0f;
+	m_flags = 0;
 	m_isEnabled = TRUE;
 	m_isInvisibleEnabled = FALSE;
+	m_next = nullptr;
 	for (Int i=0; i<MAX_SHADOW_LIGHTS; i++)
 		m_shadowTexture[i]=nullptr;
 }
