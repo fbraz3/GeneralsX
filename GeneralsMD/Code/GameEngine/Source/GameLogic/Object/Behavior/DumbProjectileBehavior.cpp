@@ -473,8 +473,10 @@ Bool DumbProjectileBehavior::projectileHandleCollision( Object *other )
 	{
 		Object *projectileLauncher = TheGameLogic->findObjectByID( projectileGetLauncherID() );
 
-			// if it's not the specific thing we were targeting, see if we should incidentally collide...
-		if (!m_detonationWeaponTmpl->shouldProjectileCollideWith(projectileLauncher, getObject(), other, m_victimID))
+		// if it's not the specific thing we were targeting, see if we should incidentally collide...
+		// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Guard null m_detonationWeaponTmpl for OCL-spawned projectiles (issue #541).
+		if (m_detonationWeaponTmpl != nullptr &&
+			!m_detonationWeaponTmpl->shouldProjectileCollideWith(projectileLauncher, getObject(), other, m_victimID))
 		{
 			//DEBUG_LOG(("ignoring projectile collision with %s at frame %d",other->getTemplate()->getName().str(),TheGameLogic->getFrame()));
 			return true;
