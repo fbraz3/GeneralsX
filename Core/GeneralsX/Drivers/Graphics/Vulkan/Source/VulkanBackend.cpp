@@ -2818,7 +2818,6 @@ struct VulkanBackend::Impl
 		const size_t aligned = ((bytes + uniformAlignment - 1u) / uniformAlignment) * uniformAlignment;
 		if (slot.uniformOffset + aligned > slot.uniformRing.size)
 		{
-			slot.overflowUniformRings.push_back(slot.uniformRing);
 			const size_t nextCap = (std::max)(kUniformRingBytes, aligned);
 			VkBufferAllocation fresh;
 			if (!createBufferAlloc(
@@ -2831,6 +2830,8 @@ struct VulkanBackend::Impl
 				setError("Vulkan uniform ring overflow allocation failed");
 				return false;
 			}
+			// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Retire old ring only after overflow allocation succeeds to avoid double-destroy.
+			slot.overflowUniformRings.push_back(slot.uniformRing);
 			slot.uniformRing = fresh;
 			slot.uniformOffset = 0u;
 		}
@@ -2847,7 +2848,6 @@ struct VulkanBackend::Impl
 		const size_t start = ((slot.canonicalOffset + align - 1u) / align) * align;
 		if (start + bytes > slot.canonicalRing.size)
 		{
-			slot.overflowCanonicalRings.push_back(slot.canonicalRing);
 			const size_t newCap = (std::max)(static_cast<size_t>(slot.canonicalRing.size) * 2u, bytes);
 			VkBufferAllocation fresh;
 			if (!createBufferAlloc(
@@ -2859,6 +2859,8 @@ struct VulkanBackend::Impl
 			{
 				return false;
 			}
+			// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Retire old ring only after overflow allocation succeeds to avoid double-destroy.
+			slot.overflowCanonicalRings.push_back(slot.canonicalRing);
 			slot.canonicalRing = fresh;
 			outBuffer = fresh.buffer;
 			outMapped = fresh.mapped;

@@ -1269,12 +1269,38 @@ struct MetalBackend::Impl
 		return true;
 	}
 
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Shared dynamic buffer pool trimming for updateBuffer and mapBuffer.
+	void trimDynamicBufferPool(MTLBufferResource &res, uint64_t done, size_t &chosenIdx)
+	{
+		if (res.pool.size() <= kMaxDynamicPoolEntries)
+		{
+			return;
+		}
+		for (size_t i = res.pool.size(); i > 0u;)
+		{
+			--i;
+			if (i != res.activePoolIndex && i != chosenIdx &&
+				res.pool[i].lastUsedFrame + 8u < currentFrameId &&
+				res.pool[i].lastUsedFrame <= done)
+			{
+				if (chosenIdx != res.pool.size() && chosenIdx > i)
+				{
+					--chosenIdx;
+				}
+				if (res.activePoolIndex > i)
+				{
+					--res.activePoolIndex;
+				}
+				res.pool.erase(res.pool.begin() + static_cast<ptrdiff_t>(i));
+			}
+		}
+	}
+
 	bool ensureUniformCapacity(FrameRingResources &ring, size_t bytes, __strong id<MTLBuffer> &outBuffer, size_t &outOffset)
 	{
 		const size_t aligned = ((bytes + kUniformAlignment - 1u) / kUniformAlignment) * kUniformAlignment;
 		if (ring.uniformOffset + aligned > [ring.uniformBuffer length])
 		{
-			ring.overflowUniformBuffers.push_back(ring.uniformBuffer);
 			const size_t nextCap = (std::max)(kUniformRingBytes, aligned);
 			id<MTLBuffer> nextBuf = [device newBufferWithLength:nextCap options:MTLResourceStorageModeShared];
 			if (!nextBuf)
@@ -1282,6 +1308,7 @@ struct MetalBackend::Impl
 				setError("Metal uniform overflow allocation failed");
 				return false;
 			}
+			ring.overflowUniformBuffers.push_back(ring.uniformBuffer);
 			ring.uniformBuffer = nextBuf;
 			ring.uniformOffset = 0u;
 		}
@@ -1296,15 +1323,15 @@ struct MetalBackend::Impl
 		const size_t start = ((ring.canonicalOffset + align - 1u) / align) * align;
 		if (start + bytes > ring.canonicalCapacity)
 		{
-			if (ring.canonicalBuffer)
-			{
-				ring.overflowCanonicalBuffers.push_back(ring.canonicalBuffer);
-			}
 			const size_t newCap = (std::max)(ring.canonicalCapacity * 2u, bytes);
 			id<MTLBuffer> bigger = [device newBufferWithLength:newCap options:MTLResourceStorageModeShared];
 			if (!bigger)
 			{
 				return false;
+			}
+			if (ring.canonicalBuffer)
+			{
+				ring.overflowCanonicalBuffers.push_back(ring.canonicalBuffer);
 			}
 			ring.canonicalBuffer = bigger;
 			ring.canonicalCapacity = newCap;
@@ -1605,46 +1632,50 @@ bool MetalBackend::canSubmitFrameActive()
 
 bool MetalBackend::canSubmitFrame() const
 {
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Drain ARC autoreleased ObjC objects in canSubmitFrame (issue #543).
+	@autoreleasepool
+	{
 #ifdef SAGE_USE_SDL3
-	if (!m_impl->deviceReady || (!m_impl->window && !m_impl->embeddedMetalView))
-	{
-		return false;
-	}
-	if (m_impl->window)
-	{
-		const SDL_WindowFlags flags = SDL_GetWindowFlags(m_impl->window);
-		if ((flags & SDL_WINDOW_MINIMIZED) != 0)
+		if (!m_impl->deviceReady || (!m_impl->window && !m_impl->embeddedMetalView))
 		{
 			return false;
 		}
-	}
-	else if (m_impl->embeddedMetalView.window && m_impl->embeddedMetalView.window.isMiniaturized)
-	{
-		return false;
-	}
-	int pixW = 0;
-	int pixH = 0;
-	if (m_impl->embeddedMetalView)
-	{
-		const NSRect backingBounds = [m_impl->embeddedMetalView convertRectToBacking:m_impl->embeddedMetalView.bounds];
-		pixW = static_cast<int>(backingBounds.size.width + 0.5);
-		pixH = static_cast<int>(backingBounds.size.height + 0.5);
+		if (m_impl->window)
+		{
+			const SDL_WindowFlags flags = SDL_GetWindowFlags(m_impl->window);
+			if ((flags & SDL_WINDOW_MINIMIZED) != 0)
+			{
+				return false;
+			}
+		}
+		else if (m_impl->embeddedMetalView.window && m_impl->embeddedMetalView.window.isMiniaturized)
+		{
+			return false;
+		}
+		int pixW = 0;
+		int pixH = 0;
+		if (m_impl->embeddedMetalView)
+		{
+			const NSRect backingBounds = [m_impl->embeddedMetalView convertRectToBacking:m_impl->embeddedMetalView.bounds];
+			pixW = static_cast<int>(backingBounds.size.width + 0.5);
+			pixH = static_cast<int>(backingBounds.size.height + 0.5);
+			if (pixW <= 0 || pixH <= 0)
+			{
+				pixW = static_cast<int>(m_impl->swapchain.width);
+				pixH = static_cast<int>(m_impl->swapchain.height);
+			}
+		}
+		else if (m_impl->window)
+		{
+			SDL_GetWindowSizeInPixels(m_impl->window, &pixW, &pixH);
+		}
 		if (pixW <= 0 || pixH <= 0)
 		{
-			pixW = static_cast<int>(m_impl->swapchain.width);
-			pixH = static_cast<int>(m_impl->swapchain.height);
+			return false;
 		}
-	}
-	else if (m_impl->window)
-	{
-		SDL_GetWindowSizeInPixels(m_impl->window, &pixW, &pixH);
-	}
-	if (pixW <= 0 || pixH <= 0)
-	{
-		return false;
-	}
 #endif
-	return true;
+		return true;
+	}
 }
 
 bool MetalBackend::initializeAdapter()
@@ -2983,20 +3014,21 @@ bool MetalBackend::updateBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	MTLBufferResource *resPtr = m_impl->findBuffer(handle);
-	if (!resPtr || !resPtr->buffer || !data || !sizeBytes)
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Drain ARC autoreleased MTLBuffer retainers from -[MTLBuffer contents] (issue #543).
+	@autoreleasepool
 	{
-		return false;
-	}
-	MTLBufferResource &res = *resPtr;
-	if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
-	{
-		return false;
-	}
+		MTLBufferResource *resPtr = m_impl->findBuffer(handle);
+		if (!resPtr || !resPtr->buffer || !data || !sizeBytes)
+		{
+			return false;
+		}
+		MTLBufferResource &res = *resPtr;
+		if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
+		{
+			return false;
+		}
 
-	if (res.isPrivate)
-	{
-		@autoreleasepool
+		if (res.isPrivate)
 		{
 			id<MTLBuffer> staging = [m_impl->device newBufferWithBytes:data length:sizeBytes options:MTLResourceStorageModeShared];
 			if (!staging)
@@ -3033,83 +3065,15 @@ bool MetalBackend::updateBuffer(
 			{
 				m_impl->frameRings[m_impl->frameIndex].transientBuffers.push_back(staging);
 			}
-		}
-		return true;
-	}
-
-	const uint64_t done = m_impl->completedFrameId->load(std::memory_order_acquire);
-	const bool currentlyInFlight = (res.activePoolIndex < res.pool.size()) &&
-		(res.pool[res.activePoolIndex].lastUsedFrame > done);
-
-	if (mode == RHI::GfxBufferUpdateMode::Discard ||
-		(mode == RHI::GfxBufferUpdateMode::Default && currentlyInFlight && offsetBytes == 0u && sizeBytes == res.desc.sizeBytes))
-	{
-		size_t chosenIdx = res.pool.size();
-		for (size_t i = 0u; i < res.pool.size(); ++i)
-		{
-			if (res.pool[i].lastUsedFrame <= done)
-			{
-				chosenIdx = i;
-				break;
-			}
+			return true;
 		}
 
-		// Trim stale pooled buffers beyond kMaxDynamicPoolEntries when idle
-		if (res.pool.size() > kMaxDynamicPoolEntries)
-		{
-			for (size_t i = res.pool.size(); i > 0u;)
-			{
-				--i;
-				if (i != res.activePoolIndex && i != chosenIdx && res.pool[i].lastUsedFrame + 8u < m_impl->currentFrameId && res.pool[i].lastUsedFrame <= done)
-				{
-					if (chosenIdx != res.pool.size() && chosenIdx > i)
-					{
-						--chosenIdx;
-					}
-					if (res.activePoolIndex > i)
-					{
-						--res.activePoolIndex;
-					}
-					res.pool.erase(res.pool.begin() + static_cast<ptrdiff_t>(i));
-				}
-			}
-		}
+		const uint64_t done = m_impl->completedFrameId->load(std::memory_order_acquire);
+		const bool currentlyInFlight = (res.activePoolIndex < res.pool.size()) &&
+			(res.pool[res.activePoolIndex].lastUsedFrame > done);
 
-		id<MTLBuffer> chosen = nil;
-		if (chosenIdx < res.pool.size())
-		{
-			chosen = res.pool[chosenIdx].buffer;
-		}
-		else
-		{
-			@autoreleasepool
-			{
-				chosen = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
-			}
-			if (!chosen)
-			{
-				return false;
-			}
-			res.pool.push_back(PooledBuffer{ chosen, 0u });
-			chosenIdx = res.pool.size() - 1u;
-		}
-
-		std::memcpy(static_cast<uint8_t *>([chosen contents]) + offsetBytes, data, sizeBytes);
-		res.pool[chosenIdx].lastUsedFrame = m_impl->currentFrameId;
-		if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
-		{
-			m_impl->boundVertexBuffer = nil;
-		}
-		res.buffer = chosen;
-		res.activePoolIndex = chosenIdx;
-		return true;
-	}
-
-	if (mode == RHI::GfxBufferUpdateMode::Default && currentlyInFlight)
-	{
-		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Use pooled copy-on-write for partial updates <= 2 MB to avoid mid-pass blits.
-		constexpr uint32_t kMaxCowBytes = 2u * 1024u * 1024u;
-		if (res.desc.sizeBytes <= kMaxCowBytes)
+		if (mode == RHI::GfxBufferUpdateMode::Discard ||
+			(mode == RHI::GfxBufferUpdateMode::Default && currentlyInFlight && offsetBytes == 0u && sizeBytes == res.desc.sizeBytes))
 		{
 			size_t chosenIdx = res.pool.size();
 			for (size_t i = 0u; i < res.pool.size(); ++i)
@@ -3121,25 +3085,8 @@ bool MetalBackend::updateBuffer(
 				}
 			}
 
-			if (res.pool.size() > kMaxDynamicPoolEntries)
-			{
-				for (size_t i = res.pool.size(); i > 0u;)
-				{
-					--i;
-					if (i != res.activePoolIndex && i != chosenIdx && res.pool[i].lastUsedFrame + 8u < m_impl->currentFrameId && res.pool[i].lastUsedFrame <= done)
-					{
-						if (chosenIdx != res.pool.size() && chosenIdx > i)
-						{
-							--chosenIdx;
-						}
-						if (res.activePoolIndex > i)
-						{
-							--res.activePoolIndex;
-						}
-						res.pool.erase(res.pool.begin() + static_cast<ptrdiff_t>(i));
-					}
-				}
-			}
+			// Trim stale pooled buffers beyond kMaxDynamicPoolEntries when idle
+			m_impl->trimDynamicBufferPool(res, done, chosenIdx);
 
 			id<MTLBuffer> chosen = nil;
 			if (chosenIdx < res.pool.size())
@@ -3148,37 +3095,77 @@ bool MetalBackend::updateBuffer(
 			}
 			else
 			{
-				@autoreleasepool
+				chosen = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
+				if (!chosen)
 				{
-					chosen = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
+					return false;
 				}
-				if (chosen)
-				{
-					res.pool.push_back(PooledBuffer{ chosen, 0u });
-					chosenIdx = res.pool.size() - 1u;
-				}
+				res.pool.push_back(PooledBuffer{ chosen, 0u });
+				chosenIdx = res.pool.size() - 1u;
 			}
 
-			if (chosen)
+			std::memcpy(static_cast<uint8_t *>([chosen contents]) + offsetBytes, data, sizeBytes);
+			res.pool[chosenIdx].lastUsedFrame = m_impl->currentFrameId;
+			if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
 			{
-				uint8_t *dstBytes = static_cast<uint8_t *>([chosen contents]);
-				const uint8_t *srcBytes = static_cast<const uint8_t *>([res.buffer contents]);
-				std::memcpy(dstBytes, srcBytes, res.desc.sizeBytes);
-				std::memcpy(dstBytes + offsetBytes, data, sizeBytes);
-				res.pool[chosenIdx].lastUsedFrame = m_impl->currentFrameId;
-				if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
-				{
-					m_impl->boundVertexBuffer = nil;
-				}
-				res.buffer = chosen;
-				res.activePoolIndex = chosenIdx;
-				return true;
+				m_impl->boundVertexBuffer = nil;
 			}
+			res.buffer = chosen;
+			res.activePoolIndex = chosenIdx;
+			return true;
 		}
 
-		// Partial overwrite fallback on large (> 2 MB) or allocation-failed in-flight buffer: stage via blit
-		@autoreleasepool
+		if (mode == RHI::GfxBufferUpdateMode::Default && currentlyInFlight)
 		{
+			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Use pooled copy-on-write for partial updates <= 2 MB to avoid mid-pass blits.
+			constexpr uint32_t kMaxCowBytes = 2u * 1024u * 1024u;
+			if (res.desc.sizeBytes <= kMaxCowBytes)
+			{
+				size_t chosenIdx = res.pool.size();
+				for (size_t i = 0u; i < res.pool.size(); ++i)
+				{
+					if (res.pool[i].lastUsedFrame <= done)
+					{
+						chosenIdx = i;
+						break;
+					}
+				}
+
+				m_impl->trimDynamicBufferPool(res, done, chosenIdx);
+
+				id<MTLBuffer> chosen = nil;
+				if (chosenIdx < res.pool.size())
+				{
+					chosen = res.pool[chosenIdx].buffer;
+				}
+				else
+				{
+					chosen = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
+					if (chosen)
+					{
+						res.pool.push_back(PooledBuffer{ chosen, 0u });
+						chosenIdx = res.pool.size() - 1u;
+					}
+				}
+
+				if (chosen)
+				{
+					uint8_t *dstBytes = static_cast<uint8_t *>([chosen contents]);
+					const uint8_t *srcBytes = static_cast<const uint8_t *>([res.buffer contents]);
+					std::memcpy(dstBytes, srcBytes, res.desc.sizeBytes);
+					std::memcpy(dstBytes + offsetBytes, data, sizeBytes);
+					res.pool[chosenIdx].lastUsedFrame = m_impl->currentFrameId;
+					if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
+					{
+						m_impl->boundVertexBuffer = nil;
+					}
+					res.buffer = chosen;
+					res.activePoolIndex = chosenIdx;
+					return true;
+				}
+			}
+
+			// Partial overwrite fallback on large (> 2 MB) or allocation-failed in-flight buffer: stage via blit
 			id<MTLBuffer> staging = [m_impl->device newBufferWithBytes:data length:sizeBytes options:MTLResourceStorageModeShared];
 			if (staging)
 			{
@@ -3205,14 +3192,14 @@ bool MetalBackend::updateBuffer(
 				}
 			}
 		}
-	}
 
-	std::memcpy(static_cast<uint8_t *>([res.buffer contents]) + offsetBytes, data, sizeBytes);
-	if (res.activePoolIndex < res.pool.size())
-	{
-		res.pool[res.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+		std::memcpy(static_cast<uint8_t *>([res.buffer contents]) + offsetBytes, data, sizeBytes);
+		if (res.activePoolIndex < res.pool.size())
+		{
+			res.pool[res.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+		}
+		return true;
 	}
-	return true;
 }
 
 void *MetalBackend::mapBuffer(
@@ -3221,61 +3208,63 @@ void *MetalBackend::mapBuffer(
 	uint32_t sizeBytes,
 	RHI::GfxBufferUpdateMode mode)
 {
-	MTLBufferResource *resPtr = m_impl->findBuffer(handle);
-	if (!resPtr || !resPtr->buffer || !sizeBytes || resPtr->isPrivate || resPtr->mapped)
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Drain ARC autoreleased MTLBuffer retainers from -[MTLBuffer contents] (issue #543).
+	@autoreleasepool
 	{
-		return nullptr;
-	}
-	MTLBufferResource &res = *resPtr;
-	if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
-	{
-		return nullptr;
-	}
+		MTLBufferResource *resPtr = m_impl->findBuffer(handle);
+		if (!resPtr || !resPtr->buffer || !sizeBytes || resPtr->isPrivate || resPtr->mapped)
+		{
+			return nullptr;
+		}
+		MTLBufferResource &res = *resPtr;
+		if (static_cast<size_t>(offsetBytes) + sizeBytes > res.desc.sizeBytes)
+		{
+			return nullptr;
+		}
 
-	if (mode == RHI::GfxBufferUpdateMode::Discard)
-	{
-		const uint64_t done = m_impl->completedFrameId->load(std::memory_order_acquire);
-		size_t chosenIdx = res.pool.size();
-		for (size_t i = 0u; i < res.pool.size(); ++i)
+		if (mode == RHI::GfxBufferUpdateMode::Discard)
 		{
-			if (res.pool[i].lastUsedFrame <= done)
+			const uint64_t done = m_impl->completedFrameId->load(std::memory_order_acquire);
+			size_t chosenIdx = res.pool.size();
+			for (size_t i = 0u; i < res.pool.size(); ++i)
 			{
-				chosenIdx = i;
-				break;
+				if (res.pool[i].lastUsedFrame <= done)
+				{
+					chosenIdx = i;
+					break;
+				}
 			}
-		}
-		id<MTLBuffer> chosen = nil;
-		if (chosenIdx < res.pool.size())
-		{
-			chosen = res.pool[chosenIdx].buffer;
-		}
-		else
-		{
-			@autoreleasepool
+			m_impl->trimDynamicBufferPool(res, done, chosenIdx);
+			id<MTLBuffer> chosen = nil;
+			if (chosenIdx < res.pool.size())
+			{
+				chosen = res.pool[chosenIdx].buffer;
+			}
+			else
 			{
 				chosen = [m_impl->device newBufferWithLength:res.desc.sizeBytes options:MTLResourceStorageModeShared];
+				if (!chosen)
+				{
+					return nullptr;
+				}
+				res.pool.push_back(PooledBuffer{ chosen, 0u });
+				chosenIdx = res.pool.size() - 1u;
 			}
-			if (!chosen)
+			if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
 			{
-				return nullptr;
+				m_impl->boundVertexBuffer = nil;
 			}
-			res.pool.push_back(PooledBuffer{ chosen, 0u });
-			chosenIdx = res.pool.size() - 1u;
+			res.buffer = chosen;
+			res.activePoolIndex = chosenIdx;
 		}
-		if (chosen != res.buffer && m_impl->boundVertexBuffer == res.buffer)
-		{
-			m_impl->boundVertexBuffer = nil;
-		}
-		res.buffer = chosen;
-		res.activePoolIndex = chosenIdx;
-	}
 
-	res.mapped = true;
-	if (res.activePoolIndex < res.pool.size())
-	{
-		res.pool[res.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+		res.mapped = true;
+		if (res.activePoolIndex < res.pool.size())
+		{
+			res.pool[res.activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+		}
+		return static_cast<uint8_t *>([res.buffer contents]) + offsetBytes;
 	}
-	return static_cast<uint8_t *>([res.buffer contents]) + offsetBytes;
 }
 
 void MetalBackend::unmapBuffer(RHI::BufferHandle handle)
@@ -3717,187 +3706,326 @@ bool MetalBackend::drawVertices(
 	const uint32_t *indices,
 	uint32_t indexCount)
 {
-	if (!m_impl->deviceReady || !vertices || !vertexCount)
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Drain ARC autoreleased MTLBuffer retainers from -[MTLBuffer contents] (issue #543).
+	@autoreleasepool
 	{
-		return false;
-	}
-	if (m_impl->pendingReopenTarget && !m_impl->currentEncoder)
-	{
-		if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
+		if (!m_impl->deviceReady || !vertices || !vertexCount)
 		{
 			return false;
 		}
-	}
-	if (!m_impl->currentEncoder)
-	{
-		return false;
-	}
-
-	if (!m_impl->bindPipelineForDraw(false, pipeline, RHI::kInvalidVertexShader, bindings.pixelShader, nullptr, 0u, m_impl->selectCombinerVariant(bindings)))
-	{
-		return false;
-	}
-
-	m_impl->applyCommonDrawState(pipeline, bindings);
-
-	FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-	const size_t vertexBytes = static_cast<size_t>(vertexCount) * sizeof(RHI::GfxCanonicalVertex);
-	size_t vertexOffset = 0u;
-	if (!m_impl->ensureCanonicalCapacity(ring, vertexBytes, 16u, vertexOffset))
-	{
-		return false;
-	}
-	std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + vertexOffset, vertices, vertexBytes);
-
-	[m_impl->currentEncoder setVertexBuffer:ring.canonicalBuffer offset:vertexOffset atIndex:0];
-	m_impl->boundVertexBuffer = ring.canonicalBuffer;
-	m_impl->boundVertexOffset = static_cast<uint32_t>(vertexOffset);
-
-	const MTLPrimitiveType prim = toMTLPrimitiveType(pipeline.topology);
-	if (indices && indexCount)
-	{
-		const size_t indexBytes = static_cast<size_t>(indexCount) * sizeof(uint32_t);
-		size_t indexOffset = 0u;
-		if (!m_impl->ensureCanonicalCapacity(ring, indexBytes, 4u, indexOffset))
+		if (m_impl->pendingReopenTarget && !m_impl->currentEncoder)
+		{
+			if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
+			{
+				return false;
+			}
+		}
+		if (!m_impl->currentEncoder)
 		{
 			return false;
 		}
-		std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + indexOffset, indices, indexBytes);
-		[m_impl->currentEncoder drawIndexedPrimitives:prim
-			indexCount:indexCount
-			indexType:MTLIndexTypeUInt32
-			indexBuffer:ring.canonicalBuffer
-			indexBufferOffset:indexOffset];
-	}
-	else
-	{
-		[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:vertexCount];
-	}
 
-	return true;
+		if (!m_impl->bindPipelineForDraw(false, pipeline, RHI::kInvalidVertexShader, bindings.pixelShader, nullptr, 0u, m_impl->selectCombinerVariant(bindings)))
+		{
+			return false;
+		}
+
+		m_impl->applyCommonDrawState(pipeline, bindings);
+
+		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+		const size_t vertexBytes = static_cast<size_t>(vertexCount) * sizeof(RHI::GfxCanonicalVertex);
+		size_t vertexOffset = 0u;
+		if (!m_impl->ensureCanonicalCapacity(ring, vertexBytes, 16u, vertexOffset))
+		{
+			return false;
+		}
+		std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + vertexOffset, vertices, vertexBytes);
+
+		[m_impl->currentEncoder setVertexBuffer:ring.canonicalBuffer offset:vertexOffset atIndex:0];
+		m_impl->boundVertexBuffer = ring.canonicalBuffer;
+		m_impl->boundVertexOffset = static_cast<uint32_t>(vertexOffset);
+
+		const MTLPrimitiveType prim = toMTLPrimitiveType(pipeline.topology);
+		if (indices && indexCount)
+		{
+			const size_t indexBytes = static_cast<size_t>(indexCount) * sizeof(uint32_t);
+			size_t indexOffset = 0u;
+			if (!m_impl->ensureCanonicalCapacity(ring, indexBytes, 4u, indexOffset))
+			{
+				return false;
+			}
+			std::memcpy(static_cast<uint8_t *>([ring.canonicalBuffer contents]) + indexOffset, indices, indexBytes);
+			[m_impl->currentEncoder drawIndexedPrimitives:prim
+				indexCount:indexCount
+				indexType:MTLIndexTypeUInt32
+				indexBuffer:ring.canonicalBuffer
+				indexBufferOffset:indexOffset];
+		}
+		else
+		{
+			[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:vertexCount];
+		}
+
+		return true;
+	}
 }
 
 bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 {
-	if (!m_impl->deviceReady || draw.vertexBuffer == RHI::kInvalidBuffer)
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Drain ARC autoreleased MTLBuffer retainers from -[MTLBuffer contents] (issue #543).
+	@autoreleasepool
 	{
-		return false;
-	}
-	if (m_impl->pendingReopenTarget && !m_impl->currentEncoder)
-	{
-		if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
+		if (!m_impl->deviceReady || draw.vertexBuffer == RHI::kInvalidBuffer)
 		{
 			return false;
 		}
-	}
-	if (!m_impl->currentEncoder)
-	{
-		return false;
-	}
-
-	MTLBufferResource *vbRes = m_impl->findBuffer(draw.vertexBuffer);
-	if (!vbRes || !vbRes->buffer)
-	{
-		return false;
-	}
-
-	const bool indexed = (draw.indexBuffer != RHI::kInvalidBuffer && draw.indexCount > 0u);
-	id<MTLBuffer> indexBuffer = nil;
-	if (indexed)
-	{
-		MTLBufferResource *ibRes = m_impl->findBuffer(draw.indexBuffer);
-		if (!ibRes || !ibRes->buffer)
+		if (m_impl->pendingReopenTarget && !m_impl->currentEncoder)
 		{
-			return false;
-		}
-		indexBuffer = ibRes->buffer;
-		if (ibRes->activePoolIndex < ibRes->pool.size())
-		{
-			ibRes->pool[ibRes->activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
-		}
-	}
-
-	const bool usingCustomVs = (draw.vertexShader != RHI::kInvalidVertexShader &&
-		m_impl->vertexShaders.find(draw.vertexShader) != m_impl->vertexShaders.end());
-
-	if (!draw.vertexUniforms)
-	{
-		return false;
-	}
-	const bool instanced = (!usingCustomVs &&
-		draw.instanceData != nullptr &&
-		draw.instanceCount > 1u &&
-		m_impl->ffpInstancedVS != nil);
-
-	if (!m_impl->bindPipelineForDraw(
-		true,
-		draw.pipeline,
-		usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
-		draw.bindings.pixelShader,
-		&draw.vertexLayout,
-		instanced ? 1u : 0u,
-		m_impl->selectCombinerVariant(draw.bindings)))
-	{
-		return false;
-	}
-
-	m_impl->applyCommonDrawState(draw.pipeline, draw.bindings);
-
-	const float pixW = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
-		? static_cast<float>(m_impl->targetWidth)
-		: static_cast<float>(m_impl->drawablePixW ? m_impl->drawablePixW : m_impl->targetWidth);
-	const float pixH = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
-		? static_cast<float>(m_impl->targetHeight)
-		: static_cast<float>(m_impl->drawablePixH ? m_impl->drawablePixH : m_impl->targetHeight);
-
-	if (usingCustomVs)
-	{
-		MetalVsCustomConstantsBlock vsCustom;
-		if (draw.vertexShaderConstants)
-		{
-			for (size_t i = 0u; i < 96u; ++i)
+			if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
 			{
-				for (size_t c = 0u; c < 4u; ++c)
+				return false;
+			}
+		}
+		if (!m_impl->currentEncoder)
+		{
+			return false;
+		}
+
+		MTLBufferResource *vbRes = m_impl->findBuffer(draw.vertexBuffer);
+		if (!vbRes || !vbRes->buffer)
+		{
+			return false;
+		}
+
+		const bool indexed = (draw.indexBuffer != RHI::kInvalidBuffer && draw.indexCount > 0u);
+		id<MTLBuffer> indexBuffer = nil;
+		if (indexed)
+		{
+			MTLBufferResource *ibRes = m_impl->findBuffer(draw.indexBuffer);
+			if (!ibRes || !ibRes->buffer)
+			{
+				return false;
+			}
+			indexBuffer = ibRes->buffer;
+			if (ibRes->activePoolIndex < ibRes->pool.size())
+			{
+				ibRes->pool[ibRes->activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+			}
+		}
+
+		const bool usingCustomVs = (draw.vertexShader != RHI::kInvalidVertexShader &&
+			m_impl->vertexShaders.find(draw.vertexShader) != m_impl->vertexShaders.end());
+
+		if (!draw.vertexUniforms)
+		{
+			return false;
+		}
+		const bool instanced = (!usingCustomVs &&
+			draw.instanceData != nullptr &&
+			draw.instanceCount > 1u &&
+			m_impl->ffpInstancedVS != nil);
+
+		if (!m_impl->bindPipelineForDraw(
+			true,
+			draw.pipeline,
+			usingCustomVs ? draw.vertexShader : RHI::kInvalidVertexShader,
+			draw.bindings.pixelShader,
+			&draw.vertexLayout,
+			instanced ? 1u : 0u,
+			m_impl->selectCombinerVariant(draw.bindings)))
+		{
+			return false;
+		}
+
+		m_impl->applyCommonDrawState(draw.pipeline, draw.bindings);
+
+		const float pixW = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
+			? static_cast<float>(m_impl->targetWidth)
+			: static_cast<float>(m_impl->drawablePixW ? m_impl->drawablePixW : m_impl->targetWidth);
+		const float pixH = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
+			? static_cast<float>(m_impl->targetHeight)
+			: static_cast<float>(m_impl->drawablePixH ? m_impl->drawablePixH : m_impl->targetHeight);
+
+		if (usingCustomVs)
+		{
+			MetalVsCustomConstantsBlock vsCustom;
+			if (draw.vertexShaderConstants)
+			{
+				for (size_t i = 0u; i < 96u; ++i)
 				{
-					vsCustom.constants[i][c] = (*draw.vertexShaderConstants)[i][c];
+					for (size_t c = 0u; c < 4u; ++c)
+					{
+						vsCustom.constants[i][c] = (*draw.vertexShaderConstants)[i][c];
+					}
+				}
+			}
+			std::memcpy(vsCustom.viewport, draw.vertexUniforms->viewport, sizeof(vsCustom.viewport));
+			vsCustom.flags[0] = draw.vertexUniforms->fogEnable;
+			vsCustom.physicalViewport[0] = pixW;
+			vsCustom.physicalViewport[1] = pixH;
+
+			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip custom VS constant ring upload and bind when unchanged.
+			if (!m_impl->hasLastVsCustomBlock ||
+				std::memcmp(&vsCustom, &m_impl->lastVsCustomBlock, sizeof(vsCustom)) != 0)
+			{
+				FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+				id<MTLBuffer> targetBuf = nil;
+				size_t uboOffset = 0u;
+				if (m_impl->ensureUniformCapacity(ring, sizeof(MetalVsCustomConstantsBlock), targetBuf, uboOffset))
+				{
+					std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
+						&vsCustom, sizeof(MetalVsCustomConstantsBlock));
+					[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
+					m_impl->lastVsCustomBlock = vsCustom;
+					m_impl->hasLastVsCustomBlock = true;
+					m_impl->hasLastVertexBlock = false;
 				}
 			}
 		}
-		std::memcpy(vsCustom.viewport, draw.vertexUniforms->viewport, sizeof(vsCustom.viewport));
-		vsCustom.flags[0] = draw.vertexUniforms->fogEnable;
-		vsCustom.physicalViewport[0] = pixW;
-		vsCustom.physicalViewport[1] = pixH;
-
-		// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip custom VS constant ring upload and bind when unchanged.
-		if (!m_impl->hasLastVsCustomBlock ||
-			std::memcmp(&vsCustom, &m_impl->lastVsCustomBlock, sizeof(vsCustom)) != 0)
+		else
 		{
-			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-			id<MTLBuffer> targetBuf = nil;
-			size_t uboOffset = 0u;
-			if (m_impl->ensureUniformCapacity(ring, sizeof(MetalVsCustomConstantsBlock), targetBuf, uboOffset))
+			const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
+			const bool versionSkip = (m_impl->hasLastVertexBlock &&
+				draw.vertexUniforms->version != 0u &&
+				draw.vertexUniforms->version == m_impl->lastVertexUniformVersion &&
+				fvfFlags == m_impl->lastVertexFvfFlags &&
+				pixW == m_impl->lastVertexPixW &&
+				pixH == m_impl->lastVertexPixH);
+			if (!versionSkip)
 			{
-				std::memcpy(static_cast<uint8_t *>([targetBuf contents]) + uboOffset,
-					&vsCustom, sizeof(MetalVsCustomConstantsBlock));
+				// GeneralsX @performance Mr. Meeseeks 24/12/2026 Direct-pack vertex uniforms into ring buffer (no stack copy or 2 KB memcmp).
+				FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+				id<MTLBuffer> targetBuf = nil;
+				size_t uboOffset = 0u;
+				if (!m_impl->ensureUniformCapacity(ring, sizeof(MetalVertexUniformBlock), targetBuf, uboOffset))
+				{
+					return false;
+				}
+				auto *dstBlock = reinterpret_cast<MetalVertexUniformBlock *>(
+					static_cast<uint8_t *>([targetBuf contents]) + uboOffset);
+				packMetalVertexUniformBlockInto(*dstBlock, *draw.vertexUniforms, fvfFlags, pixW, pixH);
 				[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
-				m_impl->lastVsCustomBlock = vsCustom;
-				m_impl->hasLastVsCustomBlock = true;
-				m_impl->hasLastVertexBlock = false;
+				m_impl->hasLastVertexBlock = true;
+				m_impl->hasLastVsCustomBlock = false;
+				m_impl->lastVertexUniformVersion = draw.vertexUniforms->version;
+				m_impl->lastVertexFvfFlags = fvfFlags;
+				m_impl->lastVertexPixW = pixW;
+				m_impl->lastVertexPixH = pixH;
+			}
+
+			if (!m_impl->defaultAttrBound)
+			{
+				[m_impl->currentEncoder setVertexBuffer:m_impl->defaultAttrBuffer offset:0 atIndex:1];
+				m_impl->defaultAttrBound = true;
 			}
 		}
+
+		if (vbRes->activePoolIndex < vbRes->pool.size())
+		{
+			vbRes->pool[vbRes->activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
+		}
+		id<MTLBuffer> vb = vbRes->buffer;
+		if (m_impl->boundVertexBuffer != vb || m_impl->boundVertexOffset != draw.vertexOffsetBytes)
+		{
+			[m_impl->currentEncoder setVertexBuffer:vb offset:draw.vertexOffsetBytes atIndex:0];
+			m_impl->boundVertexBuffer = vb;
+			m_impl->boundVertexOffset = draw.vertexOffsetBytes;
+		}
+
+		if (instanced)
+		{
+			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
+			const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxRigidInstanceData);
+			id<MTLBuffer> instBuf = nil;
+			size_t instOffset = 0u;
+			if (!m_impl->ensureUniformCapacity(ring, instBytes, instBuf, instOffset))
+			{
+				return false;
+			}
+			std::memcpy(static_cast<uint8_t *>([instBuf contents]) + instOffset, draw.instanceData, instBytes);
+			[m_impl->currentEncoder setVertexBuffer:instBuf offset:instOffset atIndex:3];
+		}
+
+		const uint32_t instanceCount = instanced ? draw.instanceCount : 1u;
+		const MTLPrimitiveType prim = toMTLPrimitiveType(draw.pipeline.topology);
+		if (indexed)
+		{
+			const MTLIndexType idxType = (draw.indexFormat == RHI::GfxIndexFormat::UInt32)
+				? MTLIndexTypeUInt32
+				: MTLIndexTypeUInt16;
+			const size_t idxSize = (draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? 4u : 2u;
+			const NSUInteger idxOffset = static_cast<NSUInteger>(draw.indexStart) * idxSize;
+			[m_impl->currentEncoder drawIndexedPrimitives:prim
+				indexCount:draw.indexCount
+				indexType:idxType
+				indexBuffer:indexBuffer
+				indexBufferOffset:idxOffset
+				instanceCount:instanceCount
+				baseVertex:static_cast<NSInteger>(draw.baseVertex)
+				baseInstance:0];
+		}
+		else
+		{
+			[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:draw.vertexCount instanceCount:instanceCount baseInstance:0];
+		}
+
+		return true;
 	}
-	else
+}
+
+bool MetalBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	// GeneralsX @bugfix Mr. Meeseeks 27/12/2026 Drain ARC autoreleased MTLBuffer retainers from -[MTLBuffer contents] (issue #543).
+	@autoreleasepool
 	{
-		const uint32_t fvfFlags = fvfFlagsFromLayout(draw.vertexLayout);
+		if (!m_impl->deviceReady || !m_impl->ffpBillboardVS ||
+			!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+		{
+			return false;
+		}
+		// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Reopen render pass if a dirty texture upload closed the encoder.
+		if (m_impl->pendingReopenTarget && !m_impl->currentEncoder)
+		{
+			if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
+			{
+				return false;
+			}
+		}
+		if (!m_impl->currentEncoder)
+		{
+			return false;
+		}
+
+		if (!m_impl->bindPipelineForDraw(
+			true,
+			draw.pipeline,
+			RHI::kInvalidVertexShader,
+			draw.bindings.pixelShader,
+			nullptr,
+			2u,
+			m_impl->selectCombinerVariant(draw.bindings)))
+		{
+			return false;
+		}
+
+		m_impl->applyCommonDrawState(draw.pipeline, draw.bindings);
+
+		const float pixW = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
+			? static_cast<float>(m_impl->targetWidth)
+			: static_cast<float>(m_impl->drawablePixW ? m_impl->drawablePixW : m_impl->targetWidth);
+		const float pixH = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
+			? static_cast<float>(m_impl->targetHeight)
+			: static_cast<float>(m_impl->drawablePixH ? m_impl->drawablePixH : m_impl->targetHeight);
+
+		constexpr uint32_t kBillboardFvfFlags = 4u; // hasDiffuse
 		const bool versionSkip = (m_impl->hasLastVertexBlock &&
 			draw.vertexUniforms->version != 0u &&
 			draw.vertexUniforms->version == m_impl->lastVertexUniformVersion &&
-			fvfFlags == m_impl->lastVertexFvfFlags &&
+			kBillboardFvfFlags == m_impl->lastVertexFvfFlags &&
 			pixW == m_impl->lastVertexPixW &&
 			pixH == m_impl->lastVertexPixH);
 		if (!versionSkip)
 		{
-			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Direct-pack vertex uniforms into ring buffer (no stack copy or 2 KB memcmp).
 			FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
 			id<MTLBuffer> targetBuf = nil;
 			size_t uboOffset = 0u;
@@ -3907,157 +4035,30 @@ bool MetalBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 			}
 			auto *dstBlock = reinterpret_cast<MetalVertexUniformBlock *>(
 				static_cast<uint8_t *>([targetBuf contents]) + uboOffset);
-			packMetalVertexUniformBlockInto(*dstBlock, *draw.vertexUniforms, fvfFlags, pixW, pixH);
+			packMetalVertexUniformBlockInto(*dstBlock, *draw.vertexUniforms, kBillboardFvfFlags, pixW, pixH);
 			[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
 			m_impl->hasLastVertexBlock = true;
 			m_impl->hasLastVsCustomBlock = false;
 			m_impl->lastVertexUniformVersion = draw.vertexUniforms->version;
-			m_impl->lastVertexFvfFlags = fvfFlags;
+			m_impl->lastVertexFvfFlags = kBillboardFvfFlags;
 			m_impl->lastVertexPixW = pixW;
 			m_impl->lastVertexPixH = pixH;
 		}
 
-		if (!m_impl->defaultAttrBound)
-		{
-			[m_impl->currentEncoder setVertexBuffer:m_impl->defaultAttrBuffer offset:0 atIndex:1];
-			m_impl->defaultAttrBound = true;
-		}
-	}
-
-	if (vbRes->activePoolIndex < vbRes->pool.size())
-	{
-		vbRes->pool[vbRes->activePoolIndex].lastUsedFrame = m_impl->currentFrameId;
-	}
-	id<MTLBuffer> vb = vbRes->buffer;
-	if (m_impl->boundVertexBuffer != vb || m_impl->boundVertexOffset != draw.vertexOffsetBytes)
-	{
-		[m_impl->currentEncoder setVertexBuffer:vb offset:draw.vertexOffsetBytes atIndex:0];
-		m_impl->boundVertexBuffer = vb;
-		m_impl->boundVertexOffset = draw.vertexOffsetBytes;
-	}
-
-	if (instanced)
-	{
 		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-		const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxRigidInstanceData);
+		const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxBillboardInstanceData);
 		id<MTLBuffer> instBuf = nil;
 		size_t instOffset = 0u;
 		if (!m_impl->ensureUniformCapacity(ring, instBytes, instBuf, instOffset))
 		{
 			return false;
 		}
-		std::memcpy(static_cast<uint8_t *>([instBuf contents]) + instOffset, draw.instanceData, instBytes);
+		std::memcpy(static_cast<uint8_t *>([instBuf contents]) + instOffset, draw.instances, instBytes);
 		[m_impl->currentEncoder setVertexBuffer:instBuf offset:instOffset atIndex:3];
-	}
 
-	const uint32_t instanceCount = instanced ? draw.instanceCount : 1u;
-	const MTLPrimitiveType prim = toMTLPrimitiveType(draw.pipeline.topology);
-	if (indexed)
-	{
-		const MTLIndexType idxType = (draw.indexFormat == RHI::GfxIndexFormat::UInt32)
-			? MTLIndexTypeUInt32
-			: MTLIndexTypeUInt16;
-		const size_t idxSize = (draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? 4u : 2u;
-		const NSUInteger idxOffset = static_cast<NSUInteger>(draw.indexStart) * idxSize;
-		[m_impl->currentEncoder drawIndexedPrimitives:prim
-			indexCount:draw.indexCount
-			indexType:idxType
-			indexBuffer:indexBuffer
-			indexBufferOffset:idxOffset
-			instanceCount:instanceCount
-			baseVertex:static_cast<NSInteger>(draw.baseVertex)
-			baseInstance:0];
+		[m_impl->currentEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:draw.instanceCount baseInstance:0];
+		return true;
 	}
-	else
-	{
-		[m_impl->currentEncoder drawPrimitives:prim vertexStart:0 vertexCount:draw.vertexCount instanceCount:instanceCount baseInstance:0];
-	}
-
-	return true;
-}
-
-bool MetalBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
-{
-	if (!m_impl->deviceReady || !m_impl->ffpBillboardVS ||
-		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
-	{
-		return false;
-	}
-	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Reopen render pass if a dirty texture upload closed the encoder.
-	if (m_impl->pendingReopenTarget && !m_impl->currentEncoder)
-	{
-		if (!beginPass(m_impl->savedTarget, m_impl->savedViewport, RHI::GfxClearParams{}))
-		{
-			return false;
-		}
-	}
-	if (!m_impl->currentEncoder)
-	{
-		return false;
-	}
-
-	if (!m_impl->bindPipelineForDraw(
-		true,
-		draw.pipeline,
-		RHI::kInvalidVertexShader,
-		draw.bindings.pixelShader,
-		nullptr,
-		2u,
-		m_impl->selectCombinerVariant(draw.bindings)))
-	{
-		return false;
-	}
-
-	m_impl->applyCommonDrawState(draw.pipeline, draw.bindings);
-
-	const float pixW = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
-		? static_cast<float>(m_impl->targetWidth)
-		: static_cast<float>(m_impl->drawablePixW ? m_impl->drawablePixW : m_impl->targetWidth);
-	const float pixH = (m_impl->activeTarget.colorTexture != RHI::kInvalidTexture)
-		? static_cast<float>(m_impl->targetHeight)
-		: static_cast<float>(m_impl->drawablePixH ? m_impl->drawablePixH : m_impl->targetHeight);
-
-	constexpr uint32_t kBillboardFvfFlags = 4u; // hasDiffuse
-	const bool versionSkip = (m_impl->hasLastVertexBlock &&
-		draw.vertexUniforms->version != 0u &&
-		draw.vertexUniforms->version == m_impl->lastVertexUniformVersion &&
-		kBillboardFvfFlags == m_impl->lastVertexFvfFlags &&
-		pixW == m_impl->lastVertexPixW &&
-		pixH == m_impl->lastVertexPixH);
-	if (!versionSkip)
-	{
-		FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-		id<MTLBuffer> targetBuf = nil;
-		size_t uboOffset = 0u;
-		if (!m_impl->ensureUniformCapacity(ring, sizeof(MetalVertexUniformBlock), targetBuf, uboOffset))
-		{
-			return false;
-		}
-		auto *dstBlock = reinterpret_cast<MetalVertexUniformBlock *>(
-			static_cast<uint8_t *>([targetBuf contents]) + uboOffset);
-		packMetalVertexUniformBlockInto(*dstBlock, *draw.vertexUniforms, kBillboardFvfFlags, pixW, pixH);
-		[m_impl->currentEncoder setVertexBuffer:targetBuf offset:uboOffset atIndex:2];
-		m_impl->hasLastVertexBlock = true;
-		m_impl->hasLastVsCustomBlock = false;
-		m_impl->lastVertexUniformVersion = draw.vertexUniforms->version;
-		m_impl->lastVertexFvfFlags = kBillboardFvfFlags;
-		m_impl->lastVertexPixW = pixW;
-		m_impl->lastVertexPixH = pixH;
-	}
-
-	FrameRingResources &ring = m_impl->frameRings[m_impl->frameIndex];
-	const size_t instBytes = static_cast<size_t>(draw.instanceCount) * sizeof(RHI::GfxBillboardInstanceData);
-	id<MTLBuffer> instBuf = nil;
-	size_t instOffset = 0u;
-	if (!m_impl->ensureUniformCapacity(ring, instBytes, instBuf, instOffset))
-	{
-		return false;
-	}
-	std::memcpy(static_cast<uint8_t *>([instBuf contents]) + instOffset, draw.instances, instBytes);
-	[m_impl->currentEncoder setVertexBuffer:instBuf offset:instOffset atIndex:3];
-
-	[m_impl->currentEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:draw.instanceCount baseInstance:0];
-	return true;
 }
 
 bool MetalBackend::present()
