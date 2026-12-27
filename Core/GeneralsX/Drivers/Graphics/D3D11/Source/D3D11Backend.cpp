@@ -3815,52 +3815,6 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	return true;
 }
 
-bool D3D11Backend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
-{
-	if (!m_impl->deviceReady || !m_impl->context || !m_impl->ffpBillboardVS || !m_impl->ffpBillboardInputLayout ||
-		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
-	{
-		return false;
-	}
-
-	RHI::GfxVertexLayout dummyLayout;
-	dummyLayout.fvfKey = 0x42u;
-	dummyLayout.stride = static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
-	dummyLayout.attributeCount = 1u;
-	dummyLayout.attributes[0].semantic = RHI::GfxVertexAttrSemantic::Diffuse;
-	dummyLayout.attributes[0].format = RHI::GfxVertexAttrFormat::ColorBGRA8;
-	dummyLayout.attributes[0].offset = 12u;
-
-	if (!m_impl->bindCommonState(true, draw.pipeline, &dummyLayout, draw.bindings, draw.vertexUniforms, RHI::kInvalidVertexShader, 2u))
-	{
-		return false;
-	}
-
-	const uint32_t instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
-	uint32_t instOffset = 0u;
-	if (!m_impl->appendDynamicData(
-			m_impl->instanceVB,
-			m_impl->instanceVBCapacity,
-			m_impl->instanceVBOffset,
-			D3D11_BIND_VERTEX_BUFFER,
-			draw.instances,
-			instBytes,
-			16u,
-			instOffset))
-	{
-		return false;
-	}
-
-	m_impl->bindVertexBuffer0(m_impl->instanceVB, static_cast<UINT>(sizeof(RHI::GfxBillboardInstanceData)), instOffset, false);
-	m_impl->context->DrawInstanced(6u, draw.instanceCount, 0u, 0u);
-
-	if (m_impl->activeTarget.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
-	{
-		m_impl->msaaNeedsResolve = true;
-	}
-	return true;
-}
-
 bool D3D11Backend::present()
 {
 	if (!m_impl->deviceReady || !m_impl->swapChain || m_impl->deviceLost)
