@@ -246,6 +246,7 @@ struct PipelineKey
 {
 	bool isFfp = false;
 	uint8_t instancingMode = 0u; // 0=none, 1=rigid, 2=billboard
+	uint8_t combinerVariant = 0u; // 0=full, 1=no_discard, 2=fast_tex0_mod, 3=fast_diffuse
 	RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader;
 	RHI::PixelShaderHandle customPixelShader = RHI::kInvalidPixelShader;
 	uint32_t colorFormat = 0u;
@@ -276,6 +277,7 @@ struct PipelineKey
 	{
 		if (isFfp != other.isFfp ||
 			instancingMode != other.instancingMode ||
+			combinerVariant != other.combinerVariant ||
 			customVertexShader != other.customVertexShader ||
 			customPixelShader != other.customPixelShader ||
 			colorFormat != other.colorFormat ||
@@ -343,6 +345,7 @@ struct PipelineKeyHash
 		};
 		mix(key.isFfp ? 1ull : 0ull);
 		mix(key.instancingMode);
+		mix(key.combinerVariant);
 		mix(key.customVertexShader);
 		mix(key.customPixelShader);
 		mix(key.colorFormat);
@@ -1210,6 +1213,9 @@ struct VulkanBackend::Impl
 	VkShaderModule ffpInstancedVertMod = VK_NULL_HANDLE;
 	VkShaderModule ffpBillboardVertMod = VK_NULL_HANDLE;
 	VkShaderModule combinerFragMod = VK_NULL_HANDLE;
+	VkShaderModule combinerNoDiscardFragMod = VK_NULL_HANDLE;
+	VkShaderModule combinerFastTex0ModFragMod = VK_NULL_HANDLE;
+	VkShaderModule combinerFastDiffuseFragMod = VK_NULL_HANDLE;
 	VkDescriptorSetLayout uboSetLayout = VK_NULL_HANDLE;
 	VkDescriptorSetLayout samplerSetLayout = VK_NULL_HANDLE;
 	VkDescriptorPool uboDescPool = VK_NULL_HANDLE;
@@ -2529,6 +2535,18 @@ struct VulkanBackend::Impl
 			}
 			psMod = psIt->second;
 		}
+		else if (key.combinerVariant == RHI::kGfxCombinerVariant_FastDiffuse && combinerFastDiffuseFragMod)
+		{
+			psMod = combinerFastDiffuseFragMod;
+		}
+		else if (key.combinerVariant == RHI::kGfxCombinerVariant_FastTex0Mod && combinerFastTex0ModFragMod)
+		{
+			psMod = combinerFastTex0ModFragMod;
+		}
+		else if (key.combinerVariant == RHI::kGfxCombinerVariant_NoDiscard && combinerNoDiscardFragMod)
+		{
+			psMod = combinerNoDiscardFragMod;
+		}
 
 		VkPipelineShaderStageCreateInfo stages[2] = {};
 		stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -3029,6 +3047,7 @@ struct VulkanBackend::Impl
 		PipelineKey pkey;
 		pkey.isFfp = isFfp;
 		pkey.instancingMode = instancingMode;
+		pkey.combinerVariant = RHI::selectCombinerVariant(bindings, false, false);
 		pkey.customVertexShader = customVertexShader;
 		pkey.customPixelShader = bindings.pixelShader;
 		pkey.colorFormat = static_cast<uint32_t>(activeColorFormat);
@@ -3456,6 +3475,12 @@ struct VulkanBackend::Impl
 			ffpBillboardVertMod = VK_NULL_HANDLE;
 			if (combinerFragMod) vk.vkDestroyShaderModule(device, combinerFragMod, nullptr);
 			combinerFragMod = VK_NULL_HANDLE;
+			if (combinerNoDiscardFragMod) vk.vkDestroyShaderModule(device, combinerNoDiscardFragMod, nullptr);
+			combinerNoDiscardFragMod = VK_NULL_HANDLE;
+			if (combinerFastTex0ModFragMod) vk.vkDestroyShaderModule(device, combinerFastTex0ModFragMod, nullptr);
+			combinerFastTex0ModFragMod = VK_NULL_HANDLE;
+			if (combinerFastDiffuseFragMod) vk.vkDestroyShaderModule(device, combinerFastDiffuseFragMod, nullptr);
+			combinerFastDiffuseFragMod = VK_NULL_HANDLE;
 
 			if (uploadFence) vk.vkDestroyFence(device, uploadFence, nullptr);
 			uploadFence = VK_NULL_HANDLE;
@@ -4032,6 +4057,25 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		m_impl->setError("Failed to create Vulkan SPIR-V shader modules");
 		destroyDevice();
 		return false;
+	}
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Optional specialized fragment modules; fall back to combinerFragMod if unavailable.
+	if (!makeShaderModule(getCombinerNoDiscardFragSpirv(), m_impl->combinerNoDiscardFragMod))
+	{
+		fprintf(stderr, "[GeneralsX/Vulkan] Optional combiner_no_discard SPIR-V unavailable, using fallback\n");
+		fflush(stderr);
+		m_impl->combinerNoDiscardFragMod = VK_NULL_HANDLE;
+	}
+	if (!makeShaderModule(getCombinerFastTex0ModFragSpirv(), m_impl->combinerFastTex0ModFragMod))
+	{
+		fprintf(stderr, "[GeneralsX/Vulkan] Optional combiner_fast_tex0_mod SPIR-V unavailable, using fallback\n");
+		fflush(stderr);
+		m_impl->combinerFastTex0ModFragMod = VK_NULL_HANDLE;
+	}
+	if (!makeShaderModule(getCombinerFastDiffuseFragSpirv(), m_impl->combinerFastDiffuseFragMod))
+	{
+		fprintf(stderr, "[GeneralsX/Vulkan] Optional combiner_fast_diffuse SPIR-V unavailable, using fallback\n");
+		fflush(stderr);
+		m_impl->combinerFastDiffuseFragMod = VK_NULL_HANDLE;
 	}
 
 	VkDescriptorSetLayoutBinding uboBindings[2] = {};

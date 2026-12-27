@@ -607,53 +607,63 @@ fn resolve_uv(uv: vec4<f32>) -> vec2<f32> {
     return uv.xy;
 }
 
-@fragment
-fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let texture0 = textureSample(color_texture0, texture_sampler0, resolve_uv(input.uv0));
-    let texture1 = textureSample(color_texture1, texture_sampler1, resolve_uv(input.uv1));
-    let texture2 = textureSample(color_texture2, texture_sampler2, resolve_uv(input.uv2));
-    let texture3 = textureSample(color_texture3, texture_sampler3, resolve_uv(input.uv3));
-    var color: vec4<f32>;
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Specialized WGSL combiner entry points without discard and with lazy uniform-control-flow sampling.
+fn eval_combiner(input: VertexOutput) -> vec4<f32> {
+    var color: vec4<f32> = input.color;
     if (combiner.pixel_shader_mode == 1u) {
+        let texture0 = textureSample(color_texture0, texture_sampler0, resolve_uv(input.uv0));
+        let texture1 = textureSample(color_texture1, texture_sampler1, resolve_uv(input.uv1));
         color = ((texture1 - texture0) * input.color.a + texture0) * input.color;
         if (combiner.pixel_shader_texture_count > 2u) {
-            color *= texture2;
+            color *= textureSample(color_texture2, texture_sampler2, resolve_uv(input.uv2));
         }
         if (combiner.pixel_shader_texture_count > 3u) {
-            color *= texture3;
+            color *= textureSample(color_texture3, texture_sampler3, resolve_uv(input.uv3));
         }
         color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else if (combiner.pixel_shader_mode == 2u) {
+        let texture0 = textureSample(color_texture0, texture_sampler0, resolve_uv(input.uv0));
+        let texture1 = textureSample(color_texture1, texture_sampler1, resolve_uv(input.uv1));
         color = texture0 * texture1 * input.color;
         if (combiner.pixel_shader_texture_count > 2u) {
-            color *= texture2;
+            color *= textureSample(color_texture2, texture_sampler2, resolve_uv(input.uv2));
         }
         if (combiner.pixel_shader_texture_count > 3u) {
-            color *= texture3;
+            color *= textureSample(color_texture3, texture_sampler3, resolve_uv(input.uv3));
         }
         color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else if (combiner.pixel_shader_mode == 3u) {
+        let texture1 = textureSample(color_texture1, texture_sampler1, resolve_uv(input.uv1));
         color = texture1 * input.color;
         if (combiner.pixel_shader_texture_count > 2u) {
-            color *= texture2;
+            color *= textureSample(color_texture2, texture_sampler2, resolve_uv(input.uv2));
         }
         if (combiner.pixel_shader_texture_count > 3u) {
-            color *= texture3;
+            color *= textureSample(color_texture3, texture_sampler3, resolve_uv(input.uv3));
         }
         color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else if (combiner.pixel_shader_mode == 4u) {
+        let texture0 = textureSample(color_texture0, texture_sampler0, resolve_uv(input.uv0));
+        let texture1 = textureSample(color_texture1, texture_sampler1, resolve_uv(input.uv1));
+        let texture2 = textureSample(color_texture2, texture_sampler2, resolve_uv(input.uv2));
         color = texture0 * texture1;
         color *= texture2;
         color *= input.color;
         color = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
     } else {
-        color = apply_stage(input.color, input.color, input.specular, texture0, combiner.color_op0, combiner.color_arg10, combiner.color_arg20, combiner.color_arg0.x, combiner.alpha_op0, combiner.alpha_arg10, combiner.alpha_arg20, combiner.alpha_arg0.x);
-        if (combiner.color_op1 != 1u) {
-            color = apply_stage(color, input.color, input.specular, texture1, combiner.color_op1, combiner.color_arg11, combiner.color_arg21, combiner.color_arg0.y, combiner.alpha_op1, combiner.alpha_arg11, combiner.alpha_arg21, combiner.alpha_arg0.y);
-            if (combiner.color_op2 != 1u) {
-                color = apply_stage(color, input.color, input.specular, texture2, combiner.color_op2, combiner.color_arg12, combiner.color_arg22, combiner.color_arg0.z, combiner.alpha_op2, combiner.alpha_arg12, combiner.alpha_arg22, combiner.alpha_arg0.z);
-                if (combiner.color_op3 != 1u) {
-                    color = apply_stage(color, input.color, input.specular, texture3, combiner.color_op3, combiner.color_arg13, combiner.color_arg23, combiner.color_arg0.w, combiner.alpha_op3, combiner.alpha_arg13, combiner.alpha_arg23, combiner.alpha_arg0.w);
+        if (combiner.color_op0 != 1u) {
+            let texture0 = textureSample(color_texture0, texture_sampler0, resolve_uv(input.uv0));
+            color = apply_stage(color, input.color, input.specular, texture0, combiner.color_op0, combiner.color_arg10, combiner.color_arg20, combiner.color_arg0.x, combiner.alpha_op0, combiner.alpha_arg10, combiner.alpha_arg20, combiner.alpha_arg0.x);
+            if (combiner.color_op1 != 1u) {
+                let texture1 = textureSample(color_texture1, texture_sampler1, resolve_uv(input.uv1));
+                color = apply_stage(color, input.color, input.specular, texture1, combiner.color_op1, combiner.color_arg11, combiner.color_arg21, combiner.color_arg0.y, combiner.alpha_op1, combiner.alpha_arg11, combiner.alpha_arg21, combiner.alpha_arg0.y);
+                if (combiner.color_op2 != 1u) {
+                    let texture2 = textureSample(color_texture2, texture_sampler2, resolve_uv(input.uv2));
+                    color = apply_stage(color, input.color, input.specular, texture2, combiner.color_op2, combiner.color_arg12, combiner.color_arg22, combiner.color_arg0.z, combiner.alpha_op2, combiner.alpha_arg12, combiner.alpha_arg22, combiner.alpha_arg0.z);
+                    if (combiner.color_op3 != 1u) {
+                        let texture3 = textureSample(color_texture3, texture_sampler3, resolve_uv(input.uv3));
+                        color = apply_stage(color, input.color, input.specular, texture3, combiner.color_op3, combiner.color_arg13, combiner.color_arg23, combiner.color_arg0.w, combiner.alpha_op3, combiner.alpha_arg13, combiner.alpha_arg23, combiner.alpha_arg0.w);
+                    }
                 }
             }
         }
@@ -661,11 +671,35 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if (combiner.specular_enable != 0u) {
         color = vec4<f32>(min(color.rgb + input.specular.rgb, vec3<f32>(1.0)), color.a);
     }
+    return color;
+}
+
+@fragment
+fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let color = eval_combiner(input);
     if (combiner.alpha_test_enable != 0u && !alpha_compare(color.a)) {
         discard;
     }
-    color = vec4<f32>(mix(combiner.fog_color.rgb, color.rgb, input.fog), color.a);
-    return color;
+    return vec4<f32>(mix(combiner.fog_color.rgb, color.rgb, input.fog), color.a);
+}
+
+@fragment
+fn fragment_no_discard_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let color = eval_combiner(input);
+    return vec4<f32>(mix(combiner.fog_color.rgb, color.rgb, input.fog), color.a);
+}
+
+@fragment
+fn fragment_fast_tex0_mod_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let texture0 = textureSample(color_texture0, texture_sampler0, input.uv0.xy);
+    let color = clamp(texture0 * input.color, vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(mix(combiner.fog_color.rgb, color.rgb, input.fog), color.a);
+}
+
+@fragment
+fn fragment_fast_diffuse_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let color = clamp(input.color, vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(mix(combiner.fog_color.rgb, color.rgb, input.fog), color.a);
 }
 )";
 
@@ -2167,7 +2201,7 @@ WGPUSampler WebGPUBackend::getOrCreateSampler(const RHI::GfxSamplerState &state)
 	return created;
 }
 
-WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineState &state)
+WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineState &state, uint8_t combinerVariant)
 {
 	WGPUPrimitiveTopology topology = WGPUPrimitiveTopology_TriangleList;
 	switch (state.topology)
@@ -2179,25 +2213,11 @@ WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineStat
 		case RHI::GfxPrimitiveTopology::TriangleList:
 		default:                                       topology = WGPUPrimitiveTopology_TriangleList; break;
 	}
-	const uint64_t key = (static_cast<uint64_t>(state.topology) & 7ULL) |
-		(static_cast<uint64_t>(state.alphaBlendEnable) << 3) |
-		(static_cast<uint64_t>(state.depthTestEnable) << 4) |
-		(static_cast<uint64_t>(state.depthWriteEnable) << 5) |
-		(static_cast<uint64_t>(state.cullMode) << 6) |
-		(static_cast<uint64_t>(state.srcBlend) << 8) |
-		(static_cast<uint64_t>(state.dstBlend) << 12) |
-		((static_cast<uint64_t>(m_activeColorFormat) & 31ULL) << 16) |
-		(static_cast<uint64_t>(state.colorWriteMask & 15U) << 21) |
-		(static_cast<uint64_t>(m_activeHasDepth) << 25) |
-		(static_cast<uint64_t>(state.depthFunc) << 26) |
-		(static_cast<uint64_t>(state.stencilEnable) << 30) |
-		(static_cast<uint64_t>(state.stencilFail) << 31) |
-		(static_cast<uint64_t>(state.stencilDepthFail) << 35) |
-		(static_cast<uint64_t>(state.stencilPass) << 39) |
-		(static_cast<uint64_t>(state.stencilFunc) << 43) |
-		(static_cast<uint64_t>(state.stencilReadMask & 0xffU) << 47) |
-		(static_cast<uint64_t>(state.stencilWriteMask & 0xffU) << 55) ^
-		(static_cast<uint64_t>(m_activeSampleCount > 1U) << 63);
+	uint64_t key = hashFnv1a64(&state, sizeof(state));
+	key = hashFnv1a64(&m_activeColorFormat, sizeof(m_activeColorFormat), key);
+	key = hashFnv1a64(&m_activeHasDepth, sizeof(m_activeHasDepth), key);
+	key = hashFnv1a64(&m_activeSampleCount, sizeof(m_activeSampleCount), key);
+	key = hashFnv1a64(&combinerVariant, sizeof(combinerVariant), key);
 	const auto existing = m_pipelines.find(key);
 	if (existing != m_pipelines.end())
 	{
@@ -2256,9 +2276,14 @@ WGPURenderPipeline WebGPUBackend::getOrCreatePipeline(const RHI::GfxPipelineStat
 	if (state.colorWriteMask & RHI::GfxColorWrite_Blue)  target.writeMask |= WGPUColorWriteMask_Blue;
 	if (state.colorWriteMask & RHI::GfxColorWrite_Alpha) target.writeMask |= WGPUColorWriteMask_Alpha;
 
+	const char *fsEntry = "fragment_main";
+	if (combinerVariant == RHI::kGfxCombinerVariant_FastDiffuse) fsEntry = "fragment_fast_diffuse_main";
+	else if (combinerVariant == RHI::kGfxCombinerVariant_FastTex0Mod) fsEntry = "fragment_fast_tex0_mod_main";
+	else if (combinerVariant == RHI::kGfxCombinerVariant_NoDiscard) fsEntry = "fragment_no_discard_main";
+
 	WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
 	fragment.module = m_shader;
-	fragment.entryPoint = makeStringView("fragment_main");
+	fragment.entryPoint = makeStringView(fsEntry);
 	fragment.targetCount = 1;
 	fragment.targets = &target;
 
@@ -2448,7 +2473,7 @@ bool WebGPUBackend::drawVertices(
 		frame.indices.insert(frame.indices.end(), indices, indices + indexCount);
 	}
 
-	WGPURenderPipeline renderPipeline = getOrCreatePipeline(pipelineState);
+	WGPURenderPipeline renderPipeline = getOrCreatePipeline(pipelineState, RHI::selectCombinerVariant(bindings, false, false));
 	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(bindings);
 	if (!renderPipeline || !resolvedBindings.group)
 	{
@@ -2658,10 +2683,12 @@ bool WebGPUBackend::updateBuffer(
 WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	const RHI::GfxPipelineState &state,
 	const RHI::GfxVertexLayout &layout,
-	uint8_t instancingMode)
+	uint8_t instancingMode,
+	uint8_t combinerVariant)
 {
 	uint64_t key = hashFnv1a64(&state, sizeof(state));
 	key = hashFnv1a64(&instancingMode, sizeof(instancingMode), key);
+	key = hashFnv1a64(&combinerVariant, sizeof(combinerVariant), key);
 	if (instancingMode != 2u)
 	{
 		key = hashFnv1a64(&layout.stride, sizeof(layout.stride), key);
@@ -2834,9 +2861,14 @@ WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	if (state.colorWriteMask & RHI::GfxColorWrite_Blue)  target.writeMask |= WGPUColorWriteMask_Blue;
 	if (state.colorWriteMask & RHI::GfxColorWrite_Alpha) target.writeMask |= WGPUColorWriteMask_Alpha;
 
+	const char *fsEntry = "fragment_main";
+	if (combinerVariant == RHI::kGfxCombinerVariant_FastDiffuse) fsEntry = "fragment_fast_diffuse_main";
+	else if (combinerVariant == RHI::kGfxCombinerVariant_FastTex0Mod) fsEntry = "fragment_fast_tex0_mod_main";
+	else if (combinerVariant == RHI::kGfxCombinerVariant_NoDiscard) fsEntry = "fragment_no_discard_main";
+
 	WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
 	fragment.module = m_shader;
-	fragment.entryPoint = makeStringView("fragment_main");
+	fragment.entryPoint = makeStringView(fsEntry);
 	fragment.targetCount = 1;
 	fragment.targets = &target;
 
@@ -2977,7 +3009,11 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	}
 
 	const bool instanced = (draw.instanceData != nullptr && draw.instanceCount > 1u);
-	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, draw.vertexLayout, instanced ? 1u : 0u);
+	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(
+		draw.pipeline,
+		draw.vertexLayout,
+		instanced ? 1u : 0u,
+		RHI::selectCombinerVariant(draw.bindings, false, false));
 	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(draw.bindings);
 	if (!renderPipeline || !resolvedBindings.group)
 	{
@@ -3108,7 +3144,11 @@ bool WebGPUBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
 	}
 
 	RHI::GfxVertexLayout dummyLayout;
-	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, dummyLayout, 2u);
+	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(
+		draw.pipeline,
+		dummyLayout,
+		2u,
+		RHI::selectCombinerVariant(draw.bindings, false, false));
 	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(draw.bindings);
 	if (!renderPipeline || !resolvedBindings.group)
 	{

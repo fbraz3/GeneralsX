@@ -134,6 +134,10 @@ const char *getFfpVertexShaderHlsl();
 const char *getFfpInstancedVertexShaderHlsl();
 const char *getFfpBillboardVertexShaderHlsl();
 const char *getCombinerPixelShaderHlsl();
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Specialized HLSL pixel shaders without discard.
+const char *getCombinerNoDiscardPixelShaderHlsl();
+const char *getCombinerFastTex0ModPixelShaderHlsl();
+const char *getCombinerFastDiffusePixelShaderHlsl();
 bool translateD3D8PixelShaderToHlsl(const uint32_t *bytecode, uint32_t dwordCount, std::string &outHlsl, std::string *outError = nullptr);
 bool translateD3D8VertexShaderToHlsl(
 	const uint32_t *declaration,

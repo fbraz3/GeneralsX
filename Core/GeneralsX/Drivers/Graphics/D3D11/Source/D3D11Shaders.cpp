@@ -973,6 +973,7 @@ bool alpha_compare(float value, float alpha_ref, uint alpha_func)
 
 float4 finalize_pixel_output(float4 color, float fog)
 {
+#ifndef SAGE_DISABLE_ALPHA_TEST
     if (u_alpha_params.z != 0u)
     {
         float alpha_ref = asfloat(u_alpha_params.x);
@@ -981,6 +982,7 @@ float4 finalize_pixel_output(float4 color, float fog)
             discard;
         }
     }
+#endif
     float3 fogged = lerp(u_fog_color.rgb, color.rgb, fog);
     if (u_gamma_flags.x != 0u)
     {
@@ -1219,6 +1221,87 @@ const std::string &getCombinerPixelShaderHlslStorage()
 	static const std::string combined = std::string(kPixelShaderSharedPreludeHlsl) + kCombinerPixelBodyHlsl;
 	return combined;
 }
+
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Specialized HLSL combiner variants without discard to preserve Early-Z/Hi-Z.
+const std::string &getCombinerNoDiscardPixelShaderHlslStorage()
+{
+	static const std::string combined = std::string("#define SAGE_DISABLE_ALPHA_TEST 1\n") +
+		kPixelShaderSharedPreludeHlsl + kCombinerPixelBodyHlsl;
+	return combined;
+}
+
+const char *kCombinerFastTex0ModPixelShaderHlsl = R"HLSL(
+struct PSInput
+{
+    float4 position : SV_POSITION;
+    float4 color    : COLOR0;
+    float4 specular : COLOR1;
+    float4 uv0      : TEXCOORD0;
+    float4 uv1      : TEXCOORD1;
+    float4 uv2      : TEXCOORD2;
+    float4 uv3      : TEXCOORD3;
+    float  fog      : TEXCOORD4;
+};
+
+Texture2D u_tex0 : register(t0);
+SamplerState u_samp0 : register(s0);
+
+cbuffer CombinerUniforms : register(b0)
+{
+    uint4  u_stages[6];
+    float4 u_texture_factor;
+    float4 u_fog_color;
+    uint4  u_alpha_params;
+    uint4  u_shader_params;
+    uint4  u_color_arg0;
+    uint4  u_alpha_arg0;
+    uint4  u_ps_tex_flags;
+    uint4  u_gamma_flags;
+    float4 u_bump_mat[4];
+    float4 u_bump_lum[4];
+};
+
+float4 main(PSInput input) : SV_TARGET
+{
+    float4 color = saturate(u_tex0.Sample(u_samp0, input.uv0.xy) * input.color);
+    return float4(lerp(u_fog_color.rgb, color.rgb, input.fog), color.a);
+}
+)HLSL";
+
+const char *kCombinerFastDiffusePixelShaderHlsl = R"HLSL(
+struct PSInput
+{
+    float4 position : SV_POSITION;
+    float4 color    : COLOR0;
+    float4 specular : COLOR1;
+    float4 uv0      : TEXCOORD0;
+    float4 uv1      : TEXCOORD1;
+    float4 uv2      : TEXCOORD2;
+    float4 uv3      : TEXCOORD3;
+    float  fog      : TEXCOORD4;
+};
+
+cbuffer CombinerUniforms : register(b0)
+{
+    uint4  u_stages[6];
+    float4 u_texture_factor;
+    float4 u_fog_color;
+    uint4  u_alpha_params;
+    uint4  u_shader_params;
+    uint4  u_color_arg0;
+    uint4  u_alpha_arg0;
+    uint4  u_ps_tex_flags;
+    uint4  u_gamma_flags;
+    float4 u_bump_mat[4];
+    float4 u_bump_lum[4];
+};
+
+float4 main(PSInput input) : SV_TARGET
+{
+    float4 color = saturate(input.color);
+    return float4(lerp(u_fog_color.rgb, color.rgb, input.fog), color.a);
+}
+)HLSL";
 
 uint32_t getRegType(uint32_t token)
 {
@@ -2162,6 +2245,21 @@ const char *getFfpBillboardVertexShaderHlsl()
 const char *getCombinerPixelShaderHlsl()
 {
 	return getCombinerPixelShaderHlslStorage().c_str();
+}
+
+const char *getCombinerNoDiscardPixelShaderHlsl()
+{
+	return getCombinerNoDiscardPixelShaderHlslStorage().c_str();
+}
+
+const char *getCombinerFastTex0ModPixelShaderHlsl()
+{
+	return kCombinerFastTex0ModPixelShaderHlsl;
+}
+
+const char *getCombinerFastDiffusePixelShaderHlsl()
+{
+	return kCombinerFastDiffusePixelShaderHlsl;
 }
 
 } // namespace D3D11

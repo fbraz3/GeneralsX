@@ -111,6 +111,9 @@ TEST(MetalDriverTest, ProvidesMetalShaderSourceWithExpectedEntryPoints)
 	EXPECT_NE(std::strstr(source, "ffp_billboard_vs"), nullptr);
 	EXPECT_NE(std::strstr(source, "MetalBillboardInstanceData"), nullptr);
 	EXPECT_NE(std::strstr(source, "combiner_fs"), nullptr);
+	EXPECT_NE(std::strstr(source, "combiner_no_discard_fs"), nullptr);
+	EXPECT_NE(std::strstr(source, "combiner_fast_tex0_mod_fs"), nullptr);
+	EXPECT_NE(std::strstr(source, "combiner_fast_diffuse_fs"), nullptr);
 }
 
 #endif // SAGE_GFX_METAL

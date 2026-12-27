@@ -258,7 +258,8 @@ private:
 	void applyPipelineAndBindings(const RHI::GfxPipelineState &pipeline, const RHI::GfxDrawBindings &bindings, bool forceGammaDisable = false);
 	void uploadRingUbo(GLuint ubo, uint8_t *mappedBase, uint32_t bindingIndex, size_t ringSize, size_t &offset, const void *data, size_t size);
 	GLuint getOrCreateSampler(const RHI::GfxSamplerState &state);
-	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode = 0u);
+	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode = 0u, uint8_t combinerVariant = 0u);
+	GLuint getOrCreateCanonicalVariantProgram(uint8_t combinerVariant, GLint &outFlipYLoc, float *&outLastFlipY);
 
 	std::string *m_externalErrorSink = nullptr;
 	SDL_Window *m_window     = nullptr;
@@ -368,6 +369,7 @@ private:
 	uint32_t m_boundCustomStride       = 0u;
 
 	float m_lastCanonicalFlipY         = 0.0f;
+	float m_lastCanonicalVariantFlipY[4] = {};
 	bool m_hasLastCombinerBlock        = false;
 	uint32_t m_lastCombinerVersion     = 0u;
 	bool m_lastCombinerGamma           = false;

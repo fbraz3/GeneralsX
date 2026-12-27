@@ -932,6 +932,7 @@ bool alpha_compare(float value, float alpha_ref, uint alpha_func)
 
 vec4 finalize_pixel_output(vec4 color, float fog)
 {
+#ifndef SAGE_DISABLE_ALPHA_TEST
     if (u_ps.alpha_params.z != 0u)
     {
         float alpha_ref = uintBitsToFloat(u_ps.alpha_params.x);
@@ -940,6 +941,7 @@ vec4 finalize_pixel_output(vec4 color, float fog)
             discard;
         }
     }
+#endif
     vec3 fogged = mix(u_ps.fog_color.rgb, color.rgb, fog);
     if (u_ps.gamma_flags.x != 0u)
     {
@@ -1181,6 +1183,86 @@ const std::string &getCombinerPixelShaderGlslStorage()
 	static const std::string combined = std::string(kPixelShaderSharedPreludeGlsl) + kCombinerPixelBodyGlsl;
 	return combined;
 }
+
+// GeneralsX @performance Mr. Meeseeks 27/12/2026 Specialized GLSL 330 Core combiner variants without discard.
+const std::string &getCombinerNoDiscardFragGlslStorage()
+{
+	static const std::string combined = []() {
+		const char *prelude = kPixelShaderSharedPreludeGlsl;
+		const char *afterVersion = std::strstr(prelude, "#version 330 core");
+		const char *body = afterVersion ? (afterVersion + std::strlen("#version 330 core")) : prelude;
+		return std::string("#version 330 core\n#define SAGE_DISABLE_ALPHA_TEST 1\n") + body + kCombinerPixelBodyGlsl;
+	}();
+	return combined;
+}
+
+const char *kCombinerFastTex0ModFragGlsl = R"GLSL(#version 330 core
+in vec4 v_color;
+in vec4 v_specular;
+in vec4 v_uv0;
+in vec4 v_uv1;
+in vec4 v_uv2;
+in vec4 v_uv3;
+in float v_fog;
+
+uniform sampler2D u_tex0;
+
+layout(std140) uniform CombinerUniforms
+{
+    uvec4 stages[6];
+    vec4 texture_factor;
+    vec4 fog_color;
+    uvec4 alpha_params;
+    uvec4 shader_params;
+    uvec4 color_arg0;
+    uvec4 alpha_arg0;
+    uvec4 ps_tex_flags;
+    uvec4 gamma_flags;
+    vec4 bump_mat[4];
+    vec4 bump_lum[4];
+} u_ps;
+
+out vec4 frag_color;
+
+void main()
+{
+    vec4 color = clamp(texture(u_tex0, v_uv0.xy) * v_color, vec4(0.0), vec4(1.0));
+    frag_color = vec4(mix(u_ps.fog_color.rgb, color.rgb, v_fog), color.a);
+}
+)GLSL";
+
+const char *kCombinerFastDiffuseFragGlsl = R"GLSL(#version 330 core
+in vec4 v_color;
+in vec4 v_specular;
+in vec4 v_uv0;
+in vec4 v_uv1;
+in vec4 v_uv2;
+in vec4 v_uv3;
+in float v_fog;
+
+layout(std140) uniform CombinerUniforms
+{
+    uvec4 stages[6];
+    vec4 texture_factor;
+    vec4 fog_color;
+    uvec4 alpha_params;
+    uvec4 shader_params;
+    uvec4 color_arg0;
+    uvec4 alpha_arg0;
+    uvec4 ps_tex_flags;
+    uvec4 gamma_flags;
+    vec4 bump_mat[4];
+    vec4 bump_lum[4];
+} u_ps;
+
+out vec4 frag_color;
+
+void main()
+{
+    vec4 color = clamp(v_color, vec4(0.0), vec4(1.0));
+    frag_color = vec4(mix(u_ps.fog_color.rgb, color.rgb, v_fog), color.a);
+}
+)GLSL";
 
 uint32_t getRegType(uint32_t token)
 {
@@ -2179,6 +2261,21 @@ const char *getFixedFunctionBillboardVertexShaderGlsl()
 	return kFixedFunctionBillboardVertexShader;
 }
 
+const char *getCombinerNoDiscardFragGlsl()
+{
+	return getCombinerNoDiscardFragGlslStorage().c_str();
+}
+
+const char *getCombinerFastTex0ModFragGlsl()
+{
+	return kCombinerFastTex0ModFragGlsl;
+}
+
+const char *getCombinerFastDiffuseFragGlsl()
+{
+	return kCombinerFastDiffuseFragGlsl;
+}
+
 bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outPrograms, std::string &outError)
 {
 	destroyGLShaderPrograms(gl, outPrograms);
@@ -2260,11 +2357,52 @@ bool createGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &outProg
 		outPrograms.ffpBillboardProgram = 0;
 	}
 
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Compile optional specialized fragment stages; keep legacy programs usable on failure.
+	auto compileOptionalFrag = [&](const char *src, const char *label, GLuint &outFrag) {
+		optionalErr.clear();
+		outFrag = compileGLShaderStage(gl, kGL_FRAGMENT_SHADER, src, label, optionalErr);
+		if (!outFrag)
+		{
+			fprintf(stderr, "[GeneralsX/OpenGL] Optional %s shader unavailable, using fallback: %s\n", label, optionalErr.c_str());
+			fflush(stderr);
+		}
+	};
+	compileOptionalFrag(getCombinerNoDiscardFragGlsl(), "CombinerNoDiscardFrag", outPrograms.combinerNoDiscardFrag);
+	compileOptionalFrag(getCombinerFastTex0ModFragGlsl(), "CombinerFastTex0ModFrag", outPrograms.combinerFastTex0ModFrag);
+	compileOptionalFrag(getCombinerFastDiffuseFragGlsl(), "CombinerFastDiffuseFrag", outPrograms.combinerFastDiffuseFrag);
+
+	outPrograms.canonicalVariantPrograms[0] = outPrograms.canonicalProgram;
+	outPrograms.canonicalVariantFlipYLoc[0] = outPrograms.canonicalFlipYLoc;
+	outPrograms.canonicalVariantAttempted[0] = true;
+	outPrograms.ffpVariantPrograms[0][0] = outPrograms.ffpProgram;
+	outPrograms.ffpVariantAttempted[0][0] = true;
+	outPrograms.ffpVariantPrograms[1][0] = outPrograms.ffpInstancedProgram;
+	outPrograms.ffpVariantAttempted[1][0] = true;
+	outPrograms.ffpVariantPrograms[2][0] = outPrograms.ffpBillboardProgram;
+	outPrograms.ffpVariantAttempted[2][0] = true;
+
 	return true;
 }
 
 void destroyGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &programs)
 {
+	if (gl.DeleteProgram)
+	{
+		for (int v = 1; v < 4; ++v)
+		{
+			if (programs.canonicalVariantPrograms[v])
+			{
+				gl.DeleteProgram(programs.canonicalVariantPrograms[v]);
+			}
+			for (int m = 0; m < 3; ++m)
+			{
+				if (programs.ffpVariantPrograms[m][v])
+				{
+					gl.DeleteProgram(programs.ffpVariantPrograms[m][v]);
+				}
+			}
+		}
+	}
 	if (programs.canonicalProgram && gl.DeleteProgram)
 	{
 		gl.DeleteProgram(programs.canonicalProgram);
@@ -2300,6 +2438,18 @@ void destroyGLShaderPrograms(const GLFunctionTable &gl, GLShaderPrograms &progra
 	if (programs.combinerFrag && gl.DeleteShader)
 	{
 		gl.DeleteShader(programs.combinerFrag);
+	}
+	if (programs.combinerNoDiscardFrag && gl.DeleteShader)
+	{
+		gl.DeleteShader(programs.combinerNoDiscardFrag);
+	}
+	if (programs.combinerFastTex0ModFrag && gl.DeleteShader)
+	{
+		gl.DeleteShader(programs.combinerFastTex0ModFrag);
+	}
+	if (programs.combinerFastDiffuseFrag && gl.DeleteShader)
+	{
+		gl.DeleteShader(programs.combinerFastDiffuseFrag);
 	}
 	programs = {};
 }

@@ -139,6 +139,15 @@ struct GLShaderPrograms
 	GLuint ffpInstancedVert     = 0;
 	GLuint ffpBillboardVert     = 0;
 	GLuint combinerFrag         = 0;
+	// GeneralsX @performance Mr. Meeseeks 27/12/2026 Specialized fragment stages and lazy-linked variant caches.
+	GLuint combinerNoDiscardFrag   = 0;
+	GLuint combinerFastTex0ModFrag = 0;
+	GLuint combinerFastDiffuseFrag = 0;
+	GLuint canonicalVariantPrograms[4] = {};
+	GLint  canonicalVariantFlipYLoc[4] = { -1, -1, -1, -1 };
+	bool   canonicalVariantAttempted[4] = {};
+	GLuint ffpVariantPrograms[3][4] = {};
+	bool   ffpVariantAttempted[3][4] = {};
 };
 
 /**
@@ -164,6 +173,12 @@ const char *getFixedFunctionInstancedVertexShaderGlsl();
  * Return the GLSL 330 Core GPU billboard FFP vertex shader source (for unit tests).
  */
 const char *getFixedFunctionBillboardVertexShaderGlsl();
+/**
+ * Return specialized GLSL 330 Core combiner fragment shader sources (for unit tests).
+ */
+const char *getCombinerNoDiscardFragGlsl();
+const char *getCombinerFastTex0ModFragGlsl();
+const char *getCombinerFastDiffuseFragGlsl();
 
 /**
  * Compile and link the canonical and fixed-function GLSL 330 Core programs.

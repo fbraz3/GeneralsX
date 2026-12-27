@@ -660,6 +660,9 @@ struct D3D11Backend::Impl
 	ID3D11VertexShader *ffpInstancedVS = nullptr;
 	ID3D11VertexShader *ffpBillboardVS = nullptr;
 	ID3D11PixelShader *combinerPS = nullptr;
+	ID3D11PixelShader *combinerNoDiscardPS = nullptr;
+	ID3D11PixelShader *combinerFastTex0ModPS = nullptr;
+	ID3D11PixelShader *combinerFastDiffusePS = nullptr;
 	std::vector<uint8_t> ffpVSBytecode;
 	std::vector<uint8_t> ffpInstancedVSBytecode;
 	ID3D11InputLayout *canonicalInputLayout = nullptr;
@@ -1061,6 +1064,20 @@ struct D3D11Backend::Impl
 			setError("Failed to create D3D11 shader objects");
 			return false;
 		}
+		// GeneralsX @performance Mr. Meeseeks 27/12/2026 Optional specialized pixel shaders; fall back to combinerPS if unavailable.
+		auto createOptionalPs = [&](const char *cacheKey, const char *hlsl, ID3D11PixelShader *&outPs) {
+			std::vector<uint8_t> optDxbc;
+			if (!compileOrGetCachedDxbc(cacheKey, hlsl, "ps_4_0", optDxbc) ||
+				FAILED(device->CreatePixelShader(optDxbc.data(), optDxbc.size(), nullptr, &outPs)))
+			{
+				fprintf(stderr, "[GeneralsX/D3D11] Optional pixel shader %s unavailable, using combinerPS fallback\n", cacheKey);
+				fflush(stderr);
+				safeRelease(outPs);
+			}
+		};
+		createOptionalPs("combiner_no_discard_ps", getCombinerNoDiscardPixelShaderHlsl(), combinerNoDiscardPS);
+		createOptionalPs("combiner_fast_tex0_mod_ps", getCombinerFastTex0ModPixelShaderHlsl(), combinerFastTex0ModPS);
+		createOptionalPs("combiner_fast_diffuse_ps", getCombinerFastDiffusePixelShaderHlsl(), combinerFastDiffusePS);
 
 		static constexpr D3D11_INPUT_ELEMENT_DESC kBillboardElements[] = {
 			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT,   0,  0u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
@@ -1744,6 +1761,22 @@ struct D3D11Backend::Impl
 				usingCustomPS = true;
 			}
 		}
+		if (!usingCustomPS)
+		{
+			const uint8_t variant = RHI::selectCombinerVariant(bindings, gammaEnable, false);
+			if (variant == RHI::kGfxCombinerVariant_FastDiffuse && combinerFastDiffusePS)
+			{
+				targetPS = combinerFastDiffusePS;
+			}
+			else if (variant == RHI::kGfxCombinerVariant_FastTex0Mod && combinerFastTex0ModPS)
+			{
+				targetPS = combinerFastTex0ModPS;
+			}
+			else if (variant == RHI::kGfxCombinerVariant_NoDiscard && combinerNoDiscardPS)
+			{
+				targetPS = combinerNoDiscardPS;
+			}
+		}
 		if (boundPS != targetPS)
 		{
 			context->PSSetShader(targetPS, nullptr, 0u);
@@ -1992,6 +2025,9 @@ struct D3D11Backend::Impl
 		safeRelease(canonicalInputLayout);
 		ffpVSBytecode.clear();
 		ffpInstancedVSBytecode.clear();
+		safeRelease(combinerFastDiffusePS);
+		safeRelease(combinerFastTex0ModPS);
+		safeRelease(combinerNoDiscardPS);
 		safeRelease(combinerPS);
 		safeRelease(ffpBillboardVS);
 		safeRelease(ffpInstancedVS);

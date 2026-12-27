@@ -182,8 +182,8 @@ private:
 	bool prepareUploadFrame();
 	void releaseUploadFrame(UploadFrame &frame);
 	WGPUTextureView getOrCreateRenderView(RHI::TextureHandle handle, uint32_t mipLevel);
-	WGPURenderPipeline getOrCreatePipeline(const RHI::GfxPipelineState &state);
-	WGPURenderPipeline getOrCreateFfpPipeline(const RHI::GfxPipelineState &state, const RHI::GfxVertexLayout &layout, uint8_t instancingMode = 0u);
+	WGPURenderPipeline getOrCreatePipeline(const RHI::GfxPipelineState &state, uint8_t combinerVariant = 0u);
+	WGPURenderPipeline getOrCreateFfpPipeline(const RHI::GfxPipelineState &state, const RHI::GfxVertexLayout &layout, uint8_t instancingMode = 0u, uint8_t combinerVariant = 0u);
 	WGPUSampler getOrCreateSampler(const RHI::GfxSamplerState &state);
 	DrawBindingsResult getOrCreateBindGroup(const RHI::GfxDrawBindings &bindings);
 	uint32_t appendVertexUniforms(UploadFrame &frame, const RHI::GfxVertexUniforms &src, uint32_t fvfFlags);

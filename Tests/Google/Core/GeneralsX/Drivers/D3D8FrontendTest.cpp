@@ -1673,4 +1673,91 @@ TEST(D3D8FrontendTest, RepeatedR5G6B5TextureUploadsReuseRgbaScratch)
 	d3d8->Release();
 }
 
+TEST(D3D8FrontendTest, SelectCombinerVariantCoversAllPathsAndGuards)
+{
+	auto makeTexModDiffuse = []() {
+		GfxDrawBindings b;
+		b.uniforms.colorOp0 = 4u;    // D3DTOP_MODULATE
+		b.uniforms.colorArg10 = 2u;  // D3DTA_TEXTURE
+		b.uniforms.colorArg20 = 0u;  // D3DTA_DIFFUSE
+		b.uniforms.alphaOp0 = 4u;
+		b.uniforms.alphaArg10 = 2u;
+		b.uniforms.alphaArg20 = 1u;  // D3DTA_CURRENT
+		b.uniforms.colorOp1 = 1u;    // D3DTOP_DISABLE
+		return b;
+	};
+
+	auto makeDiffuseOnly = []() {
+		GfxDrawBindings b;
+		b.uniforms.colorOp0 = 2u;    // D3DTOP_SELECTARG1
+		b.uniforms.colorArg10 = 0u;  // D3DTA_DIFFUSE
+		b.uniforms.alphaOp0 = 3u;    // D3DTOP_SELECTARG2
+		b.uniforms.alphaArg20 = 1u;  // D3DTA_CURRENT
+		b.uniforms.colorOp1 = 1u;    // D3DTOP_DISABLE
+		return b;
+	};
+
+	// FastDiffuse and FastTex0Mod
+	EXPECT_EQ(selectCombinerVariant(makeDiffuseOnly(), false, false), kGfxCombinerVariant_FastDiffuse);
+	EXPECT_EQ(selectCombinerVariant(makeTexModDiffuse(), false, false), kGfxCombinerVariant_FastTex0Mod);
+
+	// Custom pixel shader and alpha test force Full (0)
+	{
+		GfxDrawBindings b = makeTexModDiffuse();
+		b.pixelShader = 1u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_Full);
+	}
+	{
+		GfxDrawBindings b = makeDiffuseOnly();
+		b.uniforms.alphaTestEnable = 1u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_Full);
+	}
+
+	// Gamma, pixelShaderMode, specularEnable, and multi-stage fall back to NoDiscard (1)
+	EXPECT_EQ(selectCombinerVariant(makeTexModDiffuse(), true, false), kGfxCombinerVariant_NoDiscard);
+	EXPECT_EQ(selectCombinerVariant(makeDiffuseOnly(), true, false), kGfxCombinerVariant_NoDiscard);
+	{
+		GfxDrawBindings b = makeTexModDiffuse();
+		b.uniforms.pixelShaderMode = 1u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_NoDiscard);
+	}
+	{
+		GfxDrawBindings b = makeTexModDiffuse();
+		b.uniforms.specularEnable = 1u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_NoDiscard);
+	}
+	{
+		GfxDrawBindings b = makeTexModDiffuse();
+		b.uniforms.colorOp1 = 4u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_NoDiscard);
+	}
+
+	// Projected UV flag (0x100u) disables FastTex0Mod
+	{
+		GfxDrawBindings b = makeTexModDiffuse();
+		b.texTransformFlags[0] = 0x103u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_NoDiscard);
+	}
+
+	// Border sampler only disables FastTex0Mod when checkBorderSampler is true
+	{
+		GfxDrawBindings b = makeTexModDiffuse();
+		b.samplers[0].addressU = GfxAddressMode::Border;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_FastTex0Mod);
+		EXPECT_EQ(selectCombinerVariant(b, false, true), kGfxCombinerVariant_NoDiscard);
+	}
+
+	// D3DTA_COMPLEMENT (0x10) and D3DTA_ALPHAREPLICATE (0x20) modifiers disable fast variants
+	{
+		GfxDrawBindings b = makeTexModDiffuse();
+		b.uniforms.colorArg10 = 2u | 0x10u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_NoDiscard);
+	}
+	{
+		GfxDrawBindings b = makeDiffuseOnly();
+		b.uniforms.colorArg10 = 0u | 0x20u;
+		EXPECT_EQ(selectCombinerVariant(b, false, false), kGfxCombinerVariant_NoDiscard);
+	}
+}
+
 } // namespace
