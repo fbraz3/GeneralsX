@@ -264,6 +264,14 @@ public:
                                unsigned int min_vertex_index, unsigned int vertex_count);
     static void Draw_Strip(unsigned int start_index, unsigned int polygon_count,
                            unsigned int min_vertex_index, unsigned int vertex_count);
+    // GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing
+    static bool Supports_Gpu_Instancing();
+    static bool Draw_Triangles_Instanced(unsigned int start_index, unsigned int polygon_count,
+                                         unsigned int min_vertex_index, unsigned int vertex_count,
+                                         const Matrix3D *transforms, unsigned int instance_count);
+    static bool Draw_Strip_Instanced(unsigned int start_index, unsigned int polygon_count,
+                                     unsigned int min_vertex_index, unsigned int vertex_count,
+                                     const Matrix3D *transforms, unsigned int instance_count);
 
     static void Set_Transform(RenderTransform transform, const Matrix4x4 & m);
     static void Set_Transform(RenderTransform transform, const Matrix3D & m);

@@ -98,6 +98,14 @@ class IndexBufferClass;
 class DynamicIBAccessClass;
 class TextureClass;
 class ZTextureClass;
+
+namespace GeneralsX
+{
+namespace Graphics
+{
+struct BillboardInstance;
+}
+}
 class LightClass;
 class SurfaceClass;
 class DX8Caps;
@@ -279,6 +287,14 @@ class DX8Wrapper
 		unsigned short polygon_count,
 		unsigned short min_vertex_index=0,
 		unsigned short vertex_count=0);
+	static bool Draw_Instanced(
+		unsigned primitive_type,
+		unsigned short start_index,
+		unsigned short polygon_count,
+		unsigned short min_vertex_index,
+		unsigned short vertex_count,
+		const Matrix3D *transforms,
+		unsigned int instance_count);
 
 public:
 #ifdef EXTENDED_STATS
@@ -393,6 +409,29 @@ public:
 		unsigned short index_count,
 		unsigned short min_vertex_index,
 		unsigned short vertex_count);
+	static bool Supports_Gpu_Instancing();
+	static bool Draw_Triangles_Instanced(
+		unsigned short start_index,
+		unsigned short polygon_count,
+		unsigned short min_vertex_index,
+		unsigned short vertex_count,
+		const Matrix3D *transforms,
+		unsigned int instance_count);
+	static bool Draw_Strip_Instanced(
+		unsigned short start_index,
+		unsigned short polygon_count,
+		unsigned short min_vertex_index,
+		unsigned short vertex_count,
+		const Matrix3D *transforms,
+		unsigned int instance_count);
+	static bool Supports_Gpu_Billboard_Instancing();
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Return submitted count so partial chunk failures fall back without double-drawing.
+	static unsigned int Draw_Billboards_Instanced(
+		const GeneralsX::Graphics::BillboardInstance *billboards,
+		unsigned int count);
+	static void Draw_Billboards_Fallback(
+		const GeneralsX::Graphics::BillboardInstance *billboards,
+		unsigned int count);
 
 	/*
 	** Resources

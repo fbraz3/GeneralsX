@@ -31,11 +31,11 @@
 #include "WW3D2/pointgr.h"
 #include "WW3D2/streak.h"
 #include "WW3D2/rinfo.h"
+#include "WW3D2/textureatlas.h"
 #include "WWLib/bittype.h"
 #include <unordered_map>
 
 class W3DTerrainParticles;
-class TextureAtlasClass;
 
 //=============================================================================
 /** W3D implementation of the game display which is responsible for creating
@@ -59,7 +59,8 @@ private:
 	void initializeBatch(const ParticleSystem& system, const RefCountPtr<TextureClass>& texture, const ShaderClass& shader);
 	void flushParticleBatch(RenderInfoClass& rinfo, UnsignedInt& pointCount);
 
-	enum { MAX_POINTS_PER_GROUP = 512 };
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Increase MAX_POINTS_PER_GROUP to 2048 for larger GPU billboard batches.
+	enum { MAX_POINTS_PER_GROUP = 2048, MAX_STREAK_POINTS = 512 };
 
 	RefCountPtr<TextureClass> m_batchTexture;		///< the texture used as the drawing surface for batched particle draws
 	PointGroupClass *m_pointGroup;							///< the point group that contains all of the particles
@@ -81,6 +82,9 @@ private:
 	{
 		AsciiString name;
 		RefCountPtr<TextureClass> texture;
+		uint32_t atlasGeneration = 0u;
+		Bool atlasPremultiply = FALSE;
+		TextureAtlasClass::TextureLocation atlasLocation = TextureAtlasClass::TextureLocation::Create_Invalid();
 	};
 	std::unordered_map<const ParticleSystemTemplate *, CachedParticleTexture> m_particleTextureCache;
 };

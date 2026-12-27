@@ -135,6 +135,7 @@ public:
 		RHI::GfxBufferUpdateMode mode) override;
 	void unmapBuffer(RHI::BufferHandle handle) override;
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
+	bool drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw) override;
 
 	bool present() override;
 
@@ -257,7 +258,7 @@ private:
 	void applyPipelineAndBindings(const RHI::GfxPipelineState &pipeline, const RHI::GfxDrawBindings &bindings, bool forceGammaDisable = false);
 	void uploadRingUbo(GLuint ubo, uint8_t *mappedBase, uint32_t bindingIndex, size_t ringSize, size_t &offset, const void *data, size_t size);
 	GLuint getOrCreateSampler(const RHI::GfxSamplerState &state);
-	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle);
+	GLuint getOrCreateProgram(RHI::VertexShaderHandle vsHandle, RHI::PixelShaderHandle psHandle, uint8_t instancingMode = 0u);
 
 	std::string *m_externalErrorSink = nullptr;
 	SDL_Window *m_window     = nullptr;
@@ -277,14 +278,20 @@ private:
 	GLuint m_canonicalVAO       = 0;
 	GLuint m_canonicalVBO       = 0;
 	GLuint m_canonicalIBO       = 0;
+	GLuint m_instanceVBO        = 0;
 	uint8_t *m_canonicalVboMapped = nullptr;
 	uint8_t *m_canonicalIboMapped = nullptr;
+	uint8_t *m_instanceVboMapped  = nullptr;
 	size_t m_canonicalVBOSize   = 0;
 	size_t m_canonicalIBOSize   = 0;
+	size_t m_instanceVBOSize    = 0;
 	size_t m_canonicalVertexCursor = 0;
 	size_t m_canonicalIndexCursor  = 0;
+	size_t m_instanceCursor        = 0;
 
 	GLuint m_ffpVAO            = 0;
+	GLuint m_ffpInstancedVAO   = 0;
+	GLuint m_ffpBillboardVAO   = 0;
 	GLuint m_customVsVAO       = 0;
 	GLuint m_vertexUBO         = 0;
 	GLuint m_combinerUBO       = 0;
@@ -346,6 +353,12 @@ private:
 	GLuint m_boundFfpIB                = 0u;
 	uint32_t m_boundFfpOffset          = 0u;
 	RHI::GfxVertexLayout m_boundFfpLayout;
+
+	bool m_instFfpAttribsValid         = false;
+	GLuint m_boundInstFfpVB            = 0u;
+	GLuint m_boundInstFfpIB            = 0u;
+	uint32_t m_boundInstFfpOffset      = 0u;
+	RHI::GfxVertexLayout m_boundInstFfpLayout;
 
 	bool m_customVsAttribsValid        = false;
 	GLuint m_boundCustomVB             = 0u;

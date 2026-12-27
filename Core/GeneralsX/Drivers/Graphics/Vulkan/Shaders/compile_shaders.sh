@@ -19,6 +19,8 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/canonical.vert" -o "${TMP_DIR}/canonical.vert.spv"
 glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/ffp.vert" -o "${TMP_DIR}/ffp.vert.spv"
+glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/ffp_instanced.vert" -o "${TMP_DIR}/ffp_instanced.vert.spv"
+glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/ffp_billboard.vert" -o "${TMP_DIR}/ffp_billboard.vert.spv"
 glslc -O --target-env=vulkan1.1 "${SCRIPT_DIR}/combiner.frag" -o "${TMP_DIR}/combiner.frag.spv"
 
 python3 - "${TMP_DIR}" "${VULKAN_CPP}" << 'PYEOF'
@@ -50,6 +52,8 @@ def replace_array(src: str, var_name: str, spv_file: pathlib.Path) -> str:
 
 text = replace_array(text, "kCanonicalVertSpirv", tmp_dir / "canonical.vert.spv")
 text = replace_array(text, "kFfpVertSpirv", tmp_dir / "ffp.vert.spv")
+text = replace_array(text, "kFfpInstancedVertSpirv", tmp_dir / "ffp_instanced.vert.spv")
+text = replace_array(text, "kFfpBillboardVertSpirv", tmp_dir / "ffp_billboard.vert.spv")
 text = replace_array(text, "kCombinerFragSpirv", tmp_dir / "combiner.frag.spv")
 cpp_path.write_text(text, encoding="utf-8")
 print(f"Updated embedded SPIR-V arrays in {cpp_path}")

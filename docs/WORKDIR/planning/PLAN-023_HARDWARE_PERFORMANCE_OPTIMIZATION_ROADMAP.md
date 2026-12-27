@@ -23,9 +23,9 @@ flowchart LR
     W2 --> W3["Wave 3 / 3.5: Metal Zero Pass-Breaks & CPU (Done)"]
     W3 --> W4["Wave 4: Cross-Platform Engine, CPU & W3D (Done)"]
     W3 --> W5["Wave 5: Linux / Windows / WASM Backends (Done)"]
-    W4 --> W6["Wave 6: GPU Visuals (Skinning / Instancing / Particles)"]
+    W4 --> W6["Wave 6: GPU Visuals — Instancing, Shadows, UI, Particles (Done)"]
     W5 --> W6
-    W4 --> W7["Wave 7: Deterministic Late-Game CPU (Pathfinder / Partition / MT)"]
+    W4 --> W7["Wave 7: Deterministic Late-Game CPU — Pathfinder & Partition (Done)"]
     W5 --> W7
 ```
 
@@ -254,10 +254,12 @@ Requires target hardware outside the macOS dev environment.
 Higher architectural effort; prioritize based on heavy late-game replay profiles rather than light 2-player maps.
 
 ### 6.1 GPU Skinning & Instanced / Batched Mesh Rendering
-- [ ] **Files**: `Core/Libraries/Source/WWVegas/WW3D2/{mesh.cpp, dx8renderer.cpp}`
-- **Problem**: 100% of animated meshes perform CPU software skinning (`Get_Deformed_Vertices()`) into a dynamic VB clamped at 65,535 vertices, and each mesh instance submits its own draw call, world transform, and light environment.
-- **Proposed Fix**: Introduce optional GPU matrix-palette skinning via the modular backend interface (keeping CPU fallback for `Null` / legacy paths) and batch identical static/rigid mesh instances.
-- **Verification**: Heavy 4v4 / 8-player late-game replay benchmark across Metal, Vulkan, and D3D11 with identical visual output.
+- [x] **Files**: `Core/Libraries/Source/WWVegas/WW3D2/{dx8renderer.cpp, dx8wrapper.{h,cpp}, dx8polygonrenderer.h, Renderer.h, Backend/DX8Backend.cpp}`, `Core/GeneralsX/Drivers/Graphics/` (`Metal`, `Vulkan`, `D3D11`, `OpenGL`, `WebGPU`, `Common/D3D8Frontend.cpp`, `GraphicsDriverFactory.cpp`), `Tests/Google/Core/GeneralsX/Drivers/`
+- **Implemented (`b39db3a2c` + `worldView` depth parity fix)**: Hardware rigid mesh instancing across all 5 native GPU backends (`Metal`, `Vulkan` 1.1+ with compiled `ffp_instanced.vert` SPIR-V, `D3D11`, `OpenGL` 3.3 Core, `WebGPU`) via `DX8TextureCategoryClass::Render()` and `D3D8Device::drawIndexedInstanced()`, with `GENERALSX_DISABLE_INSTANCING=1` runtime toggle and clean fallbacks (`Null`, `d3d8to9`, custom VS, clip planes, non-affine view). `D3D8Device::drawIndexedInstanced()` CPU-premultiplies each instance's world matrix with `view` via `multiplyMatrices()` and reuses `u_vs.worldView` 4th row in all 5 `ffp_instanced` shaders for bit-exact `D3DCMP_EQUAL` multi-pass depth parity (fixing diagonal z-fighting on `ShroudTextureShader` buildings without `[[invariant]]` vertex overhead).
+- **GPU skinning skipped (NO-GO gate)**: `skin_render_ms` measured `0.009 ms` avg (`0.000–0.025 ms` on 2p/6p), well below optimization priority.
+- **Verified Results (Apple M1 / Metal, 8P unit-packed savegame)**:
+  - Isolated Wave 6.1 (`n=443`): `draws/f` **`−20.8%`**, `vu_rebuilds/f` **`−44.6%`** (peak `−68.7%`), `rigid_render_ms` **`−20.1%`** (peak `−67.2%`).
+  - Combined Wave 6.1 + 6.3 post-fix (`n=457` matched prefix): `draws/f` `576.6 → 477.7` (**`−17.2%`** avg, `−23.2%` med, `−25.5%` peak), `vu_rebuilds/f` `323.4 → 187.2` (**`−42.1%`** avg, `−45.5%` med, `−52.8%` peak), `rigid_render_ms` `0.320 → 0.259 ms` (**`−19.3%`** avg, `−23.7%` p95), averaging `56.0` instanced draws / `229.8` instances per frame (peak `474.8` instances/f), zero visual artifacts.
 
 ### 6.2 Parallel Command Encoding on Metal
 - [x] **Skipped (NO-GO gate)**: Verified on `macos_6p_custom_map.rep`, `linux_6p_custom_map.rep`, and the 7.5-minute 8P unit-packed savegame on Apple M1 (`r-p = 2.60–2.90 ms` avg, `< 1,500 draws/frame` average, well under the `> 4 ms` CPU encoding gate).
@@ -279,10 +281,18 @@ Higher architectural effort; prioritize based on heavy late-game replay profiles
   - **8P savegame (active HUD)**: `ui_2d_ms` `0.450 → 0.435 ms` (**−3.3%** vs `w64`).
 
 ### 6.3 GPU-Offloaded Cosmetic Particles & Shader Shadow/Terrain Projection
-- [ ] **Files**: `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DParticleSys.cpp`, `Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp`, `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DProjectedShadow.cpp`, `Core/GeneralsX/Drivers/Graphics/`
-- **Problem**: Wave 4.1 cached prop/tree shadow projections on CPU and Wave 4.8 cached particle template texture lookups, but heavy late-game battles still update thousands of purely cosmetic particles and project dynamic/prop shadows on the CPU.
-- **Proposed Fix**: Offload purely visual (`GameClient` / `WW3D2`, zero simulation CRC impact) particle updates/billboard expansion and dynamic shadow/decal terrain projection to GPU shaders/instancing via the modular RHI, retaining CPU fallbacks for `Null` and `d3d8to9`.
-- **Verification**: Heavy 6p/8p battle replays (`linux_6p_custom_map.rep`, `macos_6p_custom_map.rep`) across Metal, Vulkan, D3D11, and WebGPU with visual parity and **0 Out of Sync**.
+- [x] **Files**: `Core/GameEngineDevice/{Include,Source}/W3DDevice/GameClient/W3DParticleSys.{h,cpp}`, `Core/Libraries/Source/WWVegas/WW3D2/{dx8wrapper.{h,cpp}, sortingrenderer.{h,cpp}, pointgr.{h,cpp}, textureatlas.{h,cpp}}`, `Generals{,MD}/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DProjectedShadow.cpp`, `Core/GeneralsX/Diagnostics/PerfStats/`, `Core/GeneralsX/Drivers/Graphics/` (`Metal`, `Vulkan` + `ffp_billboard.vert`, `D3D11`, `OpenGL`, `WebGPU`, `Common/D3D8Frontend.cpp`)
+- **Implemented**: GPU billboard particle expansion (`IGfxBackend::drawGpuBillboards()`, `D3D8Device::drawBillboardsInstanced()`, `GENERALSX_DISABLE_GPU_PARTICLES=1`) across all 5 native GPU backends (`Metal`, `Vulkan` with compiled `ffp_billboard.vert` SPIR-V, `D3D11`, `OpenGL` 3.3 Core, `WebGPU`) with CPU fallbacks (`Null`, `d3d8to9`, custom VS, non-default Stage 0 texcoords). Replaced recursive Quicksort in `SortingRendererClass` with an O(N) stable 4-pass 8-bit LSD Radix Sort and O(1) `node_group` batching; added `TextureAtlasClass::Get_Generation()` O(1) atlas cache and single-pass culling in `W3DParticleSys`; added dual-game CPU staging vectors in `W3DProjectedShadow.cpp` (1 VB + 1 IB upload per `flushDecals()`); added `billboard_draws` / `billboard_instances` telemetry in `PerfStats`.
+- **GPU tree-shadow projection skipped (NO-GO gate)**: `tree_shadow_ms` measured `0.00–0.09 ms` (Wave 4.1 CPU cache already eliminated per-frame overhead).
+- **Verified Results (Apple M1 / Metal, 8P unit-packed savegame, post `worldView` fix, `n=457` matched prefix / `n=486` total)**:
+  - **FPS**: `56.10 → 56.48` avg (**`+0.7%`**; `56.32 → 56.97` med = **`+1.2%`**; **`56.57`** overall, max `58.96`).
+  - **`render - present`**: `2.527 → 2.461 ms` avg (**`−2.6%`**), p95 `3.541 → 3.377 ms` (**`−4.6%`**), max `9.334 → 8.426 ms` (**`−9.7%`**).
+  - **`particles_ms`**: `0.173 → 0.136 ms` avg (**`−21.6%`**), med `0.123 → 0.091 ms` (**`−26.1%`**), max `1.032 → 0.822 ms` (**`−20.3%`**).
+  - **`sorting_ms`**: `0.127 → 0.074 ms` avg (**`−42.0%`** vs OFF, **`−48.2%`** vs W6.1), med `0.073 → 0.040 ms` (**`−45.2%`** vs OFF, **`−54.1%`** vs W6.1).
+  - **`part + sort`**: `0.301 → 0.210 ms` avg (**`−30.2%`**), med `0.206 → 0.138 ms` (**`−33.3%`**), max `2.275 → 1.768 ms` (**`−22.3%`**).
+  - **`proj_shadow_ms`**: p95 `0.232 → 0.178 ms` (**`−23.3%`**), max `0.472 → 0.271 ms` (**`−42.6%`**).
+  - **GPU billboard throughput**: `23.3` draws / `756.9` particles per frame avg (peak **`4,239.7`** particles/f).
+  - **Validation**: `graphics_driver_test` **`39/39 PASSED`**, Linux Vulkan/OpenGL syntax checks (`VK_RC=0`, `GL_RC=0`), WebGPU WASM `z_generals` build + **`443/443`** CRC verified (`0` OOS), zero visual artifacts on both Generals base and Zero Hour.
 
 ---
 

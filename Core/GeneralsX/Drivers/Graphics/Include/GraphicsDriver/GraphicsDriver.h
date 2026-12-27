@@ -208,6 +208,75 @@ bool probeGraphicsDriver(const char *driverId, char *reasonBuffer = nullptr, siz
 const char *getLastGraphicsDriverError();
 
 /**
+ * Backend-agnostic per-instance 3x4 affine transform (row-major Westwood Matrix3D layout).
+ * GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing hook
+ */
+struct RigidInstanceMatrix
+{
+	float row0[4];
+	float row1[4];
+	float row2[4];
+};
+
+static_assert(sizeof(RigidInstanceMatrix) == 48);
+
+/**
+ * Backend-agnostic per-instance camera-space billboard quad data.
+ * GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion hook
+ */
+struct BillboardInstance
+{
+	float center[3];
+	uint32_t color;
+	float uvRect[4];
+	float axes[4];
+};
+
+static_assert(sizeof(BillboardInstance) == 48);
+
+/**
+ * Optional hook registered by D3D8Frontend devices so WW3D2 can submit instanced rigid draws
+ * without depending on IGfxBackend headers or COM QueryInterface extensions.
+ */
+struct InstancedDrawHook
+{
+	void *deviceToken = nullptr;
+	bool (*supportsGpuInstancing)(void *deviceToken) = nullptr;
+	bool (*drawIndexedInstanced)(
+		void *deviceToken,
+		uint32_t primitiveType,
+		uint32_t minVertexIndex,
+		uint32_t numVertices,
+		uint32_t startIndex,
+		uint32_t primCount,
+		const RigidInstanceMatrix *instances,
+		uint32_t instanceCount) = nullptr;
+	bool (*supportsGpuBillboardInstancing)(void *deviceToken) = nullptr;
+	bool (*drawBillboardsInstanced)(
+		void *deviceToken,
+		const BillboardInstance *instances,
+		uint32_t instanceCount) = nullptr;
+};
+
+void registerInstancedDrawHook(const InstancedDrawHook &hook);
+void unregisterInstancedDrawHook(void *deviceToken);
+bool supportsGpuInstancing(void *d3d8Device);
+bool drawIndexedInstanced(
+	void *d3d8Device,
+	uint32_t primitiveType,
+	uint32_t minVertexIndex,
+	uint32_t numVertices,
+	uint32_t startIndex,
+	uint32_t primCount,
+	const RigidInstanceMatrix *instances,
+	uint32_t instanceCount);
+bool supportsGpuBillboardInstancing(void *d3d8Device);
+bool drawBillboardsInstanced(
+	void *d3d8Device,
+	const BillboardInstance *instances,
+	uint32_t instanceCount);
+
+/**
  * Reset internal selection and lifecycle state (for unit tests).
  */
 void resetGraphicsDriverStateForTesting();

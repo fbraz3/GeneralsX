@@ -129,12 +129,16 @@ static_assert(sizeof(GLPsConstantsBlock) % 16 == 0, "GLPsConstantsBlock must be 
 
 struct GLShaderPrograms
 {
-	GLuint canonicalProgram  = 0;
-	GLint canonicalFlipYLoc  = -1;
-	GLuint ffpProgram        = 0;
-	GLuint canonicalVert     = 0;
-	GLuint ffpVert           = 0;
-	GLuint combinerFrag      = 0;
+	GLuint canonicalProgram     = 0;
+	GLint canonicalFlipYLoc     = -1;
+	GLuint ffpProgram           = 0;
+	GLuint ffpInstancedProgram  = 0;
+	GLuint ffpBillboardProgram  = 0;
+	GLuint canonicalVert        = 0;
+	GLuint ffpVert              = 0;
+	GLuint ffpInstancedVert     = 0;
+	GLuint ffpBillboardVert     = 0;
+	GLuint combinerFrag         = 0;
 };
 
 /**
@@ -151,6 +155,15 @@ GLVertexUniformBlock packVertexUniformBlock(
  * Pack RHI::GfxDrawBindings into std140 layout matching GLSL CombinerUniforms UBO.
  */
 GLCombinerUniformBlock packGLCombinerUniformBlock(const RHI::GfxDrawBindings &bindings, bool gammaEnable);
+
+/**
+ * Return the GLSL 330 Core instanced FFP vertex shader source (for unit tests).
+ */
+const char *getFixedFunctionInstancedVertexShaderGlsl();
+/**
+ * Return the GLSL 330 Core GPU billboard FFP vertex shader source (for unit tests).
+ */
+const char *getFixedFunctionBillboardVertexShaderGlsl();
 
 /**
  * Compile and link the canonical and fixed-function GLSL 330 Core programs.

@@ -516,6 +516,323 @@ vertex VertexOut ffp_vs(
     out.pointSize = 1.0f;
     return out;
 }
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing vertex shader
+struct MetalRigidInstanceData
+{
+    float4 row0;
+    float4 row1;
+    float4 row2;
+};
+
+vertex VertexOut ffp_instanced_vs(
+    FfpIn in [[stage_in]],
+    constant MetalVertexUniforms &u_vs [[buffer(2)]],
+    constant MetalRigidInstanceData *u_instances [[buffer(3)]],
+    uint instanceId [[instance_id]])
+{
+    constant MetalRigidInstanceData &inst = u_instances[instanceId];
+    uint fvfFlags       = u_vs.fogFlags.w;
+    bool preTransformed = (fvfFlags & 1u) != 0u;
+    bool hasNormal      = (fvfFlags & 2u) != 0u;
+    bool hasDiffuse     = (fvfFlags & 4u) != 0u;
+    bool hasSpecular    = (fvfFlags & 8u) != 0u;
+
+    float4 localPos = float4(in.position.xyz, 1.0f);
+    // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 inst.row0..2 carry CPU-premultiplied worldView rows; reuse u_vs.worldView 4th row for bit-exact depth parity with ffp_vs.
+    float4x4 instWorldView = float4x4(
+        float4(inst.row0.x, inst.row1.x, inst.row2.x, u_vs.worldView[0].w),
+        float4(inst.row0.y, inst.row1.y, inst.row2.y, u_vs.worldView[1].w),
+        float4(inst.row0.z, inst.row1.z, inst.row2.z, u_vs.worldView[2].w),
+        float4(inst.row0.w, inst.row1.w, inst.row2.w, u_vs.worldView[3].w));
+    float4 cameraPos = instWorldView * localPos;
+    float4 clipPos   = u_vs.projection * cameraPos;
+
+    float hpW = (u_vs.physicalViewport.x > 0.0f) ? u_vs.physicalViewport.x : u_vs.viewport.z;
+    float hpH = (u_vs.physicalViewport.y > 0.0f) ? u_vs.physicalViewport.y : u_vs.viewport.w;
+    if (hpW > 0.0f && hpH > 0.0f)
+    {
+        clipPos.x += clipPos.w / hpW;
+        clipPos.y -= clipPos.w / hpH;
+    }
+
+    float4 diffuseColor  = hasDiffuse  ? in.diffuse.bgra  : float4(1.0f);
+    float4 specularColor = hasSpecular ? in.specular.bgra : float4(0.0f);
+
+    float fogFactor = 1.0f;
+    if (!preTransformed && u_vs.fogFlags.x != 0u)
+    {
+        float dist = (u_vs.fogFlags.z != 0u) ? length(cameraPos.xyz) : abs(cameraPos.z);
+        uint fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u) // D3DFOG_LINEAR
+        {
+            float fogStart = u_vs.fogParams.x;
+            float fogEnd   = u_vs.fogParams.y;
+            fogFactor = (fogEnd == fogStart)
+                ? ((dist <= fogEnd) ? 1.0f : 0.0f)
+                : ((fogEnd - dist) / (fogEnd - fogStart));
+        }
+        else if (fogMode == 1u) // D3DFOG_EXP
+        {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        }
+        else if (fogMode == 2u) // D3DFOG_EXP2
+        {
+            float dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        else if (fogMode == 0u && hasSpecular)
+        {
+            fogFactor = specularColor.a;
+        }
+        fogFactor = clamp(fogFactor, 0.0f, 1.0f);
+    }
+
+    float3 camNormal = float3(0.0f, 0.0f, 1.0f);
+    if (!preTransformed && hasNormal)
+    {
+        float3 r0 = inst.row0.xyz;
+        float3 r1 = inst.row1.xyz;
+        float3 r2 = inst.row2.xyz;
+        float3 cf0 = cross(r1, r2);
+        float3 cf1 = cross(r2, r0);
+        float3 cf2 = cross(r0, r1);
+        // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Match D3D8Frontend singular normal-matrix threshold and identity fallback.
+        float det = dot(r0, cf0);
+        if (abs(det) > 1.0e-20f)
+        {
+            float invDet = 1.0f / det;
+            camNormal = float3(
+                dot(cf0, in.normal),
+                dot(cf1, in.normal),
+                dot(cf2, in.normal)) * invDet;
+        }
+        else
+        {
+            camNormal = in.normal;
+        }
+        if (u_vs.lightFlags.z != 0u ||
+            (u_vs.texCoordIndex.x & 0xffff0000u) != 0u ||
+            (u_vs.texCoordIndex.y & 0xffff0000u) != 0u ||
+            (u_vs.texCoordIndex.z & 0xffff0000u) != 0u ||
+            (u_vs.texCoordIndex.w & 0xffff0000u) != 0u)
+        {
+            camNormal = safeNormalize(camNormal);
+        }
+    }
+
+    float4 outColor = diffuseColor;
+    float4 outSpecular = specularColor;
+    if (!preTransformed && u_vs.lightFlags.x != 0u)
+    {
+        float4 lightAmbient = float4(0.0f);
+        float4 lightDiffuse = float4(0.0f);
+        float4 lightSpecular = float4(0.0f);
+        float3 eyeVec = (u_vs.miscFlags.x != 0u) ? safeNormalize(-cameraPos.xyz) : float3(0.0f, 0.0f, -1.0f);
+
+        for (int i = 0; i < 8; ++i)
+        {
+            if (u_vs.lights[i].meta.y == 0u)
+            {
+                continue;
+            }
+            uint lType = u_vs.lights[i].meta.x;
+            float3 lightPos = (u_vs.view * float4(u_vs.lights[i].position.xyz, 1.0f)).xyz;
+            float3 lightDir = safeNormalize((u_vs.view * float4(u_vs.lights[i].direction.xyz, 0.0f)).xyz);
+
+            float3 hitVec = lightPos - cameraPos.xyz;
+            float distance = length(hitVec);
+            float3 hitDir = (lType == 3u) ? (-lightDir) : ((distance > 1.0e-6f) ? (hitVec / distance) : float3(0.0f));
+
+            float attenuation = 1.0f;
+            if (lType != 3u)
+            {
+                if (distance > u_vs.lights[i].attenuation.w)
+                {
+                    attenuation = 0.0f;
+                }
+                else
+                {
+                    float denom = u_vs.lights[i].attenuation.x
+                        + distance * u_vs.lights[i].attenuation.y
+                        + distance * distance * u_vs.lights[i].attenuation.z;
+                    attenuation = (denom > 1.0e-6f) ? (1.0f / denom) : 1.0f;
+                }
+            }
+            if (lType == 2u && attenuation > 0.0f) // D3DLIGHT_SPOT
+            {
+                float rho = -dot(hitDir, lightDir);
+                float theta = u_vs.lights[i].spotAngles.x;
+                float phi = u_vs.lights[i].spotAngles.y;
+                float spot = 0.0f;
+                if (rho > theta)
+                {
+                    spot = 1.0f;
+                }
+                else if (rho > phi && theta > phi)
+                {
+                    float t = clamp((rho - phi) / (theta - phi), 0.0f, 1.0f);
+                    spot = (u_vs.lights[i].spotAngles.z > 0.0f) ? pow(t, u_vs.lights[i].spotAngles.z) : 1.0f;
+                }
+                attenuation *= clamp(spot, 0.0f, 1.0f);
+            }
+
+            lightAmbient += u_vs.lights[i].ambient * attenuation;
+            if (hasNormal)
+            {
+                float nDotL = max(dot(camNormal, hitDir), 0.0f);
+                lightDiffuse += u_vs.lights[i].diffuse * (nDotL * attenuation);
+                if (u_vs.lightFlags.w != 0u && nDotL > 0.0f && u_vs.fogParams.w > 0.0f)
+                {
+                    float3 halfVec = safeNormalize(hitDir + eyeVec);
+                    float nDotH = max(dot(camNormal, halfVec), 0.0f);
+                    float specFactor = (nDotH > 0.0f) ? pow(nDotH, u_vs.fogParams.w) : 0.0f;
+                    lightSpecular += u_vs.lights[i].specular * (specFactor * attenuation);
+                }
+            }
+        }
+
+        float4 matDiff = pickMaterialSource(u_vs.materialSources.x, u_vs.materialDiffuse, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
+        float4 matAmb  = pickMaterialSource(u_vs.materialSources.y, u_vs.materialAmbient, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
+        float4 matEmis = pickMaterialSource(u_vs.materialSources.z, u_vs.materialEmissive, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
+        float4 matSpec = pickMaterialSource(u_vs.materialSources.w, u_vs.materialSpecular, diffuseColor, specularColor, u_vs.lightFlags.y, fvfFlags);
+
+        outColor = saturate(matEmis + matAmb * (u_vs.globalAmbient + lightAmbient) + matDiff * lightDiffuse);
+        outColor.a = matDiff.a;
+        if (u_vs.lightFlags.w != 0u)
+        {
+            outSpecular = saturate(matSpec * lightSpecular);
+        }
+    }
+
+    VertexOut out;
+    out.position = clipPos;
+    out.color    = outColor;
+    out.specular = outSpecular;
+    out.uv0      = computeStageUV(in, u_vs, 0u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.x, u_vs.texTransformFlags.x);
+    out.uv1      = computeStageUV(in, u_vs, 1u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.y, u_vs.texTransformFlags.y);
+    out.uv2      = computeStageUV(in, u_vs, 2u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.z, u_vs.texTransformFlags.z);
+    out.uv3      = computeStageUV(in, u_vs, 3u, fvfFlags, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w);
+    out.fog      = fogFactor;
+    for (int p = 0; p < 6; ++p)
+    {
+        out.clipDist[p] = 1.0f;
+    }
+    out.pointSize = 1.0f;
+    return out;
+}
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion shader
+struct MetalBillboardInstanceData
+{
+    float  cx;
+    float  cy;
+    float  cz;
+    uint   color;
+    float4 uvRect;
+    float4 axes;
+};
+
+vertex VertexOut ffp_billboard_vs(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant MetalVertexUniforms &u_vs [[buffer(2)]],
+    constant MetalBillboardInstanceData *instances [[buffer(3)]])
+{
+    MetalBillboardInstanceData inst = instances[iid];
+    float2 corner;
+    float2 uv;
+    if (vid == 0u || vid == 5u)
+    {
+        corner = float2(-1.0f, 1.0f);
+        uv = float2(inst.uvRect.x, inst.uvRect.y);
+    }
+    else if (vid == 1u)
+    {
+        corner = float2(-1.0f, -1.0f);
+        uv = float2(inst.uvRect.x, inst.uvRect.w);
+    }
+    else if (vid == 2u || vid == 3u)
+    {
+        corner = float2(1.0f, -1.0f);
+        uv = float2(inst.uvRect.z, inst.uvRect.w);
+    }
+    else
+    {
+        corner = float2(1.0f, 1.0f);
+        uv = float2(inst.uvRect.z, inst.uvRect.y);
+    }
+
+    float4 cameraPos = float4(
+        inst.cx + corner.x * inst.axes.x + corner.y * inst.axes.z,
+        inst.cy + corner.x * inst.axes.y + corner.y * inst.axes.w,
+        inst.cz,
+        1.0f);
+    float4 clipPos = u_vs.projection * cameraPos;
+
+    float hpW = (u_vs.physicalViewport.x > 0.0f) ? u_vs.physicalViewport.x : u_vs.viewport.z;
+    float hpH = (u_vs.physicalViewport.y > 0.0f) ? u_vs.physicalViewport.y : u_vs.viewport.w;
+    if (hpW > 0.0f && hpH > 0.0f)
+    {
+        clipPos.x += clipPos.w / hpW;
+        clipPos.y -= clipPos.w / hpH;
+    }
+
+    uint c = inst.color;
+    float4 outColor = float4(
+        float((c >> 16u) & 0xffu),
+        float((c >> 8u) & 0xffu),
+        float(c & 0xffu),
+        float((c >> 24u) & 0xffu)) * (1.0f / 255.0f);
+
+    float fogFactor = 1.0f;
+    if (u_vs.fogFlags.x != 0u)
+    {
+        float dist = (u_vs.fogFlags.z != 0u) ? length(cameraPos.xyz) : abs(cameraPos.z);
+        uint fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u)
+        {
+            float fogStart = u_vs.fogParams.x;
+            float fogEnd   = u_vs.fogParams.y;
+            fogFactor = (fogEnd == fogStart)
+                ? ((dist <= fogEnd) ? 1.0f : 0.0f)
+                : ((fogEnd - dist) / (fogEnd - fogStart));
+        }
+        else if (fogMode == 1u)
+        {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        }
+        else if (fogMode == 2u)
+        {
+            float dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        fogFactor = clamp(fogFactor, 0.0f, 1.0f);
+    }
+
+    VertexOut out;
+    out.position = clipPos;
+    out.color    = outColor;
+    out.specular = float4(0.0f);
+    out.uv0      = float4(uv.x, uv.y, 0.0f, 1.0f);
+    out.uv1      = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out.uv2      = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out.uv3      = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    out.fog      = fogFactor;
+    for (int p = 0; p < 6; ++p)
+    {
+        if ((u_vs.miscFlags.y & (1u << p)) != 0u)
+        {
+            out.clipDist[p] = dot(cameraPos, u_vs.clipPlanes[p]);
+        }
+        else
+        {
+            out.clipDist[p] = 1.0f;
+        }
+    }
+    out.pointSize = 1.0f;
+    return out;
+}
 )MSL";
 
 const char *kMetalCombinerBody = R"MSL(

@@ -113,6 +113,22 @@ TEST(VulkanDriverTest, PacksVertexUniformBlockInStd140Layout)
 	EXPECT_FLOAT_EQ(block.lights[0].diffuse[0], 0.75f);
 }
 
+TEST(VulkanDriverTest, ProvidesFfpInstancedVertSpirv)
+{
+	const auto spv = GeneralsX::Graphics::Vulkan::getFfpInstancedVertSpirv();
+	ASSERT_NE(spv.words, nullptr);
+	ASSERT_GT(spv.wordCount, 0u);
+	EXPECT_EQ(spv.words[0], 0x07230203u);
+}
+
+TEST(VulkanDriverTest, ProvidesFfpBillboardVertSpirv)
+{
+	const auto spv = GeneralsX::Graphics::Vulkan::getFfpBillboardVertSpirv();
+	ASSERT_NE(spv.words, nullptr);
+	ASSERT_GT(spv.wordCount, 0u);
+	EXPECT_EQ(spv.words[0], 0x07230203u);
+}
+
 #endif // SAGE_GFX_VULKAN
 
 } // namespace

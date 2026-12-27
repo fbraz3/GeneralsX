@@ -125,6 +125,7 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(DisableVertexAttribArray);
 	GX_LOAD_GL_PROC(VertexAttribPointer);
 	GX_LOAD_GL_PROC(VertexAttribIPointer);
+	GX_LOAD_GL_PROC(VertexAttribDivisor);
 	GX_LOAD_GL_PROC(VertexAttrib4f);
 
 	GX_LOAD_GL_PROC(CreateShader);
@@ -176,8 +177,11 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	GX_LOAD_GL_PROC(CheckFramebufferStatus);
 
 	GX_LOAD_GL_PROC(DrawArrays);
+	GX_LOAD_GL_PROC(DrawArraysInstanced);
 	GX_LOAD_GL_PROC(DrawElements);
+	GX_LOAD_GL_PROC(DrawElementsInstanced);
 	GX_LOAD_GL_PROC(DrawElementsBaseVertex);
+	GX_LOAD_GL_PROC(DrawElementsInstancedBaseVertex);
 
 #undef GX_LOAD_GL_PROC
 

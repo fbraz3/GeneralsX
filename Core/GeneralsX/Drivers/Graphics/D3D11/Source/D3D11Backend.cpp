@@ -657,9 +657,13 @@ struct D3D11Backend::Impl
 
 	ID3D11VertexShader *canonicalVS = nullptr;
 	ID3D11VertexShader *ffpVS = nullptr;
+	ID3D11VertexShader *ffpInstancedVS = nullptr;
+	ID3D11VertexShader *ffpBillboardVS = nullptr;
 	ID3D11PixelShader *combinerPS = nullptr;
 	std::vector<uint8_t> ffpVSBytecode;
+	std::vector<uint8_t> ffpInstancedVSBytecode;
 	ID3D11InputLayout *canonicalInputLayout = nullptr;
+	ID3D11InputLayout *ffpBillboardInputLayout = nullptr;
 	ID3D11Buffer *dummyAttrVB = nullptr;
 	ID3D11Buffer *vsCB = nullptr;
 	ID3D11Buffer *vsCustomConstCB = nullptr;
@@ -679,13 +683,17 @@ struct D3D11Backend::Impl
 	uint32_t canonicalIBCapacity = 0u;
 	uint32_t canonicalIBOffset = 0u;
 
+	ID3D11Buffer *instanceVB = nullptr;
+	uint32_t instanceVBCapacity = 0u;
+	uint32_t instanceVBOffset = 0u;
+
 	// GeneralsX @performance Antigravity 25/12/2026 LRU state caches and O(1) flat vector handle tables
 	uint64_t stateCacheTick = 0u;
 	std::unordered_map<uint32_t, CachedD3D11State<ID3D11BlendState>> blendCache;
 	std::unordered_map<uint64_t, CachedD3D11State<ID3D11DepthStencilState>> depthStencilCache;
 	std::unordered_map<uint64_t, CachedD3D11State<ID3D11RasterizerState>> rasterizerCache;
 	std::unordered_map<uint64_t, CachedD3D11State<ID3D11SamplerState>> samplerCache;
-	std::unordered_map<uint32_t, CachedD3D11State<ID3D11InputLayout>> ffpInputLayoutCache;
+	std::unordered_map<uint64_t, CachedD3D11State<ID3D11InputLayout>> ffpInputLayoutCache;
 
 	std::vector<D3D11TextureResource> textureSlots;
 	std::vector<RHI::TextureHandle> freeTextureSlots;
@@ -1033,9 +1041,12 @@ struct D3D11Backend::Impl
 	bool createShadersAndSharedResources()
 	{
 		std::vector<uint8_t> canonDxbc;
+		std::vector<uint8_t> billboardDxbc;
 		std::vector<uint8_t> psDxbc;
 		if (!compileOrGetCachedDxbc("canon_vs", getCanonicalVertexShaderHlsl(), "vs_4_0", canonDxbc) ||
 			!compileOrGetCachedDxbc("ffp_vs", getFfpVertexShaderHlsl(), "vs_4_0", ffpVSBytecode) ||
+			!compileOrGetCachedDxbc("ffp_instanced_vs", getFfpInstancedVertexShaderHlsl(), "vs_4_0", ffpInstancedVSBytecode) ||
+			!compileOrGetCachedDxbc("ffp_billboard_vs", getFfpBillboardVertexShaderHlsl(), "vs_4_0", billboardDxbc) ||
 			!compileOrGetCachedDxbc("combiner_ps", getCombinerPixelShaderHlsl(), "ps_4_0", psDxbc))
 		{
 			return false;
@@ -1043,9 +1054,28 @@ struct D3D11Backend::Impl
 
 		if (FAILED(device->CreateVertexShader(canonDxbc.data(), canonDxbc.size(), nullptr, &canonicalVS)) ||
 			FAILED(device->CreateVertexShader(ffpVSBytecode.data(), ffpVSBytecode.size(), nullptr, &ffpVS)) ||
+			FAILED(device->CreateVertexShader(ffpInstancedVSBytecode.data(), ffpInstancedVSBytecode.size(), nullptr, &ffpInstancedVS)) ||
+			FAILED(device->CreateVertexShader(billboardDxbc.data(), billboardDxbc.size(), nullptr, &ffpBillboardVS)) ||
 			FAILED(device->CreatePixelShader(psDxbc.data(), psDxbc.size(), nullptr, &combinerPS)))
 		{
 			setError("Failed to create D3D11 shader objects");
+			return false;
+		}
+
+		static constexpr D3D11_INPUT_ELEMENT_DESC kBillboardElements[] = {
+			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT,   0,  0u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+			{ "COLOR",    0, DXGI_FORMAT_B8G8R8A8_UNORM,    0, 12u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+			{ "TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+			{ "TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32u, D3D11_INPUT_PER_INSTANCE_DATA, 1u },
+		};
+		if (FAILED(device->CreateInputLayout(
+				kBillboardElements,
+				static_cast<UINT>(std::size(kBillboardElements)),
+				billboardDxbc.data(),
+				billboardDxbc.size(),
+				&ffpBillboardInputLayout)))
+		{
+			setError("Failed to create billboard D3D11 input layout");
 			return false;
 		}
 
@@ -1558,9 +1588,10 @@ struct D3D11Backend::Impl
 		return sampler;
 	}
 
-	ID3D11InputLayout *getOrCreateFfpInputLayout(const RHI::GfxVertexLayout &layout)
+	ID3D11InputLayout *getOrCreateFfpInputLayout(const RHI::GfxVertexLayout &layout, bool instanced = false)
 	{
-		const auto it = ffpInputLayoutCache.find(layout.fvfKey);
+		const uint64_t cacheKey = static_cast<uint64_t>(layout.fvfKey) | (instanced ? (1ull << 32) : 0ull);
+		const auto it = ffpInputLayoutCache.find(cacheKey);
 		if (it != ffpInputLayoutCache.end())
 		{
 			it->second.lastUsedTick = ++stateCacheTick;
@@ -1568,7 +1599,7 @@ struct D3D11Backend::Impl
 		}
 		if (ffpInputLayoutCache.size() >= kMaxStateCacheEntries)
 		{
-			evictOldestHalfStateCache(ffpInputLayoutCache, [this](uint32_t, ID3D11InputLayout *obj) {
+			evictOldestHalfStateCache(ffpInputLayoutCache, [this](uint64_t, ID3D11InputLayout *obj) {
 				return obj == boundInputLayout;
 			});
 		}
@@ -1590,8 +1621,8 @@ struct D3D11Backend::Impl
 			{ "TEXCOORD", 3u, DXGI_FORMAT_R32G32B32A32_FLOAT },
 		};
 
-		std::array<D3D11_INPUT_ELEMENT_DESC, 8> elements = {};
-		for (size_t i = 0u; i < elements.size(); ++i)
+		std::array<D3D11_INPUT_ELEMENT_DESC, 11> elements = {};
+		for (size_t i = 0u; i < 8u; ++i)
 		{
 			elements[i].SemanticName = kSlots[i].semanticName;
 			elements[i].SemanticIndex = kSlots[i].semanticIndex;
@@ -1626,17 +1657,27 @@ struct D3D11Backend::Impl
 			elements[slotIdx].InstanceDataStepRate = 0u;
 		}
 
+		UINT elemCount = 8u;
+		const std::vector<uint8_t> &sigBytes = instanced ? ffpInstancedVSBytecode : ffpVSBytecode;
+		if (instanced)
+		{
+			elements[8]  = { "TEXCOORD", 5u, DXGI_FORMAT_R32G32B32A32_FLOAT, 2u, 0u,  D3D11_INPUT_PER_INSTANCE_DATA, 1u };
+			elements[9]  = { "TEXCOORD", 6u, DXGI_FORMAT_R32G32B32A32_FLOAT, 2u, 16u, D3D11_INPUT_PER_INSTANCE_DATA, 1u };
+			elements[10] = { "TEXCOORD", 7u, DXGI_FORMAT_R32G32B32A32_FLOAT, 2u, 32u, D3D11_INPUT_PER_INSTANCE_DATA, 1u };
+			elemCount = 11u;
+		}
+
 		ID3D11InputLayout *il = nullptr;
 		if (FAILED(device->CreateInputLayout(
 				elements.data(),
-				static_cast<UINT>(elements.size()),
-				ffpVSBytecode.data(),
-				ffpVSBytecode.size(),
+				elemCount,
+				sigBytes.data(),
+				sigBytes.size(),
 				&il)))
 		{
 			return nullptr;
 		}
-		ffpInputLayoutCache.emplace(layout.fvfKey, CachedD3D11State<ID3D11InputLayout>{ il, ++stateCacheTick });
+		ffpInputLayoutCache.emplace(cacheKey, CachedD3D11State<ID3D11InputLayout>{ il, ++stateCacheTick });
 		return il;
 	}
 
@@ -1646,11 +1687,16 @@ struct D3D11Backend::Impl
 		const RHI::GfxVertexLayout *vertexLayout,
 		const RHI::GfxDrawBindings &bindings,
 		const RHI::GfxVertexUniforms *vertexUniforms,
-		RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader)
+		RHI::VertexShaderHandle customVertexShader = RHI::kInvalidVertexShader,
+		uint8_t instancingMode = 0u)
 	{
-		ID3D11VertexShader *targetVS = isFfp ? ffpVS : canonicalVS;
+		ID3D11VertexShader *targetVS = isFfp
+			? (instancingMode == 2u ? ffpBillboardVS : (instancingMode == 1u ? ffpInstancedVS : ffpVS))
+			: canonicalVS;
 		ID3D11InputLayout *inputLayout = isFfp
-			? (vertexLayout ? getOrCreateFfpInputLayout(*vertexLayout) : nullptr)
+			? (instancingMode == 2u
+				? ffpBillboardInputLayout
+				: (vertexLayout ? getOrCreateFfpInputLayout(*vertexLayout, instancingMode == 1u) : nullptr))
 			: canonicalInputLayout;
 		bool usingCustomVS = false;
 		if (isFfp && customVertexShader != RHI::kInvalidVertexShader)
@@ -1926,10 +1972,13 @@ struct D3D11Backend::Impl
 
 		safeRelease(canonicalVB);
 		safeRelease(canonicalIB);
+		safeRelease(instanceVB);
 		canonicalVBCapacity = 0u;
 		canonicalVBOffset = 0u;
 		canonicalIBCapacity = 0u;
 		canonicalIBOffset = 0u;
+		instanceVBCapacity = 0u;
+		instanceVBOffset = 0u;
 
 		safeRelease(fallbackSRV);
 		safeRelease(fallbackTexture);
@@ -1939,9 +1988,13 @@ struct D3D11Backend::Impl
 		safeRelease(vsCB);
 		safeRelease(psCB);
 		safeRelease(dummyAttrVB);
+		safeRelease(ffpBillboardInputLayout);
 		safeRelease(canonicalInputLayout);
 		ffpVSBytecode.clear();
+		ffpInstancedVSBytecode.clear();
 		safeRelease(combinerPS);
+		safeRelease(ffpBillboardVS);
+		safeRelease(ffpInstancedVS);
 		safeRelease(ffpVS);
 		safeRelease(canonicalVS);
 
@@ -2241,6 +2294,8 @@ bool D3D11Backend::initializeAdapter()
 	info.supportsBCCompression = true;
 	info.supportsMSAA4x = true; // Mandatory for R8G8B8A8_UNORM on FL10_0+, verified on device creation.
 	info.supportsGpuFixedFunction = true;
+	info.supportsGpuInstancing = true;
+	info.supportsGpuBillboardInstancing = true;
 	info.supportsZBias = true;
 	info.supportsBlendOp = true;
 	info.supportsBorderAddress = true;
@@ -3603,6 +3658,52 @@ bool D3D11Backend::drawVertices(
 	return true;
 }
 
+bool D3D11Backend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_impl->deviceReady || !m_impl->context || !m_impl->ffpBillboardVS || !m_impl->ffpBillboardInputLayout ||
+		!draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+
+	RHI::GfxVertexLayout dummyLayout;
+	dummyLayout.fvfKey = 0x42u;
+	dummyLayout.stride = static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	dummyLayout.attributeCount = 1u;
+	dummyLayout.attributes[0].semantic = RHI::GfxVertexAttrSemantic::Diffuse;
+	dummyLayout.attributes[0].format = RHI::GfxVertexAttrFormat::ColorBGRA8;
+	dummyLayout.attributes[0].offset = 12u;
+
+	if (!m_impl->bindCommonState(true, draw.pipeline, &dummyLayout, draw.bindings, draw.vertexUniforms, RHI::kInvalidVertexShader, 2u))
+	{
+		return false;
+	}
+
+	const uint32_t instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	uint32_t instOffset = 0u;
+	if (!m_impl->appendDynamicData(
+			m_impl->instanceVB,
+			m_impl->instanceVBCapacity,
+			m_impl->instanceVBOffset,
+			D3D11_BIND_VERTEX_BUFFER,
+			draw.instances,
+			instBytes,
+			16u,
+			instOffset))
+	{
+		return false;
+	}
+
+	m_impl->bindVertexBuffer0(m_impl->instanceVB, static_cast<UINT>(sizeof(RHI::GfxBillboardInstanceData)), instOffset, false);
+	m_impl->context->DrawInstanced(6u, draw.instanceCount, 0u, 0u);
+
+	if (m_impl->activeTarget.colorTexture == RHI::kInvalidTexture && m_impl->msaaActive)
+	{
+		m_impl->msaaNeedsResolve = true;
+	}
+	return true;
+}
+
 bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 {
 	if (!m_impl->deviceReady || !m_impl->renderPassActive || draw.vertexBuffer == RHI::kInvalidBuffer)
@@ -3628,7 +3729,12 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		ib = ibRes->buffer;
 	}
 
-	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader))
+	const bool instanced = (draw.vertexShader == RHI::kInvalidVertexShader &&
+		draw.instanceData != nullptr &&
+		draw.instanceCount > 1u &&
+		m_impl->ffpInstancedVS != nullptr);
+
+	if (!m_impl->bindCommonState(true, draw.pipeline, &draw.vertexLayout, draw.bindings, draw.vertexUniforms, draw.vertexShader, instanced ? 1u : 0u))
 	{
 		return false;
 	}
@@ -3658,13 +3764,44 @@ bool D3D11Backend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 
 	m_impl->bindVertexBuffer0(vbRes->buffer, draw.vertexLayout.stride, draw.vertexOffsetBytes, true);
 
+	if (instanced)
+	{
+		const uint32_t instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxRigidInstanceData));
+		uint32_t instOffset = 0u;
+		if (!m_impl->appendDynamicData(
+				m_impl->instanceVB,
+				m_impl->instanceVBCapacity,
+				m_impl->instanceVBOffset,
+				D3D11_BIND_VERTEX_BUFFER,
+				draw.instanceData,
+				instBytes,
+				16u,
+				instOffset))
+		{
+			return false;
+		}
+		const UINT instStride = static_cast<UINT>(sizeof(RHI::GfxRigidInstanceData));
+		m_impl->context->IASetVertexBuffers(2u, 1u, &m_impl->instanceVB, &instStride, &instOffset);
+	}
+
 	if (indexed)
 	{
 		const DXGI_FORMAT idxFmt = (draw.indexFormat == RHI::GfxIndexFormat::UInt32)
 			? DXGI_FORMAT_R32_UINT
 			: DXGI_FORMAT_R16_UINT;
 		m_impl->bindIndexBuffer(ib, idxFmt, 0u);
-		m_impl->context->DrawIndexed(draw.indexCount, draw.indexStart, draw.baseVertex);
+		if (instanced)
+		{
+			m_impl->context->DrawIndexedInstanced(draw.indexCount, draw.instanceCount, draw.indexStart, draw.baseVertex, 0u);
+		}
+		else
+		{
+			m_impl->context->DrawIndexed(draw.indexCount, draw.indexStart, draw.baseVertex);
+		}
+	}
+	else if (instanced)
+	{
+		m_impl->context->DrawInstanced(draw.vertexCount, draw.instanceCount, 0u, 0u);
 	}
 	else
 	{

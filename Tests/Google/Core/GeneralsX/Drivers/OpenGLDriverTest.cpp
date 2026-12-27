@@ -148,6 +148,28 @@ TEST(OpenGLDriverTest, PacksVertexUniformBlockInStd140Layout)
 	EXPECT_FLOAT_EQ(block.lights[0].diffuse[0], 0.75f);
 }
 
+TEST(OpenGLDriverTest, ProvidesFfpInstancedVertexShader)
+{
+	const char *source = GeneralsX::Graphics::OpenGL::getFixedFunctionInstancedVertexShaderGlsl();
+	ASSERT_NE(source, nullptr);
+	EXPECT_NE(std::strstr(source, "a_instRow0"), nullptr);
+}
+
+TEST(OpenGLDriverTest, ProvidesFfpBillboardVertexShader)
+{
+	const char *source = GeneralsX::Graphics::OpenGL::getFixedFunctionBillboardVertexShaderGlsl();
+	ASSERT_NE(source, nullptr);
+	EXPECT_NE(std::strstr(source, "a_center"), nullptr);
+	EXPECT_NE(std::strstr(source, "a_color.bgra"), nullptr);
+	EXPECT_NE(std::strstr(source, "a_axes"), nullptr);
+	EXPECT_NE(std::strstr(source, "out float gl_ClipDistance[6];"), nullptr);
+	const char *miscPos = std::strstr(source, "uvec4 miscFlags;");
+	const char *extraPos = std::strstr(source, "vec4 extraParams;");
+	ASSERT_NE(miscPos, nullptr);
+	ASSERT_NE(extraPos, nullptr);
+	EXPECT_LT(miscPos, extraPos);
+}
+
 #endif // SAGE_GFX_OPENGL
 
 } // namespace

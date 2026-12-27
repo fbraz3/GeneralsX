@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include "GraphicsDriver/Common/D3D8Frontend.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "GraphicsDriver/IGfxBackend.h"
 #include "GeneralsX/Diagnostics/PerfStats.h"
 
@@ -58,6 +59,7 @@ struct MockGpuDrawCall
 {
 	GfxGpuDrawDesc desc;
 	GfxVertexUniforms vertexUniformsSnapshot = {};
+	std::vector<GfxRigidInstanceData> instanceDataSnapshot;
 };
 
 struct MockBufferRecord
@@ -78,6 +80,8 @@ struct MockState
 	bool supportsBCCompression = false;
 	bool enableBCInCreateDevice = false;
 	bool supportsGpuFixedFunction = false;
+	bool supportsGpuInstancing = false;
+	bool supportsGpuBillboardInstancing = false;
 	bool supportsDirectMap = false;
 	bool adapterInitialized = false;
 	bool deviceCreated = false;
@@ -95,6 +99,7 @@ struct MockState
 	std::unordered_map<BufferHandle, MockBufferRecord> liveBuffers;
 	std::vector<MockDrawCall> drawCalls;
 	std::vector<MockGpuDrawCall> gpuDrawCalls;
+	std::vector<GfxBillboardDrawDesc> billboardDrawCalls;
 	GfxClearParams lastClear;
 	GfxViewport lastViewport;
 	GfxRenderTargetBinding lastTarget;
@@ -124,6 +129,8 @@ public:
 		info.supportsBCCompression = m_state->supportsBCCompression;
 		info.supportsMSAA4x = true;
 		info.supportsGpuFixedFunction = m_state->supportsGpuFixedFunction;
+		info.supportsGpuInstancing = m_state->supportsGpuInstancing;
+		info.supportsGpuBillboardInstancing = m_state->supportsGpuBillboardInstancing;
 		info.defaultDisplayMode = { 800U, 600U, 60U };
 		info.displayModes = { { 800U, 600U, 60U }, { 1280U, 720U, 60U } };
 		return info;
@@ -300,7 +307,17 @@ public:
 			recorded.vertexUniformsSnapshot = *drawDesc.vertexUniforms;
 			recorded.desc.vertexUniforms = &recorded.vertexUniformsSnapshot;
 		}
+		if (drawDesc.instanceData && drawDesc.instanceCount > 0U)
+		{
+			recorded.instanceDataSnapshot.assign(drawDesc.instanceData, drawDesc.instanceData + drawDesc.instanceCount);
+		}
 		m_state->gpuDrawCalls.push_back(std::move(recorded));
+		return true;
+	}
+
+	bool drawGpuBillboards(const GfxBillboardDrawDesc &drawDesc) override
+	{
+		m_state->billboardDrawCalls.push_back(drawDesc);
 		return true;
 	}
 
@@ -953,6 +970,7 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	PerfStats::addPostProcNs(99999U);
 	PerfStats::addSortingNs(111111U);
 	PerfStats::addUi2dNs(222222U);
+	PerfStats::addInstancedDraw(5U);
 	PerfStats::endFrame(16667U);
 	PerfStats::Snapshot disabledSnap = PerfStats::getCurrentWindowSnapshot();
 	EXPECT_EQ(disabledSnap.drawCalls, 0U);
@@ -976,6 +994,8 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	EXPECT_EQ(disabledSnap.postProcNs, 0U);
 	EXPECT_EQ(disabledSnap.sortingNs, 0U);
 	EXPECT_EQ(disabledSnap.ui2dNs, 0U);
+	EXPECT_EQ(disabledSnap.instancedDraws, 0U);
+	EXPECT_EQ(disabledSnap.instancedInstances, 0U);
 
 	const std::string csvPath =
 		(std::filesystem::temp_directory_path() / "generalsx_perfstats_unit_test.csv").string();
@@ -1022,8 +1042,277 @@ TEST(D3D8FrontendTest, PerfStatsDisabledNoOpAndCsvOutput)
 	EXPECT_NE(content.find("postproc_ms"), std::string::npos);
 	EXPECT_NE(content.find("sorting_ms"), std::string::npos);
 	EXPECT_NE(content.find("ui_2d_ms"), std::string::npos);
+	EXPECT_NE(content.find("instanced_draws"), std::string::npos);
+	EXPECT_NE(content.find("instanced_instances"), std::string::npos);
 	EXPECT_NE(content.find(",2,"), std::string::npos);
 
+	PerfStats::resetForTesting();
+}
+
+TEST(D3D8FrontendTest, GpuInstancingHookRoutesAndFallsBackCleanly)
+{
+	namespace PerfStats = GeneralsX::Diagnostics::PerfStats;
+	PerfStats::resetForTesting();
+	PerfStats::enable(nullptr);
+
+	// Disabled when backend does not advertise supportsGpuInstancing.
+	{
+		auto state = std::make_shared<MockState>();
+		state->supportsGpuFixedFunction = true;
+		state->supportsGpuInstancing = false;
+		IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+		ASSERT_NE(d3d8, nullptr);
+		D3DPRESENT_PARAMETERS pp = {};
+		pp.BackBufferWidth = 640;
+		pp.BackBufferHeight = 480;
+		pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+		pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+		pp.Windowed = TRUE;
+		IDirect3DDevice8 *device = nullptr;
+		ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+		EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(device));
+		EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(reinterpret_cast<void *>(0x1234)));
+		device->Release();
+		d3d8->Release();
+	}
+
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	state->supportsGpuInstancing = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	EXPECT_TRUE(GeneralsX::Graphics::supportsGpuInstancing(device));
+	EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(reinterpret_cast<void *>(0x1234)));
+
+	struct PosNormVertex { float x, y, z, nx, ny, nz; };
+	IDirect3DVertexBuffer8 *vb = nullptr;
+	ASSERT_EQ(device->CreateVertexBuffer(sizeof(PosNormVertex) * 4, D3DUSAGE_WRITEONLY, D3DFVF_XYZ | D3DFVF_NORMAL, D3DPOOL_MANAGED, &vb), D3D_OK);
+	BYTE *vbPtr = nullptr;
+	ASSERT_EQ(vb->Lock(0, 0, &vbPtr, 0), D3D_OK);
+	std::memset(vbPtr, 0, sizeof(PosNormVertex) * 4);
+	ASSERT_EQ(vb->Unlock(), D3D_OK);
+
+	IDirect3DIndexBuffer8 *ib = nullptr;
+	ASSERT_EQ(device->CreateIndexBuffer(sizeof(uint16_t) * 6, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib), D3D_OK);
+	BYTE *ibPtr = nullptr;
+	ASSERT_EQ(ib->Lock(0, 0, &ibPtr, 0), D3D_OK);
+	const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
+	std::memcpy(ibPtr, indices, sizeof(indices));
+	ASSERT_EQ(ib->Unlock(), D3D_OK);
+
+	ASSERT_EQ(device->SetStreamSource(0, vb, sizeof(PosNormVertex)), D3D_OK);
+	ASSERT_EQ(device->SetIndices(ib, 0), D3D_OK);
+	ASSERT_EQ(device->SetVertexShader(D3DFVF_XYZ | D3DFVF_NORMAL), D3D_OK);
+
+	std::array<GeneralsX::Graphics::RigidInstanceMatrix, 3> instances = { {
+		{ { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } },
+		{ { 1, 0, 0, 5 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } },
+		{ { 1, 0, 0, 10 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } }
+	} };
+
+	EXPECT_TRUE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, instances.data(), static_cast<uint32_t>(instances.size())));
+	ASSERT_EQ(state->gpuDrawCalls.size(), 1U);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.instanceCount, 3U);
+	EXPECT_NE(state->gpuDrawCalls[0].desc.instanceData, nullptr);
+	EXPECT_EQ(state->gpuDrawCalls[0].desc.pipeline.topology, GfxPrimitiveTopology::TriangleList);
+
+	EXPECT_TRUE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLESTRIP, 0, 4, 0, 2, instances.data(), 2U));
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.instanceCount, 2U);
+	EXPECT_EQ(state->gpuDrawCalls[1].desc.pipeline.topology, GfxPrimitiveTopology::TriangleStrip);
+
+	const PerfStats::Snapshot snap = PerfStats::getCurrentWindowSnapshot();
+	EXPECT_EQ(snap.instancedDraws, 2U);
+	EXPECT_EQ(snap.instancedInstances, 5U);
+
+	// With a non-identity affine D3DTS_VIEW, drawIndexedInstanced must premultiply each instance world matrix
+	// into worldView matching SetTransform(D3DTS_WORLD) + worldView uniform bit-for-bit.
+	D3DMATRIX viewMat = {};
+	viewMat._11 = 0.8f;  viewMat._12 = 0.6f;  viewMat._13 = 0.0f;  viewMat._14 = 0.0f;
+	viewMat._21 = -0.6f; viewMat._22 = 0.8f;  viewMat._23 = 0.0f;  viewMat._24 = 0.0f;
+	viewMat._31 = 0.0f;  viewMat._32 = 0.0f;  viewMat._33 = 1.0f;  viewMat._34 = 0.0f;
+	viewMat._41 = 12.5f; viewMat._42 = -7.25f; viewMat._43 = 33.0f; viewMat._44 = 1.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_VIEW, &viewMat), D3D_OK);
+
+	const GeneralsX::Graphics::RigidInstanceMatrix rotInst = {
+		{ 0.0f, -1.0f, 0.0f, 4.0f },
+		{ 1.0f,  0.0f, 0.0f, -2.0f },
+		{ 0.0f,  0.0f, 2.0f, 9.5f }
+	};
+	// Singleton instances must fall back cleanly instead of routing through the instanced path.
+	EXPECT_FALSE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, &rotInst, 1U));
+	ASSERT_EQ(state->gpuDrawCalls.size(), 2U);
+
+	const std::array<GeneralsX::Graphics::RigidInstanceMatrix, 2> rotPair = { {
+		rotInst,
+		{ { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f, 2.0f }, { 0.0f, 0.0f, 1.0f, 3.0f } }
+	} };
+	ASSERT_TRUE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, rotPair.data(), static_cast<uint32_t>(rotPair.size())));
+	ASSERT_EQ(state->gpuDrawCalls.size(), 3U);
+	ASSERT_EQ(state->gpuDrawCalls[2].instanceDataSnapshot.size(), 2U);
+
+	D3DMATRIX instWorld = {};
+	instWorld._11 = rotInst.row0[0]; instWorld._12 = rotInst.row1[0]; instWorld._13 = rotInst.row2[0]; instWorld._14 = 0.0f;
+	instWorld._21 = rotInst.row0[1]; instWorld._22 = rotInst.row1[1]; instWorld._23 = rotInst.row2[1]; instWorld._24 = 0.0f;
+	instWorld._31 = rotInst.row0[2]; instWorld._32 = rotInst.row1[2]; instWorld._33 = rotInst.row2[2]; instWorld._34 = 0.0f;
+	instWorld._41 = rotInst.row0[3]; instWorld._42 = rotInst.row1[3]; instWorld._43 = rotInst.row2[3]; instWorld._44 = 1.0f;
+	ASSERT_EQ(device->SetTransform(D3DTS_WORLD, &instWorld), D3D_OK);
+	ASSERT_EQ(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 4, 0, 2), D3D_OK);
+	ASSERT_EQ(state->gpuDrawCalls.size(), 4U);
+
+	const float *wv = state->gpuDrawCalls[3].vertexUniformsSnapshot.worldView;
+	const GfxRigidInstanceData &got = state->gpuDrawCalls[2].instanceDataSnapshot[0];
+	EXPECT_EQ(got.row0[0], wv[0]);  EXPECT_EQ(got.row0[1], wv[4]);  EXPECT_EQ(got.row0[2], wv[8]);  EXPECT_EQ(got.row0[3], wv[12]);
+	EXPECT_EQ(got.row1[0], wv[1]);  EXPECT_EQ(got.row1[1], wv[5]);  EXPECT_EQ(got.row1[2], wv[9]);  EXPECT_EQ(got.row1[3], wv[13]);
+	EXPECT_EQ(got.row2[0], wv[2]);  EXPECT_EQ(got.row2[1], wv[6]);  EXPECT_EQ(got.row2[2], wv[10]); EXPECT_EQ(got.row2[3], wv[14]);
+
+	// Enabled clip planes require world-space positions and must fall back cleanly.
+	ASSERT_EQ(device->SetRenderState(D3DRS_CLIPPLANEENABLE, 1U), D3D_OK);
+	EXPECT_FALSE(GeneralsX::Graphics::drawIndexedInstanced(
+		device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, instances.data(), 2U));
+	ASSERT_EQ(device->SetRenderState(D3DRS_CLIPPLANEENABLE, 0U), D3D_OK);
+
+	// Custom programmable vertex shader must cleanly fall back (return false).
+	const DWORD decl[] = { D3DVSD_STREAM(0), D3DVSD_REG(D3DVSDE_POSITION, D3DVSDT_FLOAT3), D3DVSD_END() };
+	const DWORD vsCode[] = { 0xFFFE0101U, 0x0000FFFFU };
+	DWORD vsHandle = 0;
+	if (SUCCEEDED(device->CreateVertexShader(decl, vsCode, &vsHandle, 0)))
+	{
+		ASSERT_EQ(device->SetVertexShader(vsHandle), D3D_OK);
+		EXPECT_FALSE(GeneralsX::Graphics::drawIndexedInstanced(
+			device, D3DPT_TRIANGLELIST, 0, 4, 0, 2, instances.data(), 2U));
+		ASSERT_EQ(device->DeleteVertexShader(vsHandle), D3D_OK);
+	}
+
+	ASSERT_EQ(device->SetStreamSource(0, nullptr, 0), D3D_OK);
+	ASSERT_EQ(device->SetIndices(nullptr, 0), D3D_OK);
+	ib->Release();
+	vb->Release();
+	EXPECT_EQ(device->Release(), 0U);
+	d3d8->Release();
+	EXPECT_FALSE(GeneralsX::Graphics::supportsGpuInstancing(device));
+	PerfStats::disable();
+	PerfStats::resetForTesting();
+}
+
+TEST(D3D8FrontendTest, GpuBillboardHookRoutesAndRespectsEnvAndFallbacks)
+{
+	namespace PerfStats = GeneralsX::Diagnostics::PerfStats;
+	PerfStats::resetForTesting();
+	PerfStats::enable(nullptr);
+
+	// Disabled when backend does not advertise supportsGpuBillboardInstancing.
+	{
+		auto state = std::make_shared<MockState>();
+		state->supportsGpuFixedFunction = true;
+		state->supportsGpuBillboardInstancing = false;
+		IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+		ASSERT_NE(d3d8, nullptr);
+		D3DPRESENT_PARAMETERS pp = {};
+		pp.BackBufferWidth = 640;
+		pp.BackBufferHeight = 480;
+		pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+		pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+		pp.Windowed = TRUE;
+		IDirect3DDevice8 *device = nullptr;
+		ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+		EXPECT_FALSE(GeneralsX::Graphics::supportsGpuBillboardInstancing(device));
+		EXPECT_EQ(device->Release(), 0U);
+		d3d8->Release();
+	}
+
+	auto state = std::make_shared<MockState>();
+	state->supportsGpuFixedFunction = true;
+	state->supportsGpuBillboardInstancing = true;
+	IDirect3D8 *d3d8 = createD3D8Frontend(std::make_unique<MockGfxBackend>(state));
+	ASSERT_NE(d3d8, nullptr);
+	D3DPRESENT_PARAMETERS pp = {};
+	pp.BackBufferWidth = 640;
+	pp.BackBufferHeight = 480;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	pp.Windowed = TRUE;
+	IDirect3DDevice8 *device = nullptr;
+	ASSERT_EQ(d3d8->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &device), D3D_OK);
+
+	EXPECT_TRUE(GeneralsX::Graphics::supportsGpuBillboardInstancing(device));
+
+	std::array<GeneralsX::Graphics::BillboardInstance, 2> billboards = { {
+		{ { 0.0f, 1.0f, -10.0f }, 0xFFFFFFFFu, { 0.0f, 0.0f, 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+		{ { 2.0f, 3.0f, -12.0f }, 0x80FF8040u, { 0.0f, 0.0f, 0.5f, 0.5f }, { 0.5f, 0.5f, -0.5f, 0.5f } }
+	} };
+
+	EXPECT_TRUE(GeneralsX::Graphics::drawBillboardsInstanced(device, billboards.data(), 2u));
+	ASSERT_EQ(state->billboardDrawCalls.size(), 1U);
+	EXPECT_EQ(state->billboardDrawCalls[0].instanceCount, 2U);
+	EXPECT_EQ(state->billboardDrawCalls[0].pipeline.topology, GfxPrimitiveTopology::TriangleList);
+
+	const PerfStats::Snapshot snap = PerfStats::getCurrentWindowSnapshot();
+	EXPECT_EQ(snap.billboardDraws, 1U);
+	EXPECT_EQ(snap.billboardInstances, 2U);
+
+	// Stage 0 texcoord generation / transform must cleanly fall back.
+	ASSERT_EQ(device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 1U), D3D_OK);
+	EXPECT_FALSE(GeneralsX::Graphics::drawBillboardsInstanced(device, billboards.data(), 2u));
+	ASSERT_EQ(device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0U), D3D_OK);
+	ASSERT_EQ(device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2), D3D_OK);
+	EXPECT_FALSE(GeneralsX::Graphics::drawBillboardsInstanced(device, billboards.data(), 2u));
+	ASSERT_EQ(device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE), D3D_OK);
+
+	// Custom programmable VS must cleanly fall back.
+	const DWORD decl[] = { D3DVSD_STREAM(0), D3DVSD_REG(D3DVSDE_POSITION, D3DVSDT_FLOAT3), D3DVSD_END() };
+	const DWORD vsCode[] = { 0xFFFE0101U, 0x0000FFFFU };
+	DWORD vsHandle = 0;
+	if (SUCCEEDED(device->CreateVertexShader(decl, vsCode, &vsHandle, 0)))
+	{
+		ASSERT_EQ(device->SetVertexShader(vsHandle), D3D_OK);
+		EXPECT_FALSE(GeneralsX::Graphics::drawBillboardsInstanced(device, billboards.data(), 2u));
+		ASSERT_EQ(device->DeleteVertexShader(vsHandle), D3D_OK);
+	}
+
+	EXPECT_EQ(device->Release(), 0U);
+	d3d8->Release();
+	EXPECT_FALSE(GeneralsX::Graphics::supportsGpuBillboardInstancing(device));
+
+	// Verify GENERALSX_DISABLE_GPU_PARTICLES=1 disables the capability hook.
+#if defined(_WIN32)
+	_putenv_s("GENERALSX_DISABLE_GPU_PARTICLES", "1");
+#else
+	setenv("GENERALSX_DISABLE_GPU_PARTICLES", "1", 1);
+#endif
+	GeneralsX::Graphics::resetGraphicsDriverStateForTesting();
+	auto state2 = std::make_shared<MockState>();
+	state2->supportsGpuFixedFunction = true;
+	state2->supportsGpuBillboardInstancing = true;
+	IDirect3D8 *d3d8Env = createD3D8Frontend(std::make_unique<MockGfxBackend>(state2));
+	ASSERT_NE(d3d8Env, nullptr);
+	IDirect3DDevice8 *devEnv = nullptr;
+	ASSERT_EQ(d3d8Env->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, 0, &pp, &devEnv), D3D_OK);
+	EXPECT_FALSE(GeneralsX::Graphics::supportsGpuBillboardInstancing(devEnv));
+	EXPECT_EQ(devEnv->Release(), 0U);
+	d3d8Env->Release();
+#if defined(_WIN32)
+	_putenv_s("GENERALSX_DISABLE_GPU_PARTICLES", "");
+#else
+	unsetenv("GENERALSX_DISABLE_GPU_PARTICLES");
+#endif
+	GeneralsX::Graphics::resetGraphicsDriverStateForTesting();
+
+	PerfStats::disable();
 	PerfStats::resetForTesting();
 }
 

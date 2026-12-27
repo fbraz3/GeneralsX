@@ -374,6 +374,8 @@ RHI::GfxAdapterInfo WebGPUBackend::queryAdapterInfo() const
 		: false;
 	info.supportsMSAA4x = true;
 	info.supportsGpuFixedFunction = true;
+	info.supportsGpuInstancing = true;
+	info.supportsGpuBillboardInstancing = true;
 	info.supportsBlendOp = true;
 	info.supportsDot3 = true;
 	info.supportsSpecular = true;
@@ -1011,6 +1013,263 @@ fn vertex_ffp_main(input: FfpVertexInput) -> VertexOutput {
     output.specular = outSpecular;
     return output;
 }
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid mesh instancing vertex shader
+struct FfpInstancedVertexInput {
+    @location(0) a_position: vec4<f32>,
+    @location(1) a_normal: vec3<f32>,
+    @location(2) a_diffuse: vec4<f32>,
+    @location(3) a_specular: vec4<f32>,
+    @location(4) a_uv0: vec4<f32>,
+    @location(5) a_uv1: vec4<f32>,
+    @location(6) a_uv2: vec4<f32>,
+    @location(7) a_uv3: vec4<f32>,
+    @location(8) a_instRow0: vec4<f32>,
+    @location(9) a_instRow1: vec4<f32>,
+    @location(10) a_instRow2: vec4<f32>,
+};
+
+@vertex
+fn vertex_ffp_instanced_main(input: FfpInstancedVertexInput) -> VertexOutput {
+    let fvfFlags = u_vs.fogFlags.w;
+    let preTransformed = (fvfFlags & 1u) != 0u;
+    let hasNormal = (fvfFlags & 2u) != 0u;
+    let hasDiffuse = (fvfFlags & 4u) != 0u;
+    let hasSpecular = (fvfFlags & 8u) != 0u;
+    let localViewer = (fvfFlags & 256u) != 0u;
+
+    let localPos = vec4<f32>(input.a_position.xyz, 1.0);
+    // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 a_instRow0..2 carry CPU-premultiplied worldView rows; reuse u_vs.worldView 4th row for bit-exact depth parity with vertex_ffp_main.
+    let instWorldView = mat4x4<f32>(
+        vec4<f32>(input.a_instRow0.x, input.a_instRow1.x, input.a_instRow2.x, u_vs.worldView[0].w),
+        vec4<f32>(input.a_instRow0.y, input.a_instRow1.y, input.a_instRow2.y, u_vs.worldView[1].w),
+        vec4<f32>(input.a_instRow0.z, input.a_instRow1.z, input.a_instRow2.z, u_vs.worldView[2].w),
+        vec4<f32>(input.a_instRow0.w, input.a_instRow1.w, input.a_instRow2.w, u_vs.worldView[3].w));
+    let cameraPos = instWorldView * localPos;
+    var clipPos = u_vs.projection * cameraPos;
+
+    if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0) {
+        clipPos.x += clipPos.w / u_vs.viewport.z;
+        clipPos.y -= clipPos.w / u_vs.viewport.w;
+    }
+
+    var camNormal = vec3<f32>(0.0, 0.0, 1.0);
+    if (!preTransformed && hasNormal) {
+        let r0 = input.a_instRow0.xyz;
+        let r1 = input.a_instRow1.xyz;
+        let r2 = input.a_instRow2.xyz;
+        let cf0 = cross(r1, r2);
+        let cf1 = cross(r2, r0);
+        let cf2 = cross(r0, r1);
+        // GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Match D3D8Frontend singular normal-matrix threshold and identity fallback (avoid select evaluating 1.0/det).
+        let det = dot(r0, cf0);
+        var transformedNormal = input.a_normal;
+        if (abs(det) > 1.0e-20) {
+            let invDet = 1.0 / det;
+            transformedNormal = vec3<f32>(
+                dot(cf0, input.a_normal),
+                dot(cf1, input.a_normal),
+                dot(cf2, input.a_normal)) * invDet;
+        }
+        camNormal = select(transformedNormal, safe_normalize(transformedNormal), u_vs.lightFlags.z != 0u);
+    }
+
+    let diffuseColor = select(vec4<f32>(1.0), input.a_diffuse.bgra, hasDiffuse);
+    let specularColor = select(vec4<f32>(0.0), input.a_specular.bgra, hasSpecular);
+
+    var fogFactor = 1.0;
+    if (!preTransformed && u_vs.fogFlags.x != 0u) {
+        let dist = select(abs(cameraPos.z), length(cameraPos.xyz), u_vs.fogFlags.z != 0u);
+        let fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u) {
+            let fogStart = u_vs.fogParams.x;
+            let fogEnd = u_vs.fogParams.y;
+            if (fogEnd == fogStart) {
+                fogFactor = select(0.0, 1.0, dist <= fogEnd);
+            } else {
+                fogFactor = (fogEnd - dist) / (fogEnd - fogStart);
+            }
+        } else if (fogMode == 1u) {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        } else if (fogMode == 2u) {
+            let dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        } else if (fogMode == 0u && hasSpecular) {
+            fogFactor = specularColor.a;
+        }
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+    }
+
+    var outColor = diffuseColor;
+    var outSpecular = specularColor;
+    if (!preTransformed && u_vs.lightFlags.x != 0u) {
+        let matDiff = pick_material_source(u_vs.materialSources.x, u_vs.materialDiffuse, diffuseColor, specularColor, fvfFlags);
+        let matAmb = pick_material_source(u_vs.materialSources.y, u_vs.materialAmbient, diffuseColor, specularColor, fvfFlags);
+        let matEmiss = pick_material_source(u_vs.materialSources.z, u_vs.materialEmissive, diffuseColor, specularColor, fvfFlags);
+        let matSpec = pick_material_source(u_vs.materialSources.w, u_vs.materialSpecular, diffuseColor, specularColor, fvfFlags);
+
+        var lightAmbient = vec4<f32>(0.0);
+        var lightDiffuse = vec4<f32>(0.0);
+        var lightSpecular = vec4<f32>(0.0);
+        let viewDir = select(vec3<f32>(0.0, 0.0, -1.0), safe_normalize(-cameraPos.xyz), localViewer);
+        let specEnable = (u_vs.lightFlags.w != 0u);
+        let specPower = max(u_vs.fogParams.w, 0.0);
+
+        for (var i = 0; i < 8; i = i + 1) {
+            let light = u_vs.lights[i];
+            if (light.lightInfo.y == 0u) {
+                continue;
+            }
+            let lType = light.lightInfo.x;
+            let lightPos = (u_vs.view * vec4<f32>(light.position.xyz, 1.0)).xyz;
+            let lightDir = safe_normalize((u_vs.view * vec4<f32>(light.direction.xyz, 0.0)).xyz);
+
+            var lVec = vec3<f32>(0.0, 0.0, 1.0);
+            var atten = 1.0;
+            var spot = 1.0;
+            var skip = false;
+
+            if (lType == 3u) {
+                lVec = -lightDir;
+            } else {
+                let delta = lightPos - cameraPos.xyz;
+                let d = length(delta);
+                if (light.attenuation.w > 0.0 && d > light.attenuation.w) {
+                    skip = true;
+                } else {
+                    lVec = select(vec3<f32>(0.0, 0.0, 1.0), delta / d, d > 1e-6);
+                    let denom = light.attenuation.x + light.attenuation.y * d + light.attenuation.z * d * d;
+                    atten = select(1.0, 1.0 / denom, denom > 1e-6);
+                    if (lType == 2u) {
+                        let rho = dot(lightDir, -lVec);
+                        let cosHalfTheta = light.spotAngles.x;
+                        let cosHalfPhi = light.spotAngles.y;
+                        if (rho <= cosHalfPhi) {
+                            skip = true;
+                        } else if (rho < cosHalfTheta) {
+                            let span = max(cosHalfTheta - cosHalfPhi, 1e-6);
+                            spot = pow(clamp((rho - cosHalfPhi) / span, 0.0, 1.0), max(light.spotAngles.z, 0.0));
+                        }
+                    }
+                }
+            }
+
+            if (!skip) {
+                let w = atten * spot;
+                lightAmbient += light.ambient * w;
+                if (hasNormal) {
+                    let nDotL = max(dot(camNormal, lVec), 0.0);
+                    if (nDotL > 0.0) {
+                        lightDiffuse += light.diffuse * (nDotL * w);
+                        if (specEnable) {
+                            let halfVec = safe_normalize(lVec + viewDir);
+                            let nDotH = max(dot(camNormal, halfVec), 0.0);
+                            if (nDotH > 0.0) {
+                                let sf = select(1.0, pow(nDotH, specPower), specPower > 0.0);
+                                lightSpecular += light.specular * (sf * w);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let shaded = matEmiss.rgb + matAmb.rgb * (u_vs.globalAmbient.rgb + lightAmbient.rgb) + matDiff.rgb * lightDiffuse.rgb;
+        outColor = clamp(vec4<f32>(shaded, matDiff.a), vec4<f32>(0.0), vec4<f32>(1.0));
+        if (specEnable) {
+            outSpecular = clamp(vec4<f32>(matSpec.rgb * lightSpecular.rgb, outSpecular.a), vec4<f32>(0.0), vec4<f32>(1.0));
+        }
+    }
+
+    var baseIn: FfpVertexInput;
+    baseIn.a_position = input.a_position;
+    baseIn.a_normal = input.a_normal;
+    baseIn.a_diffuse = input.a_diffuse;
+    baseIn.a_specular = input.a_specular;
+    baseIn.a_uv0 = input.a_uv0;
+    baseIn.a_uv1 = input.a_uv1;
+    baseIn.a_uv2 = input.a_uv2;
+    baseIn.a_uv3 = input.a_uv3;
+
+    var output: VertexOutput;
+    output.position = clipPos;
+    output.color = outColor;
+    output.uv0 = compute_stage_uv(baseIn, 0u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.x, u_vs.texTransformFlags.x, fvfFlags);
+    output.uv1 = compute_stage_uv(baseIn, 1u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.y, u_vs.texTransformFlags.y, fvfFlags);
+    output.uv2 = compute_stage_uv(baseIn, 2u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.z, u_vs.texTransformFlags.z, fvfFlags);
+    output.uv3 = compute_stage_uv(baseIn, 3u, preTransformed, cameraPos, camNormal, u_vs.texCoordIndex.w, u_vs.texTransformFlags.w, fvfFlags);
+    output.fog = fogFactor;
+    output.specular = outSpecular;
+    return output;
+}
+
+// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle expansion shader
+struct FfpBillboardInput {
+    @location(0) a_center: vec3<f32>,
+    @location(1) a_color: vec4<f32>,
+    @location(2) a_uvRect: vec4<f32>,
+    @location(3) a_axes: vec4<f32>,
+};
+
+@vertex
+fn vertex_ffp_billboard_main(@builtin(vertex_index) vid: u32, input: FfpBillboardInput) -> VertexOutput {
+    var corner = vec2<f32>(1.0, 1.0);
+    var uv = vec2<f32>(input.a_uvRect.z, input.a_uvRect.y);
+    if (vid == 0u || vid == 5u) {
+        corner = vec2<f32>(-1.0, 1.0);
+        uv = vec2<f32>(input.a_uvRect.x, input.a_uvRect.y);
+    } else if (vid == 1u) {
+        corner = vec2<f32>(-1.0, -1.0);
+        uv = vec2<f32>(input.a_uvRect.x, input.a_uvRect.w);
+    } else if (vid == 2u || vid == 3u) {
+        corner = vec2<f32>(1.0, -1.0);
+        uv = vec2<f32>(input.a_uvRect.z, input.a_uvRect.w);
+    }
+
+    let cameraPos = vec4<f32>(
+        input.a_center.x + corner.x * input.a_axes.x + corner.y * input.a_axes.z,
+        input.a_center.y + corner.x * input.a_axes.y + corner.y * input.a_axes.w,
+        input.a_center.z,
+        1.0);
+    var clipPos = u_vs.projection * cameraPos;
+
+    if (u_vs.viewport.z > 0.0 && u_vs.viewport.w > 0.0) {
+        clipPos.x += clipPos.w / u_vs.viewport.z;
+        clipPos.y -= clipPos.w / u_vs.viewport.w;
+    }
+
+    var fogFactor = 1.0;
+    if (u_vs.fogFlags.x != 0u) {
+        let dist = select(abs(cameraPos.z), length(cameraPos.xyz), u_vs.fogFlags.z != 0u);
+        let fogMode = u_vs.fogFlags.y;
+        if (fogMode == 3u) {
+            let fogStart = u_vs.fogParams.x;
+            let fogEnd = u_vs.fogParams.y;
+            if (fogEnd == fogStart) {
+                fogFactor = select(0.0, 1.0, dist <= fogEnd);
+            } else {
+                fogFactor = (fogEnd - dist) / (fogEnd - fogStart);
+            }
+        } else if (fogMode == 1u) {
+            fogFactor = exp(-u_vs.fogParams.z * dist);
+        } else if (fogMode == 2u) {
+            let dd = u_vs.fogParams.z * dist;
+            fogFactor = exp(-(dd * dd));
+        }
+        fogFactor = clamp(fogFactor, 0.0, 1.0);
+    }
+
+    var output: VertexOutput;
+    output.position = clipPos;
+    output.color = input.a_color.bgra;
+    output.uv0 = vec4<f32>(uv.x, uv.y, 0.0, 1.0);
+    output.uv1 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.uv2 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.uv3 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.fog = fogFactor;
+    output.specular = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    return output;
+}
 )";
 
 	WGPUShaderSourceWGSL ffpSource = WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -1458,6 +1717,13 @@ void WebGPUBackend::releaseUploadFrame(UploadFrame &frame)
 		wgpuBufferRelease(frame.vertexBuffer);
 		frame.vertexBuffer = nullptr;
 	}
+	if (frame.instanceBuffer)
+	{
+		wgpuBufferRelease(frame.instanceBuffer);
+		frame.instanceBuffer = nullptr;
+		frame.instanceCapacity = 0u;
+		frame.instanceOffset = 0u;
+	}
 }
 
 bool WebGPUBackend::prepareUploadFrame()
@@ -1502,6 +1768,7 @@ bool WebGPUBackend::prepareUploadFrame()
 	frame.lastCombinerOffset = 0u;
 	frame.lastBindingKey = {};
 	frame.lastBindGroup = nullptr;
+	frame.instanceOffset = 0u;
 	m_activeUploadFrame = m_nextUploadFrame;
 	return true;
 }
@@ -2390,15 +2657,20 @@ bool WebGPUBackend::updateBuffer(
 
 WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	const RHI::GfxPipelineState &state,
-	const RHI::GfxVertexLayout &layout)
+	const RHI::GfxVertexLayout &layout,
+	uint8_t instancingMode)
 {
 	uint64_t key = hashFnv1a64(&state, sizeof(state));
-	key = hashFnv1a64(&layout.stride, sizeof(layout.stride), key);
-	key = hashFnv1a64(&layout.preTransformed, sizeof(layout.preTransformed), key);
-	key = hashFnv1a64(&layout.attributeCount, sizeof(layout.attributeCount), key);
-	if (layout.attributeCount > 0u)
+	key = hashFnv1a64(&instancingMode, sizeof(instancingMode), key);
+	if (instancingMode != 2u)
 	{
-		key = hashFnv1a64(layout.attributes.data(), sizeof(RHI::GfxVertexAttribute) * layout.attributeCount, key);
+		key = hashFnv1a64(&layout.stride, sizeof(layout.stride), key);
+		key = hashFnv1a64(&layout.preTransformed, sizeof(layout.preTransformed), key);
+		key = hashFnv1a64(&layout.attributeCount, sizeof(layout.attributeCount), key);
+		if (layout.attributeCount > 0u)
+		{
+			key = hashFnv1a64(layout.attributes.data(), sizeof(RHI::GfxVertexAttribute) * layout.attributeCount, key);
+		}
 	}
 	key = hashFnv1a64(&m_activeColorFormat, sizeof(m_activeColorFormat), key);
 	key = hashFnv1a64(&m_activeHasDepth, sizeof(m_activeHasDepth), key);
@@ -2478,19 +2750,73 @@ WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 		++slot1Count;
 	}
 
-	std::array<WGPUVertexBufferLayout, 2> vbLayouts = { WGPU_VERTEX_BUFFER_LAYOUT_INIT, WGPU_VERTEX_BUFFER_LAYOUT_INIT };
-	vbLayouts[0].stepMode = WGPUVertexStepMode_Vertex;
-	vbLayouts[0].arrayStride = layout.stride;
-	vbLayouts[0].attributeCount = slot0Count;
-	vbLayouts[0].attributes = slot0Attrs.data();
-	uint32_t vbCount = 1u;
-	if (slot1Count > 0u)
+	std::array<WGPUVertexAttribute, 3> instAttrs = {};
+	std::array<WGPUVertexAttribute, 4> billboardAttrs = {};
+	std::array<WGPUVertexBufferLayout, 3> vbLayouts = {
+		WGPU_VERTEX_BUFFER_LAYOUT_INIT,
+		WGPU_VERTEX_BUFFER_LAYOUT_INIT,
+		WGPU_VERTEX_BUFFER_LAYOUT_INIT
+	};
+	uint32_t vbCount = 0u;
+	if (instancingMode == 2u)
 	{
-		vbLayouts[1].stepMode = WGPUVertexStepMode_Instance;
-		vbLayouts[1].arrayStride = 16u;
-		vbLayouts[1].attributeCount = slot1Count;
-		vbLayouts[1].attributes = slot1Attrs.data();
-		vbCount = 2u;
+		billboardAttrs[0] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[0].format = WGPUVertexFormat_Float32x3;
+		billboardAttrs[0].offset = 0u;
+		billboardAttrs[0].shaderLocation = 0u;
+
+		billboardAttrs[1] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[1].format = WGPUVertexFormat_Unorm8x4;
+		billboardAttrs[1].offset = 12u;
+		billboardAttrs[1].shaderLocation = 1u;
+
+		billboardAttrs[2] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[2].format = WGPUVertexFormat_Float32x4;
+		billboardAttrs[2].offset = 16u;
+		billboardAttrs[2].shaderLocation = 2u;
+
+		billboardAttrs[3] = WGPU_VERTEX_ATTRIBUTE_INIT;
+		billboardAttrs[3].format = WGPUVertexFormat_Float32x4;
+		billboardAttrs[3].offset = 32u;
+		billboardAttrs[3].shaderLocation = 3u;
+
+		vbLayouts[0].stepMode = WGPUVertexStepMode_Instance;
+		vbLayouts[0].arrayStride = sizeof(RHI::GfxBillboardInstanceData);
+		vbLayouts[0].attributeCount = 4u;
+		vbLayouts[0].attributes = billboardAttrs.data();
+		vbCount = 1u;
+	}
+	else
+	{
+		vbLayouts[0].stepMode = WGPUVertexStepMode_Vertex;
+		vbLayouts[0].arrayStride = layout.stride;
+		vbLayouts[0].attributeCount = slot0Count;
+		vbLayouts[0].attributes = slot0Attrs.data();
+		vbCount = 1u;
+		if (slot1Count > 0u)
+		{
+			// Stride 0 keeps dummy buffer valid across multi-instance draws under WebGPU validation.
+			vbLayouts[1].stepMode = WGPUVertexStepMode_Instance;
+			vbLayouts[1].arrayStride = 0u;
+			vbLayouts[1].attributeCount = slot1Count;
+			vbLayouts[1].attributes = slot1Attrs.data();
+			vbCount = 2u;
+		}
+		if (instancingMode == 1u)
+		{
+			for (uint32_t r = 0u; r < 3u; ++r)
+			{
+				instAttrs[r] = WGPU_VERTEX_ATTRIBUTE_INIT;
+				instAttrs[r].format = WGPUVertexFormat_Float32x4;
+				instAttrs[r].offset = r * 16u;
+				instAttrs[r].shaderLocation = 8u + r;
+			}
+			vbLayouts[vbCount].stepMode = WGPUVertexStepMode_Instance;
+			vbLayouts[vbCount].arrayStride = sizeof(RHI::GfxRigidInstanceData);
+			vbLayouts[vbCount].attributeCount = 3u;
+			vbLayouts[vbCount].attributes = instAttrs.data();
+			++vbCount;
+		}
 	}
 
 	WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
@@ -2531,7 +2857,10 @@ WGPURenderPipeline WebGPUBackend::getOrCreateFfpPipeline(
 	WGPURenderPipelineDescriptor descriptor = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
 	descriptor.layout = m_ffpPipelineLayout;
 	descriptor.vertex.module = m_ffpShader;
-	descriptor.vertex.entryPoint = makeStringView("vertex_ffp_main");
+	const char *vsEntry = "vertex_ffp_main";
+	if (instancingMode == 1u) vsEntry = "vertex_ffp_instanced_main";
+	else if (instancingMode == 2u) vsEntry = "vertex_ffp_billboard_main";
+	descriptor.vertex.entryPoint = makeStringView(vsEntry);
 	descriptor.vertex.bufferCount = vbCount;
 	descriptor.vertex.buffers = vbLayouts.data();
 	descriptor.primitive.topology = topology;
@@ -2585,6 +2914,44 @@ uint32_t WebGPUBackend::appendVertexUniforms(
 	return static_cast<uint32_t>(offset);
 }
 
+uint32_t WebGPUBackend::appendInstanceBytes(
+	UploadFrame &frame,
+	const void *data,
+	uint32_t bytes)
+{
+	const uint32_t offset = (frame.instanceOffset + 15u) & ~15u;
+	if (!frame.instanceBuffer || offset + bytes > frame.instanceCapacity)
+	{
+		if (frame.instanceBuffer)
+		{
+			frame.retiredBuffers.push_back({ frame.instanceBuffer, frame.instanceCapacity, false });
+			frame.instanceBuffer = nullptr;
+		}
+		uint32_t newCap = frame.instanceCapacity ? frame.instanceCapacity * 2u : (64u * 1024u);
+		while (newCap < bytes)
+		{
+			newCap *= 2u;
+		}
+		WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+		desc.size = newCap;
+		desc.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
+		frame.instanceBuffer = wgpuDeviceCreateBuffer(m_context.device(), &desc);
+		if (!frame.instanceBuffer)
+		{
+			frame.instanceCapacity = 0u;
+			frame.instanceOffset = 0u;
+			return UINT32_MAX;
+		}
+		frame.instanceCapacity = newCap;
+		frame.instanceOffset = bytes;
+		wgpuQueueWriteBuffer(m_context.queue(), frame.instanceBuffer, 0u, data, bytes);
+		return 0u;
+	}
+	wgpuQueueWriteBuffer(m_context.queue(), frame.instanceBuffer, offset, data, bytes);
+	frame.instanceOffset = offset + bytes;
+	return offset;
+}
+
 bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 {
 	if (!m_pass || draw.vertexShader != RHI::kInvalidVertexShader)
@@ -2609,7 +2976,8 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		return false;
 	}
 
-	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, draw.vertexLayout);
+	const bool instanced = (draw.instanceData != nullptr && draw.instanceCount > 1u);
+	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, draw.vertexLayout, instanced ? 1u : 0u);
 	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(draw.bindings);
 	if (!renderPipeline || !resolvedBindings.group)
 	{
@@ -2617,6 +2985,17 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 	}
 
 	UploadFrame &frame = m_uploadFrames[m_activeUploadFrame];
+	uint32_t instOffset = 0u;
+	uint32_t instBytes = 0u;
+	if (instanced)
+	{
+		instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxRigidInstanceData));
+		instOffset = appendInstanceBytes(frame, draw.instanceData, instBytes);
+		if (instOffset == UINT32_MAX || !frame.instanceBuffer)
+		{
+			return false;
+		}
+	}
 	const uint32_t fvfFlags = buildFvfFlagsForLayout(draw.vertexLayout);
 	if (!draw.vertexUniforms)
 	{
@@ -2682,7 +3061,17 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 		wgpuRenderPassEncoderSetVertexBuffer(m_pass, 1, m_dummyVertexBuffer, 0, 16);
 		m_boundDummyVb1 = true;
 	}
+	if (instanced)
+	{
+		const uint32_t instSlot = (providedMask != 0xffu) ? 2u : 1u;
+		wgpuRenderPassEncoderSetVertexBuffer(m_pass, instSlot, frame.instanceBuffer, instOffset, instBytes);
+		if (instSlot == 1u)
+		{
+			m_boundDummyVb1 = false;
+		}
+	}
 
+	const uint32_t instanceCount = instanced ? draw.instanceCount : 1u;
 	if (ibRes)
 	{
 		const uint32_t indexStride = (draw.indexFormat == RHI::GfxIndexFormat::UInt32) ? 4u : 2u;
@@ -2702,12 +3091,75 @@ bool WebGPUBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw)
 			m_boundIbOffset = 0u;
 			m_boundIbSize = ibRes->sizeBytes;
 		}
-		wgpuRenderPassEncoderDrawIndexed(m_pass, draw.indexCount, 1, draw.indexStart, draw.baseVertex, 0);
+		wgpuRenderPassEncoderDrawIndexed(m_pass, draw.indexCount, instanceCount, draw.indexStart, draw.baseVertex, 0);
 	}
 	else
 	{
-		wgpuRenderPassEncoderDraw(m_pass, draw.vertexCount, 1, 0, 0);
+		wgpuRenderPassEncoderDraw(m_pass, draw.vertexCount, instanceCount, 0, 0);
 	}
+	return true;
+}
+
+bool WebGPUBackend::drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw)
+{
+	if (!m_pass || !draw.instances || draw.instanceCount == 0u || !draw.vertexUniforms)
+	{
+		return false;
+	}
+
+	RHI::GfxVertexLayout dummyLayout;
+	WGPURenderPipeline renderPipeline = getOrCreateFfpPipeline(draw.pipeline, dummyLayout, 2u);
+	const DrawBindingsResult resolvedBindings = getOrCreateBindGroup(draw.bindings);
+	if (!renderPipeline || !resolvedBindings.group)
+	{
+		return false;
+	}
+
+	UploadFrame &frame = m_uploadFrames[m_activeUploadFrame];
+	const uint32_t instBytes = draw.instanceCount * static_cast<uint32_t>(sizeof(RHI::GfxBillboardInstanceData));
+	const uint32_t instOffset = appendInstanceBytes(frame, draw.instances, instBytes);
+	if (instOffset == UINT32_MAX || !frame.instanceBuffer)
+	{
+		return false;
+	}
+
+	constexpr uint32_t kBillboardFvfFlags = 4u; // HasDiffuse
+	const uint32_t vsOffset = appendVertexUniforms(frame, *draw.vertexUniforms, kBillboardFvfFlags);
+	if (vsOffset == UINT32_MAX || !frame.vertexUniformBindGroup)
+	{
+		return false;
+	}
+
+	if (m_boundPipeline != renderPipeline)
+	{
+		wgpuRenderPassEncoderSetPipeline(m_pass, renderPipeline);
+		m_boundPipeline = renderPipeline;
+	}
+	const uint32_t stencilRef = draw.pipeline.stencilRef & 0xffU;
+	if (m_boundStencilRef != stencilRef)
+	{
+		wgpuRenderPassEncoderSetStencilReference(m_pass, stencilRef);
+		m_boundStencilRef = stencilRef;
+	}
+	if (m_boundBindGroup0 != resolvedBindings.group || m_boundBindGroup0Offset != resolvedBindings.uniformOffset)
+	{
+		wgpuRenderPassEncoderSetBindGroup(m_pass, 0, resolvedBindings.group, 1, &resolvedBindings.uniformOffset);
+		m_boundBindGroup0 = resolvedBindings.group;
+		m_boundBindGroup0Offset = resolvedBindings.uniformOffset;
+	}
+	if (m_boundBindGroup1 != frame.vertexUniformBindGroup || m_boundBindGroup1Offset != vsOffset)
+	{
+		wgpuRenderPassEncoderSetBindGroup(m_pass, 1, frame.vertexUniformBindGroup, 1, &vsOffset);
+		m_boundBindGroup1 = frame.vertexUniformBindGroup;
+		m_boundBindGroup1Offset = vsOffset;
+	}
+
+	wgpuRenderPassEncoderSetVertexBuffer(m_pass, 0, frame.instanceBuffer, instOffset, instBytes);
+	m_boundVb0 = nullptr;
+	m_boundVb0Offset = 0u;
+	m_boundVb0Size = 0u;
+
+	wgpuRenderPassEncoderDraw(m_pass, 6u, draw.instanceCount, 0u, 0u);
 	return true;
 }
 

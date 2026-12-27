@@ -78,6 +78,12 @@ struct Snapshot
 	uint64_t postProcNs = 0u;
 	uint64_t sortingNs = 0u;
 	uint64_t ui2dNs = 0u;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.1 hardware rigid instancing counters
+	uint64_t instancedDraws = 0u;
+	uint64_t instancedInstances = 0u;
+	// GeneralsX @performance Mr. Meeseeks 26/12/2026 Wave 6.3 GPU billboard particle counters
+	uint64_t billboardDraws = 0u;
+	uint64_t billboardInstances = 0u;
 	double avgFrameMs = 0.0;
 	double p95FrameMs = 0.0;
 	double maxFrameMs = 0.0;
@@ -146,6 +152,9 @@ void addWaterNs(uint64_t ns);
 void addPostProcNs(uint64_t ns);
 void addSortingNs(uint64_t ns);
 void addUi2dNs(uint64_t ns);
+
+void addInstancedDraw(uint64_t instanceCount);
+void addBillboardDraw(uint64_t instanceCount);
 
 void endFrame(uint64_t frameDurationUs);
 Snapshot getCurrentWindowSnapshot();

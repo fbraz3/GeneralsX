@@ -25,6 +25,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "GraphicsDriver/Common/D3D8Frontend.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 
 #include "GraphicsDriver/Common/D3D8FormatUtils.h"
 #include "GraphicsDriver/Common/D3D8ShaderIR.h"
@@ -37,6 +38,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -644,6 +646,19 @@ public:
 
 	RHI::IGfxBackend *backend() const { return m_backend; }
 	const RHI::GfxAdapterInfo &adapterInfo() const;
+	bool supportsGpuInstancing() const;
+	bool drawIndexedInstanced(
+		D3DPRIMITIVETYPE type,
+		UINT minIndex,
+		UINT vertexCount,
+		UINT startIndex,
+		UINT primitiveCount,
+		const RHI::GfxRigidInstanceData *instances,
+		UINT instanceCount);
+	bool supportsGpuBillboardInstancing() const;
+	bool drawBillboardsInstanced(
+		const RHI::GfxBillboardInstanceData *instances,
+		UINT instanceCount);
 	void queueDirtyTexture(D3D8Texture *texture);
 	void untrackDirtyTexture(D3D8Texture *texture);
 	std::vector<uint8_t> &scratchRgba() { return m_scratchRgba; }
@@ -687,7 +702,9 @@ private:
 		uint32_t indexStart,
 		uint32_t indexCount,
 		int32_t baseVertex,
-		bool &outHandled);
+		bool &outHandled,
+		const RHI::GfxRigidInstanceData *instanceData = nullptr,
+		uint32_t instanceCount = 1u);
 	RHI::GfxSwapchainDesc buildSwapchainDesc(const D3DPRESENT_PARAMETERS &params, HWND window) const;
 	HRESULT ensurePass(DWORD clearFlags, D3DCOLOR color, float depth, DWORD stencil, DWORD rectCount = 0, const D3DRECT *rects = nullptr);
 	HRESULT draw(D3DPRIMITIVETYPE type, const void *vertexData, UINT vertexCount, UINT stride, const void *indexData, D3DFORMAT indexFormat, UINT indexCount, UINT baseVertex);
@@ -800,6 +817,8 @@ private:
 	bool m_inRenderPass = false;
 	std::vector<D3D8Texture *> m_dirtyTextures;
 	std::vector<uint8_t> m_scratchRgba;
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Scratch buffer for CPU-premultiplied worldView instance matrices.
+	std::vector<RHI::GfxRigidInstanceData> m_stagedInstancedWorldViews;
 };
 
 class D3D8Direct3D final : public IDirect3D8
@@ -837,6 +856,13 @@ private:
 // ============================================================================
 // D3D8Device implementation
 // ============================================================================
+
+static_assert(sizeof(RigidInstanceMatrix) == sizeof(RHI::GfxRigidInstanceData),
+	"RigidInstanceMatrix and GfxRigidInstanceData must match in size");
+static_assert(offsetof(RigidInstanceMatrix, row0) == offsetof(RHI::GfxRigidInstanceData, row0) &&
+	offsetof(RigidInstanceMatrix, row1) == offsetof(RHI::GfxRigidInstanceData, row1) &&
+	offsetof(RigidInstanceMatrix, row2) == offsetof(RHI::GfxRigidInstanceData, row2),
+	"RigidInstanceMatrix and GfxRigidInstanceData field offsets must match");
 
 D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3DPRESENT_PARAMETERS &parameters) :
 	m_parent(parent),
@@ -928,10 +954,46 @@ D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3
 		stage[D3DTSS_ALPHAARG2] = D3DTA_DIFFUSE;
 		stage[D3DTSS_ALPHAARG0] = D3DTA_CURRENT;
 	}
+	InstancedDrawHook hook;
+	hook.deviceToken = static_cast<IDirect3DDevice8 *>(this);
+	hook.supportsGpuInstancing = [](void *token) -> bool {
+		return static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token))->supportsGpuInstancing();
+	};
+	hook.drawIndexedInstanced = [](
+		void *token,
+		uint32_t primitiveType,
+		uint32_t minVertexIndex,
+		uint32_t numVertices,
+		uint32_t startIndex,
+		uint32_t primCount,
+		const RigidInstanceMatrix *instances,
+		uint32_t instanceCount) -> bool {
+		return static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token))->drawIndexedInstanced(
+			static_cast<D3DPRIMITIVETYPE>(primitiveType),
+			minVertexIndex,
+			numVertices,
+			startIndex,
+			primCount,
+			reinterpret_cast<const RHI::GfxRigidInstanceData *>(instances),
+			instanceCount);
+	};
+	hook.supportsGpuBillboardInstancing = [](void *token) -> bool {
+		return static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token))->supportsGpuBillboardInstancing();
+	};
+	hook.drawBillboardsInstanced = [](
+		void *token,
+		const BillboardInstance *instances,
+		uint32_t instanceCount) -> bool {
+		return static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token))->drawBillboardsInstanced(
+			reinterpret_cast<const RHI::GfxBillboardInstanceData *>(instances),
+			instanceCount);
+	};
+	registerInstancedDrawHook(hook);
 }
 
 D3D8Device::~D3D8Device()
 {
+	unregisterInstancedDrawHook(static_cast<IDirect3DDevice8 *>(this));
 	// Release all held COM resources BEFORE destroying the backend device so
 	// every texture/surface releases its TextureHandle while the backend is live.
 	for (D3D8Texture *dirtyTex : m_dirtyTextures)
@@ -3505,7 +3567,9 @@ HRESULT D3D8Device::tryDrawGpuBuffers(
 	uint32_t indexStart,
 	uint32_t indexCount,
 	int32_t baseVertex,
-	bool &outHandled)
+	bool &outHandled,
+	const RHI::GfxRigidInstanceData *instanceData,
+	uint32_t instanceCount)
 {
 	outHandled = false;
 	if (!m_parent->adapterInfo().supportsGpuFixedFunction || vbHandle == RHI::kInvalidBuffer || stride == 0u)
@@ -3572,9 +3636,160 @@ HRESULT D3D8Device::tryDrawGpuBuffers(
 	drawDesc.indexStart = indexStart;
 	drawDesc.indexCount = indexCount;
 	drawDesc.baseVertex = baseVertex;
+	drawDesc.instanceData = instanceData;
+	drawDesc.instanceCount = instanceCount > 0u ? instanceCount : 1u;
 	outHandled = true;
 	GeneralsX::Diagnostics::PerfStats::incDrawCall();
-	return m_backend->drawGpuBuffers(drawDesc) ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+	const bool ok = m_backend->drawGpuBuffers(drawDesc);
+	if (ok && drawDesc.instanceData != nullptr && drawDesc.instanceCount > 1u)
+	{
+		GeneralsX::Diagnostics::PerfStats::addInstancedDraw(drawDesc.instanceCount);
+	}
+	return ok ? D3D_OK : D3DERR_DRIVERINTERNALERROR;
+}
+
+bool D3D8Device::supportsGpuInstancing() const
+{
+	const RHI::GfxAdapterInfo &info = m_parent->adapterInfo();
+	return info.supportsGpuFixedFunction && info.supportsGpuInstancing;
+}
+
+bool D3D8Device::drawIndexedInstanced(
+	D3DPRIMITIVETYPE type,
+	UINT minIndex,
+	UINT vertexCount,
+	UINT startIndex,
+	UINT primitiveCount,
+	const RHI::GfxRigidInstanceData *instances,
+	UINT instanceCount)
+{
+	if (!supportsGpuInstancing() ||
+		!instances ||
+		instanceCount < 2u ||
+		!m_vertexBuffer ||
+		!m_indexBuffer ||
+		!m_vertexStride ||
+		primitiveCount == 0u ||
+		(type != D3DPT_TRIANGLELIST && type != D3DPT_TRIANGLESTRIP))
+	{
+		return false;
+	}
+	if (!m_vertexShaders.empty() && m_vertexShaders.find(m_vertexShader) != m_vertexShaders.end())
+	{
+		return false;
+	}
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Clip planes require world-space positions; fall back to ffp_vs.
+	if (m_renderStates[D3DRS_CLIPPLANEENABLE] != 0u)
+	{
+		return false;
+	}
+	const D3DMATRIX &viewMatrix = m_standardTransforms[1];
+	if (viewMatrix.m[0][3] != 0.0f ||
+		viewMatrix.m[1][3] != 0.0f ||
+		viewMatrix.m[2][3] != 0.0f ||
+		viewMatrix.m[3][3] != 1.0f)
+	{
+		return false;
+	}
+
+	const UINT indexCount = vertexCountFor(type, primitiveCount);
+	const UINT indexSize = m_indexBuffer->format() == D3DFMT_INDEX32 ? 4u : 2u;
+	const size_t indexOffset = static_cast<size_t>(startIndex) * indexSize;
+	const size_t vertexOffset = static_cast<size_t>(m_baseVertex + minIndex) * m_vertexStride;
+	if (indexOffset + static_cast<size_t>(indexCount) * indexSize > m_indexBuffer->size() ||
+		vertexOffset + static_cast<size_t>(vertexCount) * m_vertexStride > m_vertexBuffer->size())
+	{
+		return false;
+	}
+
+	const RHI::BufferHandle vbHandle = m_vertexBuffer->ensureGpuBuffer();
+	const RHI::BufferHandle ibHandle = m_indexBuffer->ensureGpuBuffer();
+	if (vbHandle == RHI::kInvalidBuffer || ibHandle == RHI::kInvalidBuffer)
+	{
+		return false;
+	}
+
+	// GeneralsX @bugfix Mr. Meeseeks 26/12/2026 Premultiply each instance world matrix with view using multiplyMatrices()
+	// so ffp_instanced_vs executes the exact same worldView * localPos + projection * cameraPos math as ffp_vs.
+	m_stagedInstancedWorldViews.resize(instanceCount);
+	for (UINT i = 0u; i < instanceCount; ++i)
+	{
+		D3DMATRIX instWorld;
+		instWorld.m[0][0] = instances[i].row0[0]; instWorld.m[0][1] = instances[i].row1[0]; instWorld.m[0][2] = instances[i].row2[0]; instWorld.m[0][3] = 0.0f;
+		instWorld.m[1][0] = instances[i].row0[1]; instWorld.m[1][1] = instances[i].row1[1]; instWorld.m[1][2] = instances[i].row2[1]; instWorld.m[1][3] = 0.0f;
+		instWorld.m[2][0] = instances[i].row0[2]; instWorld.m[2][1] = instances[i].row1[2]; instWorld.m[2][2] = instances[i].row2[2]; instWorld.m[2][3] = 0.0f;
+		instWorld.m[3][0] = instances[i].row0[3]; instWorld.m[3][1] = instances[i].row1[3]; instWorld.m[3][2] = instances[i].row2[3]; instWorld.m[3][3] = 1.0f;
+		const D3DMATRIX instWorldView = multiplyMatrices(instWorld, viewMatrix);
+		RHI::GfxRigidInstanceData &dst = m_stagedInstancedWorldViews[i];
+		dst.row0[0] = instWorldView.m[0][0]; dst.row0[1] = instWorldView.m[1][0]; dst.row0[2] = instWorldView.m[2][0]; dst.row0[3] = instWorldView.m[3][0];
+		dst.row1[0] = instWorldView.m[0][1]; dst.row1[1] = instWorldView.m[1][1]; dst.row1[2] = instWorldView.m[2][1]; dst.row1[3] = instWorldView.m[3][1];
+		dst.row2[0] = instWorldView.m[0][2]; dst.row2[1] = instWorldView.m[1][2]; dst.row2[2] = instWorldView.m[2][2]; dst.row2[3] = instWorldView.m[3][2];
+	}
+
+	const RHI::GfxIndexFormat idxFmt = (m_indexBuffer->format() == D3DFMT_INDEX32)
+		? RHI::GfxIndexFormat::UInt32
+		: RHI::GfxIndexFormat::UInt16;
+	bool handled = false;
+	const HRESULT hr = tryDrawGpuBuffers(
+		type,
+		m_vertexStride,
+		vbHandle,
+		0u,
+		vertexCount,
+		ibHandle,
+		idxFmt,
+		startIndex,
+		indexCount,
+		static_cast<int32_t>(m_baseVertex),
+		handled,
+		m_stagedInstancedWorldViews.data(),
+		instanceCount);
+	return handled && SUCCEEDED(hr);
+}
+
+bool D3D8Device::supportsGpuBillboardInstancing() const
+{
+	const RHI::GfxAdapterInfo &info = m_parent->adapterInfo();
+	return info.supportsGpuFixedFunction && info.supportsGpuBillboardInstancing;
+}
+
+bool D3D8Device::drawBillboardsInstanced(
+	const RHI::GfxBillboardInstanceData *instances,
+	UINT instanceCount)
+{
+	if (!supportsGpuBillboardInstancing() ||
+		!instances ||
+		instanceCount == 0u)
+	{
+		return false;
+	}
+	if (!m_vertexShaders.empty() && m_vertexShaders.find(m_vertexShader) != m_vertexShaders.end())
+	{
+		return false;
+	}
+	if (m_textureStates[0][D3DTSS_TEXCOORDINDEX] != 0u ||
+		(m_textureStates[0][D3DTSS_TEXTURETRANSFORMFLAGS] & 0xffu) != 0u)
+	{
+		return false;
+	}
+	if (FAILED(ensurePass(0, 0, 1.0f, 0)))
+	{
+		return false;
+	}
+
+	RHI::GfxBillboardDrawDesc drawDesc;
+	drawDesc.pipeline = buildPipelineState(D3DPT_TRIANGLELIST, true);
+	drawDesc.bindings = buildDrawBindings();
+	drawDesc.vertexUniforms = &getVertexUniforms();
+	drawDesc.instances = instances;
+	drawDesc.instanceCount = instanceCount;
+	GeneralsX::Diagnostics::PerfStats::incDrawCall();
+	const bool ok = m_backend->drawGpuBillboards(drawDesc);
+	if (ok)
+	{
+		GeneralsX::Diagnostics::PerfStats::addBillboardDraw(instanceCount);
+	}
+	return ok;
 }
 
 RHI::GfxCanonicalVertex D3D8Device::convertVertex(const uint8_t *source, UINT stride) const
