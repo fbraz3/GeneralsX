@@ -5296,7 +5296,11 @@ bool VulkanBackend::readbackTexture(
 		m_impl->destroyBufferAlloc(staging);
 		return false;
 	}
-	m_impl->vk.vkWaitForFences(m_impl->device, 1u, &m_impl->uploadFence, VK_TRUE, UINT64_MAX);
+	if (m_impl->vk.vkWaitForFences(m_impl->device, 1u, &m_impl->uploadFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+	{
+		m_impl->destroyBufferAlloc(staging);
+		return false;
+	}
 	m_impl->vk.vkResetFences(m_impl->device, 1u, &m_impl->uploadFence);
 
 	const bool isBgra = (srcFmt == VK_FORMAT_B8G8R8A8_UNORM);
