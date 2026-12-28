@@ -78,6 +78,8 @@ if(SAGE_USE_SDL3)
             # Browser cursor decoding uses SDL_image's built-in formats.
         elseif(WIN32)
             # Windows SDL3_image uses native Windows Imaging Component (WIC) — no external libpng required.
+        elseif(APPLE AND SAGE_SDL3_IMAGE_BUILTIN)
+            # GeneralsX @build bulle21 28/12/2026 Intel Macs use the built-in STB backend, no external libpng required.
         elseif(NOT APPLE)
             # Find system shared libpng, bypassing vcpkg's static .a.
             # SDL3_image requires a shared .so but vcpkg only provides static libpng16.a.
@@ -142,7 +144,7 @@ if(SAGE_USE_SDL3)
             set(SDLIMAGE_WEBP OFF CACHE BOOL "Disable WebP" FORCE)
             set(SDLIMAGE_AVIF OFF CACHE BOOL "Disable AVIF" FORCE)
             set(SDLIMAGE_XCUR OFF CACHE BOOL "Disable X cursor" FORCE)
-        elseif(WIN32)
+        elseif(WIN32 OR (APPLE AND SAGE_SDL3_IMAGE_BUILTIN))
             # GeneralsX @feature fbraz 26/11/2026 Use built-in STB backend + ICO/CUR/BMP decoders on Windows (no external image DLLs)
             set(SDLIMAGE_DEPS_SHARED OFF CACHE BOOL "Disable external shared image deps on Windows" FORCE)
             set(SDLIMAGE_BACKEND_WIC OFF CACHE BOOL "Disable WIC backend (avoid conflict with STB)" FORCE)

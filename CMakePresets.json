@@ -322,6 +322,36 @@
             "description": "Phase 5 macOS port: arm64 native (Apple Silicon) with MoltenVK for graphics, SDL3 for windowing, MiniAudio for audio."
         },
         {
+            "name": "macos-intel",
+            "displayName": "macOS (Metal + SDL3 + MiniAudio) x86_64 Native",
+            "inherits": "macos-vulkan",
+            "hidden": false,
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_OSX_ARCHITECTURES": "x86_64",
+                "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0",
+                "CMAKE_CXX_FLAGS": "-include \"${sourceDir}/cmake/compat/apple_bit_cast.h\"",
+                "CMAKE_IGNORE_PREFIX_PATH": "/usr/local;/opt/local",
+                "VCPKG_TARGET_TRIPLET": "x64-osx",
+                "VCPKG_HOST_TRIPLET": "x64-osx",
+                "SAGE_USE_MOLTENVK": "OFF",
+                "SAGE_GFX_DXVK": "OFF",
+                "SAGE_GFX_VULKAN": "OFF",
+                "SAGE_GFX_METAL": "ON",
+                "SAGE_GFX_OPENGL": "ON",
+                "SAGE_UPDATE_CHECK": "OFF",
+                "RTS_BUILD_GENERALS": "OFF",
+                "SAGE_USE_GAMESPY": "OFF",
+                "SAGE_USE_NGMP": "OFF",
+                "SAGE_SDL3_IMAGE_BUILTIN": "ON",
+                "SDLIMAGE_BACKEND_IMAGEIO": "OFF"
+            },
+            "environment": {
+                "PKG_CONFIG_PATH": ""
+            },
+            "description": "macOS x86_64 native (Intel Macs, macOS 11 or later) with Metal for graphics, SDL3 for windowing, MiniAudio for audio. Zero Hour only. No DXVK/MoltenVK, no online multiplayer and no LAN direct connect."
+        },
+        {
             "name": "macos-profile",
             "displayName": "macOS arm64 Tracy Profile",
             "inherits": "macos-vulkan",

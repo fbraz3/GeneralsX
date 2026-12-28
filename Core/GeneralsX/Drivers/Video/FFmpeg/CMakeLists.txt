@@ -11,6 +11,11 @@ if(RTS_BUILD_OPTION_FFMPEG)
     else()
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)
+        if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+            # GeneralsX @build bulle21 28/12/2026 Static FFmpeg already lists its frameworks in INTERFACE_LINK_LIBRARIES.
+            # CMake deduplicates the repeated "-framework" in INTERFACE_LINK_OPTIONS and breaks the link line.
+            set_property(TARGET PkgConfig::FFMPEG PROPERTY INTERFACE_LINK_OPTIONS "")
+        endif()
         set(_FFMPEG_TARGET_OR_LIBS PkgConfig::FFMPEG)
     endif()
 

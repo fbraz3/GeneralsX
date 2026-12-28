@@ -115,6 +115,8 @@ static const char *qmperPlayerGadgetsToHide[] =
 	nullptr
 };
 
+// GeneralsX @build bulle21 28/12/2026 TheGameSpyGame and the online menus are not built without GameSpy/NGMP.
+#if defined(SAGE_USE_GAMESPY) || defined(SAGE_USE_NGMP)
 static void showGameSpyGameOptionsUnderlyingGUIElements( Bool show )
 {
 	ShowUnderlyingGUIElements( show, layoutFilename, parentName, gadgetsToHide, perPlayerGadgetsToHide );
@@ -124,6 +126,7 @@ static void showGameSpyQMUnderlyingGUIElements( Bool show )
 {
 	ShowUnderlyingGUIElements( show, qmlayoutFilename, qmparentName, qmgadgetsToHide, qmperPlayerGadgetsToHide );
 }
+#endif
 
 static void InitEstablishConnectionsDialog() {
 	buttonQuitID = TheNameKeyGenerator->nameToKey( "EstablishConnectionsScreen.wnd:ButtonQuit" );
@@ -137,6 +140,7 @@ void ShowEstablishConnectionsWindow() {
 	}
 	establishConnectionsLayout->hide(FALSE);
 	TheWindowManager->winSetFocus(establishConnectionsLayout->getFirstWindow());
+#if defined(SAGE_USE_GAMESPY) || defined(SAGE_USE_NGMP)
 	if (!TheGameSpyGame->isQMGame())
 	{
 		showGameSpyGameOptionsUnderlyingGUIElements(FALSE);
@@ -145,6 +149,7 @@ void ShowEstablishConnectionsWindow() {
 	{
 		showGameSpyQMUnderlyingGUIElements(FALSE);
 	}
+#endif
 }
 
 void HideEstablishConnectionsWindow() {
@@ -159,6 +164,7 @@ void HideEstablishConnectionsWindow() {
 	establishConnectionsLayout->destroyWindows();
 	deleteInstance(establishConnectionsLayout);
 	establishConnectionsLayout = nullptr;
+#if defined(SAGE_USE_GAMESPY) || defined(SAGE_USE_NGMP)
 	if (!TheGameSpyGame->isQMGame())
 	{
 		showGameSpyGameOptionsUnderlyingGUIElements(TRUE);
@@ -167,6 +173,7 @@ void HideEstablishConnectionsWindow() {
 	{
 		showGameSpyQMUnderlyingGUIElements(TRUE);
 	}
+#endif
 }
 
 WindowMsgHandledType EstablishConnectionsControlInput(GameWindow *window, UnsignedInt msg,
