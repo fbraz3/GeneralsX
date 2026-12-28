@@ -632,7 +632,14 @@ void SDL3Mouse::releaseCapture(void)
 
 	SDL_CaptureMouse(false);
 	if (m_Window) {
-		SDL_SetWindowMouseGrab(m_Window, false);
+		// GeneralsX @bugfix fbraz3 27/12/2026 Preserve mouse grab when SagePatch Scroll Lock is active.
+		const bool keepGrab = SDL_GetBooleanProperty(
+			SDL_GetWindowProperties(m_Window),
+			"generalsx.sagepatch.cursor_locked",
+			false);
+		if (!keepGrab) {
+			SDL_SetWindowMouseGrab(m_Window, false);
+		}
 	}
 
 	m_IsCaptured = false;
