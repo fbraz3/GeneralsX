@@ -30,6 +30,7 @@
 
 #include "GameNetwork/udp.h"
 #include "GameNetwork/NetworkDefs.h"
+#include <optional>
 
 /**
  * The transport layer handles the UDP socket for the game, and will packetize and
@@ -87,9 +88,10 @@ protected:
 
 	// Queue metadata only. Zero lets the OS choose the source, as for discovery and gameplay.
 	UnsignedInt m_outSourceIP[MAX_MESSAGES]{};
-	// GeneralsX @bugfix Captain97r 27/12/2026 Limit retries for lobby datagrams tied to a specific local address.
-	static constexpr UnsignedByte maxSourceSendAttempts = 3;
-	UnsignedByte m_sourceSendFailures[MAX_MESSAGES]{};
+	// GeneralsX @bugfix Captain97r 28/12/2026 Give a failed room datagram the same retry window even during forced sends.
+	static constexpr UnsignedInt sourceRetryWindowMs = 500;
+	std::optional<UnsignedInt> m_sourceFailedAt[MAX_MESSAGES];
+	Bool sendQueued(UnsignedInt now);
 
 	// Latency insertion and packet loss
 	Bool m_useLatency;

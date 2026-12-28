@@ -781,7 +781,9 @@ void LANAPI::update()
 	LANGameInfo *game = m_games;
 	while (game)
 	{
-		if (game != m_currentGame && game->getLastHeard() + s_resendDelta*2 < now)
+		// GeneralsX @bugfix Captain97r 28/12/2026 Keep the requested room until the join completes or times out.
+		const Bool pendingJoin = m_pendingAction == ACT_JOIN && game->getHostIP() == m_joinHost && game->getName() == m_joinName;
+		if (game != m_currentGame && !pendingJoin && game->getLastHeard() + s_resendDelta*2 < now)
 		{
 			// He's gone!
 			// GeneralsX @build GitHubCopilot 12/04/2026 Trace lobby-game pruning to verify whether hosts disappear due to hearbeat expiry.

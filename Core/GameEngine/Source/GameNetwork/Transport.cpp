@@ -204,7 +204,14 @@ Bool Transport::update()
 	return retval;
 }
 
-Bool Transport::doSend() {
+Bool Transport::doSend()
+{
+	return sendQueued(timeGetTime());
+}
+
+// GeneralsX @bugfix Captain97r 28/12/2026 Use one clock sample for retries and statistics across the send queue.
+Bool Transport::sendQueued(UnsignedInt now)
+{
 	if (!m_udpsock)
 	{
 		DEBUG_LOG(("Transport::doSend() - m_udpSock is null!"));
@@ -214,7 +221,6 @@ Bool Transport::doSend() {
 	Bool retval = TRUE;
 
 	// Statistics gathering
-	UnsignedInt now = timeGetTime();
 	if (m_lastSecond + 1000 < now)
 	{
 		m_lastSecond = now;
@@ -232,6 +238,14 @@ Bool Transport::doSend() {
 	{
 		if (m_outBuffer[i].length > 0)
 		{
+			// GeneralsX @bugfix Captain97r 28/12/2026 Never send stale controls after an address comes back.
+			if (m_sourceFailedAt[i] && now - *m_sourceFailedAt[i] >= sourceRetryWindowMs)
+			{
+				m_outBuffer[i].length = 0;
+				retval = FALSE;
+				continue;
+			}
+
 			int bytesSent = 0;
 			// TheSuperHackers @info The handling of data sizing of the payload within a UDP packet is confusing due to the current networking implementation
 			// The max game packet size needs to be smaller than max udp payload by sizeof(TransportMessageHeader)
@@ -255,10 +269,9 @@ Bool Transport::doSend() {
 			}
 			else
 			{
-				// GeneralsX @bugfix Captain97r 27/12/2026 A vanished local address must not fill the shared send queue.
-				// Retry brief failures on the same address. Never resend room controls under another identity.
-				if (m_outSourceIP[i] && ++m_sourceSendFailures[i] >= maxSourceSendAttempts)
-					m_outBuffer[i].length = 0;
+				// GeneralsX @bugfix Captain97r 28/12/2026 Start the window once and keep retrying on the same source address.
+				if (m_outSourceIP[i] && !m_sourceFailedAt[i])
+					m_sourceFailedAt[i] = now;
 				retval = FALSE;
 			}
 		}
@@ -425,7 +438,10 @@ Bool Transport::queueSendFrom(UnsignedInt sourceIP, UnsignedInt addr, UnsignedSh
 		return false;
 	}
 
-	for (size_t i = 0; i < ARRAY_SIZE(m_outBuffer); ++i)
+	// GeneralsX @bugfix Captain97r 28/12/2026 Leave space for subnet broadcasts, discovery peers and joins during an outage.
+	constexpr size_t discoveryReserve = 32;
+	const size_t limit = ARRAY_SIZE(m_outBuffer) - (sourceIP ? discoveryReserve : 0);
+	for (size_t i = 0; i < limit; ++i)
 	{
 		if (m_outBuffer[i].length <= 0)
 		{
@@ -435,8 +451,7 @@ Bool Transport::queueSendFrom(UnsignedInt sourceIP, UnsignedInt addr, UnsignedSh
 			m_outBuffer[i].addr = addr;
 			m_outBuffer[i].port = port;
 			m_outSourceIP[i] = sourceIP;
-			// GeneralsX @bugfix Captain97r 27/12/2026 Each new datagram gets its own retry budget.
-			m_sourceSendFailures[i] = 0;
+			m_sourceFailedAt[i].reset();
 //			m_outBuffer[i].header.flags = flags;
 //			m_outBuffer[i].header.id = id;
 			m_outBuffer[i].header.magic = GENERALS_MAGIC_NUMBER;

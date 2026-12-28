@@ -23,7 +23,7 @@ class LANSimulationRate : public FileSystemTestFixture
 	MultiplayerSettings *previousSettings = TheMultiplayerSettings;
 	PlayerTemplateStore *previousTemplates = ThePlayerTemplateStore;
 	LANAPI *previousLAN = TheLAN;
-	GlobalData data;
+	std::unique_ptr<GlobalData> data;
 	GameState gameState;
 	MapCache maps;
 	MultiplayerSettings settings;
@@ -32,7 +32,8 @@ class LANSimulationRate : public FileSystemTestFixture
 	{
 		// The options parser validates the host's map path using the platform file system.
 		FileSystemTestFixture::SetUp();
-		TheWritableGlobalData = &data;
+		data = std::make_unique<GlobalData>();
+		TheWritableGlobalData = data.get();
 		TheGameState = &gameState;
 		TheMapCache = &maps;
 		TheMultiplayerSettings = &settings;
@@ -40,6 +41,8 @@ class LANSimulationRate : public FileSystemTestFixture
 	}
 	void TearDown() override
 	{
+		// GeneralsX @fix Captain97r 28/12/2026 GlobalData's destructor checks the installed instance in debug builds.
+		data.reset();
 		TheWritableGlobalData = previousData;
 		TheGameState = previousState;
 		TheMapCache = previousMaps;
@@ -93,11 +96,13 @@ public:
 		TheLAN = this;
 		delete m_transport;
 		m_transport = new LobbyTransport;
+		m_transport->m_inBuffer[0].length = 0;
 		m_localIP = ip;
 		m_name = ip == hostIP ? L"HostPlayer01" : L"GuestPlayer1";
 		ResetGameStartTimer();
 		addGame(new LANGameInfo);
 		m_games->enterGame();
+		m_games->setLastHeard(timeGetTime());
 		m_games->setSeed(1);
 		m_games->setName(L"C000020100000001");
 		m_games->setMap("Maps\\Test\\Test.map");
@@ -127,32 +132,72 @@ public:
 	LANMessage sent(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->packets[type]; }
 	void OnGameJoin(ReturnType ret, LANGameInfo *) override { result = ret; }
 	void OnPlayerJoin(Int, UnicodeString) override {}
+	void OnGameList(LANGameInfo *) override {}
 	void OnGameOptions(UnsignedInt, Int, AsciiString) override { ++optionUpdates; }
 	void OnAccept(UnsignedInt, Bool status) override { ready = status; }
 	void OnGameStartTimer(Int) override {} // The real callback needs the localization service.
 	void OnGameStart() override { ++starts; }
 	void checkMOTD() override {}
-	void receive(const LANMessage &message, UnsignedInt from)
+	void expireJoin() { m_expiration = timeGetTime() - 1; }
+	void pollLobby()
 	{
 		TheLAN = this;
+		// Run an update immediately without refreshing the room or sending periodic announcements.
+		m_lastResendTime = timeGetTime();
+		m_lastUpdate = m_lastResendTime - 201;
+		update();
+	}
+	void receive(const LANMessage &message, UnsignedInt from)
+	{
 		// GeneralsX @bugfix Captain97r 27/12/2026 Check the response to this packet, never a previous join.
 		auto &packets = static_cast<LobbyTransport *>(m_transport)->packets;
 		packets[LANMessage::MSG_JOIN_ACCEPT] = {};
 		packets[LANMessage::MSG_JOIN_DENY] = {};
-		// Run the actual packet filter immediately, suppressing periodic discovery and timeouts.
-		m_lastResendTime = timeGetTime();
-		m_lastUpdate = m_lastResendTime - 201;
-		m_games->setLastHeard(m_lastResendTime);
-		m_games->setPlayerLastHeard(1, m_lastResendTime);
+		m_games->setPlayerLastHeard(1, timeGetTime());
 		auto &incoming = m_transport->m_inBuffer[0];
 		incoming.addr = from;
 		incoming.length = message.wireSize();
 		std::memcpy(incoming.data, &message, incoming.length);
 		m_transport->m_inBuffer[1].length = 0;
-		update();
-		EXPECT_EQ(0, incoming.length);
+		pollLobby();
+		// GeneralsX @fix Captain97r 28/12/2026 GoogleTest takes references, so copy the packed length first.
+		const Int remaining = incoming.length;
+		EXPECT_EQ(0, remaining);
 	}
 };
+
+// GeneralsX @bugfix Captain97r 28/12/2026 Discovery must not reset or prune a room while its approval is pending.
+TEST_F(LANSimulationRate, PendingJoinKeepsItsRoomUntilTimeout)
+{
+	LobbyPeer host(hostIP, 30), guest(guestIP, 60);
+	host.RequestGameAnnounce();
+	const LANMessage offer = host.sent(LANMessage::MSG_GAME_ANNOUNCE);
+	ASSERT_EQ(LANMessage::MSG_GAME_ANNOUNCE, offer.messageType);
+
+	guest.requestJoin();
+	LANGameInfo *room = guest.LookupGameByHost(hostIP);
+	ASSERT_NE(nullptr, room);
+	const UnsignedInt stale = timeGetTime() - 21000;
+	room->setLastHeard(stale);
+	guest.receive(offer, legacyIP);
+	ASSERT_EQ(room, guest.LookupGameByHost(hostIP));
+	EXPECT_EQ(stale, room->getLastHeard());
+
+	guest.receive(offer, hostIP);
+	ASSERT_EQ(room, guest.LookupGameByHost(hostIP));
+	EXPECT_NE(stale, room->getLastHeard());
+	EXPECT_EQ(60, room->getSimulationRate());
+
+	// The next announcement might never arrive. Release the stale room only after the join times out.
+	room->setLastHeard(stale);
+	guest.pollLobby();
+	ASSERT_EQ(room, guest.LookupGameByHost(hostIP));
+	guest.expireJoin();
+	guest.pollLobby();
+	EXPECT_EQ(LANAPI::RET_TIMEOUT, guest.result);
+	guest.pollLobby();
+	EXPECT_EQ(nullptr, guest.LookupGameByHost(hostIP));
+}
 
 // GeneralsX @bugfix Captain97r 27/12/2026 A Direct Connect reply is specific to the requesting client.
 TEST_F(LANSimulationRate, DirectConnectRepliesOnlyToTheRequestingGuest)
@@ -440,31 +485,65 @@ TEST_F(LANSimulationRate, ExistingGuestFollowsOnlyAValidatedHostDowngrade)
 	EXPECT_EQ(1, guest.starts);
 }
 
-// GeneralsX @bugfix Captain97r 27/12/2026 Repeated failures on one address must leave space for ordinary discovery.
-TEST_F(LANSimulationRate, FailedRoomDatagramsReleaseTheirQueueSlots)
+// GeneralsX @bugfix Captain97r 28/12/2026 Exercise the real send loop at deterministic times without sleeping.
+class TimedTransport : public Transport
+{
+public:
+	using Transport::sendQueued;
+	using Transport::sourceRetryWindowMs;
+
+	// GeneralsX @fix Captain97r 28/12/2026 Read packed packet lengths by value for the queue assertions.
+	Int queuedLength(Int index) const { return m_outBuffer[index].length; }
+};
+
+TEST_F(LANSimulationRate, FailedRoomDatagramsExpireFromTheirFirstFailure)
+{
+	auto transport = std::make_unique<TimedTransport>();
+	constexpr UnsignedInt loopback = 0x7f000001;
+	const UnsignedByte data[] = {1, 2, 3, 4};
+	ASSERT_TRUE(transport->init(loopback, 0));
+	transport->setLatency(false);
+	// A zero destination port makes UDP::Write fail without sending anything to the network.
+	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+
+	// Cross the clock rollover. Extra sends cannot exhaust or extend the retry window.
+	constexpr UnsignedInt window = TimedTransport::sourceRetryWindowMs;
+	constexpr UnsignedInt first = 0u - window / 2;
+	for (Int i = 0; i < 4; ++i)
+		EXPECT_FALSE(transport->sendQueued(first));
+	ASSERT_GT(transport->queuedLength(1), 0);
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->sendQueued(first + window - 1));
+	EXPECT_GT(transport->queuedLength(1), 0);
+	EXPECT_FALSE(transport->sendQueued(first + window));
+	EXPECT_GT(transport->queuedLength(0), 0);
+	EXPECT_EQ(0, transport->queuedLength(1));
+	EXPECT_GT(transport->queuedLength(2), 0);
+
+	// Reusing the expired slot starts a fresh window independent of the other packet.
+	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->sendQueued(first + window));
+	EXPECT_FALSE(transport->sendQueued(first + 2 * window - 1));
+	EXPECT_GT(transport->queuedLength(1), 0);
+	EXPECT_EQ(0, transport->queuedLength(2));
+}
+
+TEST_F(LANSimulationRate, PendingRoomRetriesLeaveSpaceForDiscovery)
 {
 	auto transport = std::make_unique<Transport>();
 	constexpr UnsignedInt loopback = 0x7f000001;
 	const UnsignedByte data[] = {1, 2, 3, 4};
 	ASSERT_TRUE(transport->init(loopback, 0));
 	transport->setLatency(false);
-	// A zero destination port makes UDP::Write fail before it sends anything to the network.
-	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
-	for (Int i = 1; i < MAX_MESSAGES; ++i)
-		ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
-
+	Int queued = 0;
+	while (queued < MAX_MESSAGES && transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)))
+		++queued;
+	ASSERT_GT(queued, 0);
+	ASSERT_LT(queued, MAX_MESSAGES);
 	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
-	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
-	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[0].length, 0);
-	for (Int i = 1; i < MAX_MESSAGES; ++i)
-		EXPECT_EQ(0, transport->m_outBuffer[i].length);
-
-	ASSERT_TRUE(transport->queueSendFrom(loopback, loopback, 0, data, sizeof(data)));
-	ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
-	EXPECT_FALSE(transport->doSend());
-	EXPECT_GT(transport->m_outBuffer[1].length, 0);
+	for (Int i = queued; i < MAX_MESSAGES; ++i)
+		ASSERT_TRUE(transport->queueSend(loopback, 0, data, sizeof(data)));
+	EXPECT_FALSE(transport->queueSend(loopback, 0, data, sizeof(data)));
 }
 } // namespace

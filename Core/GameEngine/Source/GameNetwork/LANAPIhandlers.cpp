@@ -209,8 +209,15 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Int simu
 			addGame(game);
 		}
 		// GeneralsX @feature Captain97r 12/12/2026 Discovery cannot change a joined room or its agreed clock.
-		if (game == m_currentGame || (m_pendingAction == ACT_JOIN && game->getName() == m_joinName))
+		if (game == m_currentGame)
 			return;
+		// GeneralsX @bugfix Captain97r 28/12/2026 Refresh the pending host's timestamp without changing the requested settings.
+		if (m_pendingAction == ACT_JOIN && game->getName() == m_joinName)
+		{
+			if (senderIP == m_joinHost)
+				game->setLastHeard(timeGetTime());
+			return;
+		}
 		game->setSimulationRate(simulationRate);
 		Bool success = ParseGameOptionsString(game,AsciiString(msg->GameInfo.options));
 		game->setGameInProgress(msg->GameInfo.inProgress);
