@@ -1243,6 +1243,17 @@ struct VulkanBackend::Impl
 	bool frameStarted = false;
 	uint32_t acquiredImageIndex = 0u;
 	bool hasAcquiredImage = false;
+	// GeneralsX @bugfix fbraz3 27/12/2026 Backend-owned snapshot of last presented frame for post-present readback (screenshots)
+	VkImage lastPresentedImage = VK_NULL_HANDLE;
+	GpuMemorySubAlloc lastPresentedAlloc;
+	VkFormat lastPresentedFormat = VK_FORMAT_UNDEFINED;
+	VkExtent2D lastPresentedExtent = { 0u, 0u };
+	VkExtent2D lastPresentedLogicalExtent = { 0u, 0u };
+	VkImageLayout lastPresentedLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	bool hasLastPresentedSnapshot = false;
+	VkExtent2D lastPresentedFailedExtent = { 0u, 0u };
+	VkFormat lastPresentedFailedFormat = VK_FORMAT_UNDEFINED;
+	bool lastPresentedAllocFailed = false;
 	bool pendingReopenTarget = false;
 	RHI::GfxRenderTargetBinding savedTarget = {};
 	RHI::GfxViewport savedViewport = {};
@@ -2265,6 +2276,97 @@ struct VulkanBackend::Impl
 		return true;
 	}
 
+	void destroyLastPresentedSnapshot()
+	{
+		if (lastPresentedImage)
+		{
+			vk.vkDestroyImage(device, lastPresentedImage, nullptr);
+			lastPresentedImage = VK_NULL_HANDLE;
+		}
+		if (lastPresentedAlloc.memory)
+		{
+			memAllocator.free(lastPresentedAlloc);
+			lastPresentedAlloc = {};
+		}
+		lastPresentedFormat = VK_FORMAT_UNDEFINED;
+		lastPresentedExtent = { 0u, 0u };
+		lastPresentedLogicalExtent = { 0u, 0u };
+		lastPresentedLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		hasLastPresentedSnapshot = false;
+	}
+
+	bool ensureLastPresentedSnapshot(VkExtent2D extent, VkFormat fmt)
+	{
+		if (!extent.width || !extent.height || fmt == VK_FORMAT_UNDEFINED)
+		{
+			return false;
+		}
+		if (lastPresentedImage &&
+			lastPresentedExtent.width == extent.width &&
+			lastPresentedExtent.height == extent.height &&
+			lastPresentedFormat == fmt)
+		{
+			return true;
+		}
+		// GeneralsX @bugfix fbraz3 27/12/2026 Avoid per-frame vkDeviceWaitIdle and allocation retry
+		// after a failed snapshot creation/allocation for the same extent and format.
+		if (lastPresentedAllocFailed &&
+			lastPresentedFailedExtent.width == extent.width &&
+			lastPresentedFailedExtent.height == extent.height &&
+			lastPresentedFailedFormat == fmt)
+		{
+			return false;
+		}
+		vk.vkDeviceWaitIdle(device);
+		destroyLastPresentedSnapshot();
+
+		VkImageCreateInfo ici = {};
+		ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		ici.imageType = VK_IMAGE_TYPE_2D;
+		ici.format = fmt;
+		ici.extent = { extent.width, extent.height, 1u };
+		ici.mipLevels = 1u;
+		ici.arrayLayers = 1u;
+		ici.samples = VK_SAMPLE_COUNT_1_BIT;
+		ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+		ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+		auto recordFailure = [&]() {
+			lastPresentedAllocFailed = true;
+			lastPresentedFailedExtent = extent;
+			lastPresentedFailedFormat = fmt;
+		};
+
+		if (vk.vkCreateImage(device, &ici, nullptr, &lastPresentedImage) != VK_SUCCESS)
+		{
+			lastPresentedImage = VK_NULL_HANDLE;
+			recordFailure();
+			return false;
+		}
+
+		VkMemoryRequirements req = {};
+		vk.vkGetImageMemoryRequirements(device, lastPresentedImage, &req);
+		const uint32_t memType = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		if (memType == UINT32_MAX || !memAllocator.allocate(req, memType, false, false, false, lastPresentedAlloc))
+		{
+			destroyLastPresentedSnapshot();
+			recordFailure();
+			return false;
+		}
+		if (vk.vkBindImageMemory(device, lastPresentedImage, lastPresentedAlloc.memory, lastPresentedAlloc.offset) != VK_SUCCESS)
+		{
+			destroyLastPresentedSnapshot();
+			recordFailure();
+			return false;
+		}
+		lastPresentedFormat = fmt;
+		lastPresentedExtent = extent;
+		lastPresentedLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		lastPresentedAllocFailed = false;
+		return true;
+	}
+
 	void destroySwapchainViewsAndDepthOnly()
 	{
 		for (auto it = framebufferCache.begin(); it != framebufferCache.end(); )
@@ -2308,6 +2410,7 @@ struct VulkanBackend::Impl
 		swapchainViews.clear();
 		swapchainImages.clear();
 		swapchainLayouts.clear();
+		destroyLastPresentedSnapshot();
 	}
 
 	void destroySwapchainObjects()
@@ -3507,6 +3610,8 @@ struct VulkanBackend::Impl
 		presentQueueFamily = UINT32_MAX;
 		frameStarted = false;
 		hasAcquiredImage = false;
+		hasLastPresentedSnapshot = false;
+		lastPresentedAllocFailed = false;
 		pendingReopenTarget = false;
 		renderPassActive = false;
 		activeRenderPass = VK_NULL_HANDLE;
@@ -4298,6 +4403,8 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_impl->completedFrameId = 0u;
 	m_impl->frameStarted = false;
 	m_impl->hasAcquiredImage = false;
+	m_impl->hasLastPresentedSnapshot = false;
+	m_impl->lastPresentedAllocFailed = false;
 	m_impl->pendingReopenTarget = false;
 	m_impl->renderPassActive = false;
 	m_impl->targetWidth = m_impl->swapchainDesc.width;
@@ -4360,6 +4467,8 @@ bool VulkanBackend::resetDevice(const RHI::GfxSwapchainDesc &desc)
 	if (!m_impl->swapchainDesc.height) m_impl->swapchainDesc.height = 768u;
 	m_impl->frameStarted = false;
 	m_impl->hasAcquiredImage = false;
+	m_impl->hasLastPresentedSnapshot = false;
+	m_impl->lastPresentedAllocFailed = false;
 	m_impl->pendingReopenTarget = false;
 	m_impl->renderPassActive = false;
 	m_impl->activeRenderPass = VK_NULL_HANDLE;
@@ -4960,24 +5069,54 @@ bool VulkanBackend::readbackTexture(
 	VkImageLayout *srcLayoutPtr = nullptr;
 	uint32_t texW = 0u;
 	uint32_t texH = 0u;
+	uint32_t logW = 0u;
+	uint32_t logH = 0u;
 	bool srcIsSwapchain = (src == RHI::kInvalidTexture);
+	bool useSnapshot = false;
 
 	if (srcIsSwapchain)
 	{
-		if (!m_impl->hasAcquiredImage || !m_impl->swapchainSupportsTransferSrc ||
-			m_impl->acquiredImageIndex >= m_impl->swapchainImages.size())
+		// GeneralsX @bugfix fbraz3 27/12/2026 Serve outside-frame readback (e.g., F12/Ctrl+F12 screenshots
+		// in CommandXlat) from the backend-owned snapshot captured before vkQueuePresentKHR instead of
+		// accessing a presented swapchain image without reacquiring it.
+		if (m_impl->hasAcquiredImage)
 		{
-			return false;
+			if (!m_impl->swapchainSupportsTransferSrc ||
+				m_impl->acquiredImageIndex >= m_impl->swapchainImages.size() ||
+				m_impl->swapchainLayouts[m_impl->acquiredImageIndex] == VK_IMAGE_LAYOUT_UNDEFINED)
+			{
+				return false;
+			}
+			m_impl->endActiveRenderPass();
+			m_impl->pendingReopenTarget = false;
+			const uint32_t imgIdx = m_impl->acquiredImageIndex;
+			srcImage = m_impl->swapchainImages[imgIdx];
+			srcFmt = m_impl->swapchainFormat;
+			srcLayoutPtr = &m_impl->swapchainLayouts[imgIdx];
+			srcMip = 0u;
+			texW = m_impl->swapchainExtent.width;
+			texH = m_impl->swapchainExtent.height;
 		}
-		m_impl->endActiveRenderPass();
-		m_impl->pendingReopenTarget = false;
-		const uint32_t imgIdx = m_impl->acquiredImageIndex;
-		srcImage = m_impl->swapchainImages[imgIdx];
-		srcFmt = m_impl->swapchainFormat;
-		srcLayoutPtr = &m_impl->swapchainLayouts[imgIdx];
-		srcMip = 0u;
-		texW = m_impl->swapchainExtent.width;
-		texH = m_impl->swapchainExtent.height;
+		else
+		{
+			if (!m_impl->hasLastPresentedSnapshot ||
+				!m_impl->lastPresentedImage ||
+				m_impl->lastPresentedLayout == VK_IMAGE_LAYOUT_UNDEFINED ||
+				!m_impl->lastPresentedExtent.width ||
+				!m_impl->lastPresentedExtent.height)
+			{
+				return false;
+			}
+			useSnapshot = true;
+			srcImage = m_impl->lastPresentedImage;
+			srcFmt = m_impl->lastPresentedFormat;
+			srcLayoutPtr = &m_impl->lastPresentedLayout;
+			srcMip = 0u;
+			texW = m_impl->lastPresentedExtent.width;
+			texH = m_impl->lastPresentedExtent.height;
+			logW = m_impl->lastPresentedLogicalExtent.width ? m_impl->lastPresentedLogicalExtent.width : texW;
+			logH = m_impl->lastPresentedLogicalExtent.height ? m_impl->lastPresentedLogicalExtent.height : texH;
+		}
 	}
 	else
 	{
@@ -4996,25 +5135,74 @@ bool VulkanBackend::readbackTexture(
 		texH = (std::max)(1u, srcPtr->desc.height >> srcMip);
 	}
 
-	const uint32_t left = srcRect ? (std::min)(srcRect->left, texW) : 0u;
-	const uint32_t top = srcRect ? (std::min)(srcRect->top, texH) : 0u;
-	const uint32_t right = srcRect ? (std::min)(srcRect->right, texW) : texW;
-	const uint32_t bottom = srcRect ? (std::min)(srcRect->bottom, texH) : texH;
-	if (right <= left || bottom <= top)
+	// GeneralsX @bugfix fbraz3 27/12/2026 Validate logical bounds for snapshot readback and map
+	// logical back-buffer coordinates to physical snapshot pixels when HiDPI scaling is active.
+	uint32_t outW = 0u;
+	uint32_t outH = 0u;
+	uint32_t left = 0u;
+	uint32_t top = 0u;
+	uint32_t right = 0u;
+	uint32_t bottom = 0u;
+	if (useSnapshot)
+	{
+		if (srcRect &&
+			(srcRect->left > srcRect->right || srcRect->top > srcRect->bottom ||
+				srcRect->right > logW || srcRect->bottom > logH))
+		{
+			return false;
+		}
+		const uint32_t reqLeft = srcRect ? srcRect->left : 0u;
+		const uint32_t reqTop = srcRect ? srcRect->top : 0u;
+		const uint32_t reqRight = srcRect ? srcRect->right : logW;
+		const uint32_t reqBottom = srcRect ? srcRect->bottom : logH;
+		if (reqRight <= reqLeft || reqBottom <= reqTop)
+		{
+			return false;
+		}
+		outW = reqRight - reqLeft;
+		outH = reqBottom - reqTop;
+		if (logW == texW && logH == texH)
+		{
+			left = reqLeft;
+			top = reqTop;
+			right = reqRight;
+			bottom = reqBottom;
+		}
+		else
+		{
+			const double sx = static_cast<double>(texW) / static_cast<double>(logW);
+			const double sy = static_cast<double>(texH) / static_cast<double>(logH);
+			left = (std::min)(static_cast<uint32_t>(reqLeft * sx), texW);
+			top = (std::min)(static_cast<uint32_t>(reqTop * sy), texH);
+			right = (std::min)((std::max)(left + 1u, static_cast<uint32_t>(reqRight * sx)), texW);
+			bottom = (std::min)((std::max)(top + 1u, static_cast<uint32_t>(reqBottom * sy)), texH);
+		}
+	}
+	else
+	{
+		left = srcRect ? (std::min)(srcRect->left, texW) : 0u;
+		top = srcRect ? (std::min)(srcRect->top, texH) : 0u;
+		right = srcRect ? (std::min)(srcRect->right, texW) : texW;
+		bottom = srcRect ? (std::min)(srcRect->bottom, texH) : texH;
+		outW = right > left ? (right - left) : 0u;
+		outH = bottom > top ? (bottom - top) : 0u;
+	}
+	if (right <= left || bottom <= top || !outW || !outH)
 	{
 		return false;
 	}
 	const uint32_t copyW = right - left;
 	const uint32_t copyH = bottom - top;
-	const uint32_t rowBytes = copyW * 4u;
-	if (outRowPitch < rowBytes)
+	const uint32_t stagingRowBytes = copyW * 4u;
+	const uint32_t outRowBytes = outW * 4u;
+	if (outRowPitch < outRowBytes)
 	{
 		return false;
 	}
 
 	VkBufferAllocation staging;
 	if (!m_impl->createBufferAlloc(
-			static_cast<size_t>(rowBytes) * copyH,
+			static_cast<size_t>(stagingRowBytes) * copyH,
 			VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 			true,
@@ -5091,7 +5279,9 @@ bool VulkanBackend::readbackTexture(
 	m_impl->vk.vkCmdCopyImageToBuffer(m_impl->uploadCmdBuffer, srcImage,
 		VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.buffer, 1u, &copy);
 
-	const VkImageLayout restored = srcIsSwapchain ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	const VkImageLayout restored = useSnapshot
+		? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+		: (srcIsSwapchain ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 	m_impl->cmdTransitionImage(m_impl->uploadCmdBuffer, srcImage, VK_IMAGE_ASPECT_COLOR_BIT,
 		srcMip, 1u, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, restored);
 	m_impl->vk.vkEndCommandBuffer(m_impl->uploadCmdBuffer);
@@ -5100,28 +5290,68 @@ bool VulkanBackend::readbackTexture(
 	VkSubmitInfo sub = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
 	sub.commandBufferCount = 1u;
 	sub.pCommandBuffers = &m_impl->uploadCmdBuffer;
-	m_impl->vk.vkQueueSubmit(m_impl->graphicsQueue, 1u, &sub, m_impl->uploadFence);
-	m_impl->vk.vkWaitForFences(m_impl->device, 1u, &m_impl->uploadFence, VK_TRUE, UINT64_MAX);
+	if (m_impl->vk.vkQueueSubmit(m_impl->graphicsQueue, 1u, &sub, m_impl->uploadFence) != VK_SUCCESS)
+	{
+		*srcLayoutPtr = origLayout;
+		m_impl->destroyBufferAlloc(staging);
+		return false;
+	}
+	if (m_impl->vk.vkWaitForFences(m_impl->device, 1u, &m_impl->uploadFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+	{
+		m_impl->destroyBufferAlloc(staging);
+		return false;
+	}
 	m_impl->vk.vkResetFences(m_impl->device, 1u, &m_impl->uploadFence);
 
 	const bool isBgra = (srcFmt == VK_FORMAT_B8G8R8A8_UNORM);
 	const uint8_t *mapped = static_cast<const uint8_t *>(staging.mapped);
-	for (uint32_t y = 0u; y < copyH; ++y)
+	if (outW == copyW && outH == copyH)
 	{
-		const uint8_t *srcRow = mapped + static_cast<size_t>(y) * rowBytes;
-		uint8_t *dstRow = outBuffer + static_cast<size_t>(y) * outRowPitch;
-		if (!isBgra)
+		for (uint32_t y = 0u; y < copyH; ++y)
 		{
-			std::memcpy(dstRow, srcRow, rowBytes);
-		}
-		else
-		{
-			for (uint32_t x = 0u; x < copyW; ++x)
+			const uint8_t *srcRow = mapped + static_cast<size_t>(y) * stagingRowBytes;
+			uint8_t *dstRow = outBuffer + static_cast<size_t>(y) * outRowPitch;
+			if (!isBgra)
 			{
-				dstRow[x * 4u + 0u] = srcRow[x * 4u + 2u];
-				dstRow[x * 4u + 1u] = srcRow[x * 4u + 1u];
-				dstRow[x * 4u + 2u] = srcRow[x * 4u + 0u];
-				dstRow[x * 4u + 3u] = srcRow[x * 4u + 3u];
+				std::memcpy(dstRow, srcRow, stagingRowBytes);
+			}
+			else
+			{
+				for (uint32_t x = 0u; x < copyW; ++x)
+				{
+					dstRow[x * 4u + 0u] = srcRow[x * 4u + 2u];
+					dstRow[x * 4u + 1u] = srcRow[x * 4u + 1u];
+					dstRow[x * 4u + 2u] = srcRow[x * 4u + 0u];
+					dstRow[x * 4u + 3u] = srcRow[x * 4u + 3u];
+				}
+			}
+		}
+	}
+	else
+	{
+		for (uint32_t y = 0u; y < outH; ++y)
+		{
+			const uint32_t sy = (std::min)(static_cast<uint32_t>((static_cast<uint64_t>(y) * copyH) / outH), copyH - 1u);
+			const uint8_t *srcRow = mapped + static_cast<size_t>(sy) * stagingRowBytes;
+			uint8_t *dstRow = outBuffer + static_cast<size_t>(y) * outRowPitch;
+			for (uint32_t x = 0u; x < outW; ++x)
+			{
+				const uint32_t sx = (std::min)(static_cast<uint32_t>((static_cast<uint64_t>(x) * copyW) / outW), copyW - 1u);
+				const uint8_t *px = srcRow + static_cast<size_t>(sx) * 4u;
+				if (isBgra)
+				{
+					dstRow[x * 4u + 0u] = px[2];
+					dstRow[x * 4u + 1u] = px[1];
+					dstRow[x * 4u + 2u] = px[0];
+					dstRow[x * 4u + 3u] = px[3];
+				}
+				else
+				{
+					dstRow[x * 4u + 0u] = px[0];
+					dstRow[x * 4u + 1u] = px[1];
+					dstRow[x * 4u + 2u] = px[2];
+					dstRow[x * 4u + 3u] = px[3];
+				}
 			}
 		}
 	}
@@ -6184,6 +6414,61 @@ bool VulkanBackend::present()
 			m_impl->swapchainLayouts[imgIdx] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 		}
 
+		// GeneralsX @bugfix fbraz3 27/12/2026 Copy rendered frame into backend-owned snapshot before
+		// vkQueuePresentKHR releases the swapchain image, so outside-frame screenshots never access
+		// an unacquired swapchain image.
+		bool copiedSnapshot = false;
+		if (m_impl->swapchainSupportsTransferSrc &&
+			m_impl->ensureLastPresentedSnapshot(m_impl->swapchainExtent, m_impl->swapchainFormat))
+		{
+			m_impl->cmdTransitionImage(
+				slot.cmdBuffer,
+				m_impl->swapchainImages[imgIdx],
+				VK_IMAGE_ASPECT_COLOR_BIT,
+				0u,
+				1u,
+				m_impl->swapchainLayouts[imgIdx],
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			m_impl->swapchainLayouts[imgIdx] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+			m_impl->cmdTransitionImage(
+				slot.cmdBuffer,
+				m_impl->lastPresentedImage,
+				VK_IMAGE_ASPECT_COLOR_BIT,
+				0u,
+				1u,
+				m_impl->lastPresentedLayout,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+			VkImageCopy snapRegion = {};
+			snapRegion.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u };
+			snapRegion.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u };
+			snapRegion.extent = { m_impl->swapchainExtent.width, m_impl->swapchainExtent.height, 1u };
+			m_impl->vk.vkCmdCopyImage(
+				slot.cmdBuffer,
+				m_impl->swapchainImages[imgIdx],
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				m_impl->lastPresentedImage,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				1u,
+				&snapRegion);
+
+			m_impl->cmdTransitionImage(
+				slot.cmdBuffer,
+				m_impl->lastPresentedImage,
+				VK_IMAGE_ASPECT_COLOR_BIT,
+				0u,
+				1u,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			m_impl->lastPresentedLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+			m_impl->lastPresentedLogicalExtent = {
+				m_impl->swapchainDesc.width ? m_impl->swapchainDesc.width : m_impl->targetWidth,
+				m_impl->swapchainDesc.height ? m_impl->swapchainDesc.height : m_impl->targetHeight
+			};
+			copiedSnapshot = true;
+		}
+
 		if (m_impl->swapchainLayouts[imgIdx] != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
 		{
 			m_impl->cmdTransitionImage(
@@ -6236,6 +6521,8 @@ bool VulkanBackend::present()
 			slot.prePassCmdHasWork = false;
 			m_impl->frameStarted = false;
 			m_impl->hasAcquiredImage = false;
+			m_impl->hasLastPresentedSnapshot = false;
+			m_impl->lastPresentedLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 			m_impl->setError("vkQueueSubmit failed");
 			return false;
 		}
@@ -6258,6 +6545,7 @@ bool VulkanBackend::present()
 		{
 			m_impl->swapchainOutOfDate = true;
 		}
+		m_impl->hasLastPresentedSnapshot = copiedSnapshot && (pres == VK_SUCCESS || pres == VK_SUBOPTIMAL_KHR);
 
 		m_impl->frameStarted = false;
 		m_impl->hasAcquiredImage = false;

@@ -1496,6 +1496,12 @@ HRESULT D3D8Device::CopyRects(IDirect3DSurface8 *sourceInterface, const RECT *so
 				destination->markDirty();
 				return D3D_OK;
 			}
+			// GeneralsX @bugfix fbraz3 27/12/2026 Do not fall through to unpopulated CPU backbuffer
+			// data when GPU readback fails; surface failure to callers such as W3DScreenshot.
+			if (source == m_backBuffer)
+			{
+				return D3DERR_INVALIDCALL;
+			}
 		}
 	}
 	TextureLevel &sourceLevel = source->level();

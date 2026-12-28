@@ -24,6 +24,7 @@
 #include "WW3D2/surfaceclass.h"
 #include "WWLib/mpsc_intrusive_queue.h"
 #include <stb_image_write.h>
+#include <cstdio>
 
 #ifndef _WIN32
 #include <thread>
@@ -205,7 +206,21 @@ void W3D_TakeCompressedScreenshot(ScreenshotFormat format, Int jpegQuality)
 	}
 
 	SurfaceClass* surfaceCopy = NEW_REF(SurfaceClass, (surfaceDesc.Width, surfaceDesc.Height, surfaceDesc.Format));
-	DX8Wrapper::_Copy_DX8_Rects(surface->Peek_D3D_Surface(), nullptr, 0, surfaceCopy->Peek_D3D_Surface(), nullptr);
+	// GeneralsX @bugfix fbraz3 27/12/2026 Check CopyRects result so failed GPU readbacks do not
+	// silently save black screenshots.
+	IDirect3DDevice8* d3dDevice = DX8Wrapper::_Get_D3D_Device8();
+	const HRESULT copyHr = d3dDevice
+		? d3dDevice->CopyRects(surface->Peek_D3D_Surface(), nullptr, 0, surfaceCopy->Peek_D3D_Surface(), nullptr)
+		: E_FAIL;
+	if (FAILED(copyHr))
+	{
+		fprintf(stderr, "[W3DScreenshot] CopyRects failed (hr=0x%08lx); skipping screenshot %s\n",
+			static_cast<unsigned long>(copyHr), leafname);
+		fflush(stderr);
+		surfaceCopy->Release_Ref();
+		surface->Release_Ref();
+		return;
+	}
 
 	surface->Release_Ref();
 	surface = nullptr;
