@@ -30,6 +30,7 @@
 
 #include "GameNetwork/udp.h"
 #include "GameNetwork/NetworkDefs.h"
+#include <optional>
 
 /**
  * The transport layer handles the UDP socket for the game, and will packetize and
@@ -56,6 +57,9 @@ public:
 	virtual Bool queueSend(UnsignedInt addr, UnsignedShort port, const UnsignedByte *buf, Int len /*,
 		NetMessageFlags flags, Int id */);				///< Queue a packet for sending to the specified address and port.  This will be sent on the next update() call.
 
+	// GeneralsX @bugfix Captain97r 27/12/2026 Keep LAN room packets on the local player's IP across route changes.
+	virtual Bool queueSendFrom(UnsignedInt sourceIP, UnsignedInt addr, UnsignedShort port, const UnsignedByte *buf, Int len);
+
 	virtual Bool allowBroadcasts(Bool val) { if (!m_udpsock) return false; return (m_udpsock->AllowBroadcasts(val))?true:false; }
 
 	// Latency insertion and packet loss
@@ -81,6 +85,13 @@ public:
 protected:
 	Bool m_winsockInit;
 	UDP *m_udpsock;
+
+	// Queue metadata only. Zero lets the OS choose the source, as for discovery and gameplay.
+	UnsignedInt m_outSourceIP[MAX_MESSAGES]{};
+	// GeneralsX @bugfix Captain97r 28/12/2026 Give a failed room datagram the same retry window even during forced sends.
+	static constexpr UnsignedInt sourceRetryWindowMs = 500;
+	std::optional<UnsignedInt> m_sourceFailedAt[MAX_MESSAGES];
+	Bool sendQueued(UnsignedInt now);
 
 	// Latency insertion and packet loss
 	Bool m_useLatency;

@@ -38,6 +38,7 @@
 #include "GameLogic/GameLogic.h"
 
 #include "GameNetwork/LANInterfaceDevice.h"
+#include <cstring>
 
 static const UnsignedShort lobbyPort = 8086; ///< This is the UDP port used by all LANAPI communication
 
@@ -191,30 +192,84 @@ void LANAPI::reset()
 
 }
 
-void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
+// GeneralsX @feature Captain97r 12/12/2026 Advertise a flexible room in the legacy envelope.
+// Fixed clients stop at the options terminator. Never shorten an options string to make room.
+static constexpr char fallbackOffer[] = "GX60";
+
+void LANMessage::offerFallback()
 {
+	const size_t offset = sizeof(GameInfo.options) - sizeof(fallbackOffer) - sizeof(native60Profile);
+	if (!std::memchr(GameInfo.options, 0, offset))
+		return;
+
+	std::memcpy(GameInfo.options + offset, fallbackOffer, sizeof(fallbackOffer));
+	std::memcpy(GameInfo.options + offset + sizeof(fallbackOffer), &native60Profile, sizeof(native60Profile));
+	setSimulationRate(BaseFps);
+}
+
+Int LANMessage::advertisedSimulationRate(Int length) const
+{
+	if (length != legacySize())
+		return length == sizeof(LANMessage) && simulationProfile == native60Profile ? 60 : 0;
+
+	if (messageType == MSG_GAME_ANNOUNCE)
+	{
+		const size_t offset = sizeof(GameInfo.options) - sizeof(fallbackOffer) - sizeof(native60Profile);
+		if (std::memchr(GameInfo.options, 0, offset) &&
+			std::memcmp(GameInfo.options + offset, fallbackOffer, sizeof(fallbackOffer)) == 0)
+		{
+			uint32_t profile;
+			std::memcpy(&profile, GameInfo.options + offset + sizeof(fallbackOffer), sizeof(profile));
+			return profile == native60Profile ? 60 : 0;
+		}
+	}
+	return BaseFps;
+}
+
+void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, Bool fixed60, UnsignedInt replyFrom)
+{
+	if (msg->messageType == LANMessage::MSG_GAME_ANNOUNCE && !fixed60 && m_currentGame && m_currentGame->canFallBack())
+		msg->offerFallback();
+
+	// GeneralsX @bugfix Captain97r 27/12/2026 Room controls must come from the address recorded in the player's slot.
+	// Keep discovery and join traffic routable over all interfaces.
+	const Bool roomControl = m_currentGame && !m_inLobby && (
+		msg->messageType == LANMessage::MSG_GAME_OPTIONS
+		|| msg->messageType == LANMessage::MSG_GAME_START
+		|| msg->messageType == LANMessage::MSG_GAME_START_TIMER
+		|| msg->messageType == LANMessage::MSG_REQUEST_GAME_LEAVE
+		|| msg->messageType == LANMessage::MSG_SET_ACCEPT
+		|| msg->messageType == LANMessage::MSG_MAP_AVAILABILITY
+		|| msg->messageType == LANMessage::MSG_CHAT
+		|| msg->messageType == LANMessage::MSG_INACTIVE);
+	const UnsignedInt sourceIP = roomControl ? m_localIP : 0;
+
 	if (ip != 0)
 	{
 		// GeneralsX @build GitHubCopilot 11/04/2026 Instrument direct LAN sends for cross-platform diagnostics.
-		Bool queued = m_transport->queueSend(ip, lobbyPort, (unsigned char *)msg, msg->wireSize());
+		Bool queued = m_transport->queueSendFrom(sourceIP, ip, lobbyPort, (unsigned char *)msg, msg->wireSize());
 		DEBUG_LOG(("LANAPI::sendMessage - direct type=%s dst=%d.%d.%d.%d:%d queued=%d",
 			GetMessageTypeString(msg->messageType).str(), PRINTF_IP_AS_4_INTS(ip), lobbyPort, queued));
 		(void)queued;
+		// GeneralsX @bugfix Captain97r 27/12/2026 Direct Connect only accepts a reply from the address the guest entered.
+		// A wildcard socket can pick a different source. Keep that reply for guests using the alternate interface.
+		if (replyFrom)
+		{
+#ifndef _WIN32
+			UnsignedInt addresses[2];
+			if (LANInterfaceDevice::getLocalHostAddresses(addresses, ARRAY_SIZE(addresses)) > 1)
+				m_transport->queueSendFrom(replyFrom, ip, lobbyPort, reinterpret_cast<const UnsignedByte *>(msg), msg->wireSize());
+#endif
+			return;
+		}
+		// GeneralsX @bugfix Captain97r 12/12/2026 A reply tailored to a specific browser must not overwrite other listings.
+		if (fixed60 && msg->messageType == LANMessage::MSG_GAME_ANNOUNCE)
+			return;
 		/* 		fprintf(stderr, "[LAN86] send direct type=%u dst=%d.%d.%d.%d:%d queued=%d\n",
 			msg->messageType, PRINTF_IP_AS_4_INTS(ip), lobbyPort, queued); */
 	}
 	// GeneralsX @bugfix GitHubCopilot 12/04/2026 Prefer directed fan-out for in-game state/control packets to avoid cross-platform broadcast loss.
-	const Bool shouldUseDirectedFanout = (m_currentGame != nullptr)
-		&& ((m_currentGame->getIsDirectConnect())
-			|| (!m_inLobby && msg != nullptr && (
-				msg->messageType == LANMessage::MSG_GAME_OPTIONS
-				|| msg->messageType == LANMessage::MSG_GAME_START
-				|| msg->messageType == LANMessage::MSG_GAME_START_TIMER
-				|| msg->messageType == LANMessage::MSG_REQUEST_GAME_LEAVE
-				|| msg->messageType == LANMessage::MSG_SET_ACCEPT
-				|| msg->messageType == LANMessage::MSG_MAP_AVAILABILITY
-				|| msg->messageType == LANMessage::MSG_CHAT
-				|| msg->messageType == LANMessage::MSG_INACTIVE)));
+	const Bool shouldUseDirectedFanout = roomControl || (m_currentGame && m_currentGame->getIsDirectConnect());
 
 	if (shouldUseDirectedFanout)
 	{
@@ -226,7 +281,7 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
 				GameSlot *slot = m_currentGame->getSlot(i);
 				if ((slot != nullptr) && (slot->isHuman())) {
 					// GeneralsX @build GitHubCopilot 11/04/2026 Instrument direct-connect fan-out sends.
-					Bool queued = m_transport->queueSend(slot->getIP(), lobbyPort, (unsigned char *)msg, msg->wireSize());
+					Bool queued = m_transport->queueSendFrom(sourceIP, slot->getIP(), lobbyPort, (unsigned char *)msg, msg->wireSize());
 					sentAny = TRUE;
 					(void)queued;
 					/* 					fprintf(stderr, "[LAN86] send directed-fanout type=%s dst=%d.%d.%d.%d:%d queued=%d\n",
@@ -453,6 +508,51 @@ void LANAPI::checkMOTD()
 #endif
 }
 
+// GeneralsX @feature Captain97r 12/12/2026 A host may lower the lobby rate once, before the match starts.
+static Bool acceptRoomPacket(const LANMessage &msg, Int rate, UnsignedInt senderIP, LANGameInfo &room)
+{
+	switch (msg.messageType)
+	{
+	case LANMessage::MSG_GAME_OPTIONS:
+	{
+		const auto &options = msg.GameOptions;
+		if (!std::memchr(options.options, 0, sizeof(options.options)))
+			return false;
+		const Bool stamped = options.fallbackProfile == LANMessage::native60Profile;
+		if (stamped && options.roomSeed != room.getSeed())
+			return false;
+		if (rate == room.getSimulationRate())
+			return true;
+		if (!stamped || rate != BaseFps || !room.canFallBack() || senderIP != room.getHostIP())
+			return false;
+
+		// Validate the full options before committing the change. A later refresh can retry a lost update.
+		LANGameInfo candidate;
+		if (!ParseAsciiStringToGameInfo(&candidate, options.options, BaseFps) ||
+			candidate.getSeed() != room.getSeed() || candidate.getHostIP() != senderIP)
+			return false;
+
+		room.setSimulationRate(BaseFps);
+		room.setCRCInterval(candidate.getCRCInterval(), GameInfo::retailCRCInterval);
+		room.resetAccepted();
+		return true;
+	}
+	case LANMessage::MSG_GAME_START_TIMER:
+	case LANMessage::MSG_GAME_START:
+		if (msg.StartTimer.fallbackProfile == LANMessage::native60Profile && msg.StartTimer.roomSeed != room.getSeed())
+			return false;
+		break;
+	case LANMessage::MSG_SET_ACCEPT:
+	case LANMessage::MSG_MAP_AVAILABILITY:
+	case LANMessage::MSG_REQUEST_GAME_LEAVE:
+	case LANMessage::MSG_INACTIVE:
+		break;
+	default:
+		return true;
+	}
+	return rate == room.getSimulationRate();
+}
+
 extern Bool LANbuttonPushed;
 extern Bool LANSocketErrorDetected;
 void LANAPI::update()
@@ -510,11 +610,7 @@ void LANAPI::update()
 			}
 			LANMessage *msg = (LANMessage *)(m_transport->m_inBuffer[i].data);
 			const Int rate = msg->advertisedSimulationRate(length);
-			if (m_currentGame && rate != m_currentGame->getSimulationRate() &&
-				(msg->messageType == LANMessage::MSG_SET_ACCEPT || msg->messageType == LANMessage::MSG_MAP_AVAILABILITY ||
-				 msg->messageType == LANMessage::MSG_GAME_OPTIONS || msg->messageType == LANMessage::MSG_GAME_START_TIMER ||
-				 msg->messageType == LANMessage::MSG_GAME_START || msg->messageType == LANMessage::MSG_REQUEST_GAME_LEAVE ||
-				 msg->messageType == LANMessage::MSG_INACTIVE))
+			if (m_currentGame && !acceptRoomPacket(*msg, rate, senderIP, *m_currentGame))
 			{
 				m_transport->m_inBuffer[i].length = 0;
 				continue;
@@ -530,7 +626,7 @@ void LANAPI::update()
 				// Location specification
 			case LANMessage::MSG_REQUEST_LOCATIONS:		// Hey, where is everybody?
 				DEBUG_LOG(("LANAPI::update - got a MSG_REQUEST_LOCATIONS from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
-				handleRequestLocations( msg, senderIP );
+				handleRequestLocations(msg, senderIP, rate);
 				break;
 			case LANMessage::MSG_GAME_ANNOUNCE:				// Here someone is, and here's his game info!
 				DEBUG_LOG(("LANAPI::update - got a MSG_GAME_ANNOUNCE from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
@@ -542,7 +638,7 @@ void LANAPI::update()
 				break;
 			case LANMessage::MSG_REQUEST_GAME_INFO:
 				DEBUG_LOG(("LANAPI::update - got a MSG_REQUEST_GAME_INFO from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
-				handleRequestGameInfo( msg, senderIP );
+				handleRequestGameInfo(msg, senderIP, rate);
 				break;
 
 				// Joining games
@@ -685,7 +781,9 @@ void LANAPI::update()
 	LANGameInfo *game = m_games;
 	while (game)
 	{
-		if (game != m_currentGame && game->getLastHeard() + s_resendDelta*2 < now)
+		// GeneralsX @bugfix Captain97r 28/12/2026 Keep the requested room until the join completes or times out.
+		const Bool pendingJoin = m_pendingAction == ACT_JOIN && game->getHostIP() == m_joinHost && game->getName() == m_joinName;
+		if (game != m_currentGame && !pendingJoin && game->getLastHeard() + s_resendDelta*2 < now)
 		{
 			// He's gone!
 			// GeneralsX @build GitHubCopilot 12/04/2026 Trace lobby-game pruning to verify whether hosts disappear due to hearbeat expiry.
@@ -852,6 +950,9 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 	msg.messageType = LANMessage::joinRequest(m_joinRate);
 	fillInLANMessage( &msg );
 	msg.setSimulationRate(m_joinRate);
+	// GeneralsX @feature Captain97r 12/12/2026 Let a 60 Hz host know we can also play at 30 Hz.
+	msg.GameToJoin.fallbackProfile = LANMessage::native60Profile;
+	msg.GameToJoin.roomSeed = game->getSeed();
 	msg.GameToJoin.gameIP = game->getSlot(0)->getIP();
 	msg.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
 	msg.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
@@ -949,7 +1050,7 @@ void LANAPI::RequestGameAnnounce()
 				return;
 			}
 
-			LANMessage reply;
+			LANMessage reply{};
 			fillInLANMessage( &reply );
 			reply.messageType = LANMessage::MSG_GAME_ANNOUNCE;
 
@@ -1043,6 +1144,9 @@ void LANAPI::RequestGameStart()
 
 	LANMessage msg;
 	msg.messageType = LANMessage::MSG_GAME_START;
+	msg.StartTimer.seconds = 0;
+	msg.StartTimer.fallbackProfile = LANMessage::native60Profile;
+	msg.StartTimer.roomSeed = m_currentGame->getSeed();
 	fillInLANMessage( &msg );
 	sendMessage(&msg);
 	m_transport->update(); // force a send
@@ -1068,6 +1172,8 @@ void LANAPI::RequestGameStartTimer( Int seconds )
 	LANMessage msg;
 	msg.messageType = LANMessage::MSG_GAME_START_TIMER;
 	msg.StartTimer.seconds = seconds;
+	msg.StartTimer.fallbackProfile = LANMessage::native60Profile;
+	msg.StartTimer.roomSeed = m_currentGame->getSeed();
 	fillInLANMessage( &msg );
 	sendMessage(&msg);
 	m_transport->update(); // force a send
@@ -1087,6 +1193,9 @@ void LANAPI::RequestGameOptions( AsciiString gameOptions, Bool isPublic, Unsigne
 	LANMessage msg;
 	fillInLANMessage( &msg );
 	msg.messageType = LANMessage::MSG_GAME_OPTIONS;
+	// GeneralsX @feature Captain97r 12/12/2026 Repeat the stamp on every options refresh in case the first packet is lost.
+	msg.GameOptions.fallbackProfile = LANMessage::native60Profile;
+	msg.GameOptions.roomSeed = m_currentGame->getSeed();
 	strlcpy(msg.GameOptions.options, gameOptions.str(), ARRAY_SIZE(msg.GameOptions.options));
 	sendMessage(&msg, ip);
 
@@ -1136,6 +1245,7 @@ void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 	// GeneralsX @feature Captain97r 12/12/2026 Snapshot the host preference once, after enterGame resets the CRC interval.
 	const Int rate = OptionPreferences().getNativeSimulationRate();
 	myGame->setSimulationRate(rate);
+	myGame->allowFallback(true);
 	myGame->setCRCInterval(networkCRCIntervalForRate(rate), GameInfo::crcIntervalForRate(rate));
 	UnicodeString s;
 	s.format(L"%8.8X%8.8X", m_localIP, myGame->getSeed());

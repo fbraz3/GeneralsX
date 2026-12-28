@@ -90,6 +90,9 @@ public:
 	void setLastHeard( UnsignedInt lastHeard ) { m_lastHeard = lastHeard; }
 	// GeneralsX @feature Captain97r 12/12/2026 The room owns the rate. Zero marks an unsupported profile.
 	Int getSimulationRate() const { return m_simulationRate; }
+	// GeneralsX @feature Captain97r 12/12/2026 A fixed 60 Hz peer prevents a downgrade for the rest of this room.
+	Bool canFallBack() const { return m_simulationRate == 60 && m_allowFallback && !isGameInProgress(); }
+	void allowFallback(Bool enabled) { m_allowFallback = enabled; }
 	void setSimulationRate(Int rate) { m_simulationRate = rate == BaseFps || rate == 60 ? rate : 0; }
 	LANGameInfo *getNext() { return m_next; }
 	void setNext( LANGameInfo *next ) { m_next = next; }
@@ -168,6 +171,7 @@ public:
 
 private:
 	Int m_simulationRate = 0;
+	Bool m_allowFallback = false;
 	LANGameInfo *m_next;																///< Pointer for linked list
 	UnsignedInt m_lastHeard;														///< The last time we heard from this game (for timeout purposes)
 	UnicodeString m_gameName;														///< Game name.  @todo: are game names based off of host player names?

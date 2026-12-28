@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include <cstring>
 #include <filesystem>
 #include <random>
 #include <gtest/gtest.h>
@@ -245,4 +246,31 @@ TEST(FixedSimulationProfile, LANJoinUsesMatchingOpcodeAndPacketLayout)
 		EXPECT_EQ(0, packet.advertisedSimulationRate(sizeof(packet)));
 		EXPECT_EQ(30, packet.advertisedSimulationRate(LANMessage::legacySize()));
 	}
+}
+
+// GeneralsX @feature Captain97r 12/12/2026 Fixed clients see the original options and the 30 Hz packet length.
+TEST(FixedSimulationProfile, FlexibleRoomAdvertisesWithoutChangingLegacyOptions)
+{
+	LANMessage packet{};
+	packet.messageType = LANMessage::MSG_GAME_ANNOUNCE;
+	packet.setSimulationRate(60);
+	const char options[] = "M=map;C=200;";
+	std::memcpy(packet.GameInfo.options, options, sizeof(options));
+	packet.offerFallback();
+	EXPECT_EQ(471, packet.wireSize());
+	EXPECT_EQ(60, packet.advertisedSimulationRate(packet.wireSize()));
+	EXPECT_STREQ(options, packet.GameInfo.options);
+
+	auto &payload = packet.GameInfo.options;
+	payload[sizeof(payload) - 1] ^= 1;
+	EXPECT_EQ(0, packet.advertisedSimulationRate(packet.wireSize()));
+
+	// Leave no room for the extension. The ordinary full-size 60 Hz announcement must remain valid.
+	std::memset(payload, 'A', sizeof(payload) - 1);
+	payload[sizeof(payload) - 1] = 0;
+	packet.setSimulationRate(60);
+	packet.offerFallback();
+	EXPECT_EQ(475, packet.wireSize());
+	EXPECT_EQ(60, packet.advertisedSimulationRate(packet.wireSize()));
+	EXPECT_EQ(sizeof(payload) - 1, std::strlen(payload));
 }

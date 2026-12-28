@@ -601,10 +601,29 @@ static void handleTeamSelection(int index)
 	}
 }
 
+// GeneralsX @feature Captain97r 12/12/2026 Refresh the rate when an older peer joins.
+static void updateLANRoomLabel()
+{
+	if (staticLocalIP && TheLAN)
+	{
+		UnsignedInt localIP = TheLAN->GetLocalIP();
+		UnicodeString ipStr;
+		if (localIP != 0)
+		{
+			ipStr.format(L"IP: %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(localIP));
+		}
+		// GeneralsX @feature Captain97r 12/12/2026 Show the host's clock alongside the local address, including Direct Connect.
+		if (LANGameInfo *room = TheLAN->GetMyGame())
+			ipStr.concat(room->getSimulationRate() == 60 ? L"  [60 Hz]" : L"  [30 Hz]");
+		GadgetStaticTextSetText(staticLocalIP, ipStr);
+	}
+}
+
 void lanUpdateSlotList()
 {
 	if(!AreSlotListUpdatesEnabled() || s_isIniting)
 		return;
+	updateLANRoomLabel();
 	UpdateSlotList( TheLAN->GetMyGame(), comboBoxPlayer, comboBoxColor,
 		comboBoxPlayerTemplate, comboBoxTeam, buttonAccept, buttonStart, buttonMapStartPosition);
 
@@ -830,19 +849,7 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	InitLanGameGadgets();
 	EnableSlotListUpdates(TRUE);
 
-	if (staticLocalIP && TheLAN)
-	{
-		UnsignedInt localIP = TheLAN->GetLocalIP();
-		UnicodeString ipStr;
-		if (localIP != 0)
-		{
-			ipStr.format(L"IP: %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(localIP));
-		}
-		// GeneralsX @feature Captain97r 12/12/2026 Show the host's clock alongside the local address, including Direct Connect.
-		if (LANGameInfo *room = TheLAN->GetMyGame())
-			ipStr.concat(room->getSimulationRate() == 60 ? L"  [60 Hz]" : L"  [30 Hz]");
-		GadgetStaticTextSetText(staticLocalIP, ipStr);
-	}
+	updateLANRoomLabel();
 	Int start = 0;
 
 	// Make sure the text fields are clear
