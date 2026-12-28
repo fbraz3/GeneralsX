@@ -24,7 +24,7 @@ the original GenTool available.
 
 | Feature | Trigger | Notes |
 |---|---|---|
-| Screenshot | `F11` | PNG saved to `~/Pictures/GeneralsX/`. macOS: `screencapture`. Linux: ImageMagick `import` (X11) or `gnome-screenshot`. |
+| Screenshot | `F11` | PNG saved to `~/Pictures/GeneralsX/`. macOS: `screencapture`. Linux: ImageMagick `import` (X11) or `gnome-screenshot`. Unavailable inside Flatpak (use built-in `F12` for JPEG or `Ctrl + F12` for PNG, saved to `Screenshots/`). |
 | Cursor lock toggle | `Scroll Lock` | Confines mouse to the game window. SDL3 — works on every platform. |
 | Brightness up | `Ctrl + Page Up` | +8 step on the gamma curve, range −128…+128. |
 | Brightness down | `Ctrl + Page Down` | −8 step. macOS: CoreGraphics. Linux: XF86VidMode (X11 only — no-op under Wayland). |
