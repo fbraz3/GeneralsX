@@ -1,6 +1,11 @@
 #include "SagePatch/Hooks.h"
 #include "SagePatch/Logger.h"
 
+#if defined(__linux__)
+#include <cstdlib>
+#include <unistd.h>
+#endif
+
 namespace sagepatch {
 
 #if defined(__APPLE__)
@@ -25,7 +30,18 @@ static void onUnload() {
 
 void init() {
     SAGEPATCH_LOG("Hot-keys:");
+// GeneralsX @bugfix MrMeeseeks 28/12/2026 Do not advertise F11 PNG capture inside Flatpak sandbox
+#if defined(__linux__)
+    const char* flatpakId = getenv("FLATPAK_ID");
+    const bool inFlatpak = (flatpakId && *flatpakId) || (access("/.flatpak-info", F_OK) == 0);
+    if (inFlatpak) {
+        SAGEPATCH_LOG("  F11             unavailable in Flatpak (use F12 / Ctrl+F12 built-in screenshot)");
+    } else {
+        SAGEPATCH_LOG("  F11             screenshot (PNG to ~/Pictures/GeneralsX)");
+    }
+#else
     SAGEPATCH_LOG("  F11             screenshot (PNG to ~/Pictures/GeneralsX)");
+#endif
     SAGEPATCH_LOG("  Scroll Lock     toggle cursor lock");
     SAGEPATCH_LOG("  Ctrl+PageUp/Dn  brightness +/-");
     SAGEPATCH_LOG("  Ctrl+1..5       window position (center / TL / TR / BL / BR)");
