@@ -76,12 +76,14 @@ static void screenshotThreadFunc(ScreenshotThreadData* data)
 
 	// TheSuperHackers @feature bobtista 08/07/2026 Save screenshots into a Screenshots subfolder
 	// to keep the user data root folder tidy.
+	// GeneralsX @bugfix fbraz3 27/12/2026 Use platform path separator for Screenshots directory on POSIX systems
 	char pathname[_MAX_PATH];
 	strlcpy(pathname, data->userDataDirectory, ARRAY_SIZE(pathname));
-	strlcat(pathname, "Screenshots\\", ARRAY_SIZE(pathname));
 #ifdef _WIN32
+	strlcat(pathname, "Screenshots\\", ARRAY_SIZE(pathname));
 	CreateDirectory(pathname, nullptr);
 #else
+	strlcat(pathname, "Screenshots/", ARRAY_SIZE(pathname));
 	std::error_code ec;
 	std::filesystem::create_directory(pathname, ec);
 #endif
