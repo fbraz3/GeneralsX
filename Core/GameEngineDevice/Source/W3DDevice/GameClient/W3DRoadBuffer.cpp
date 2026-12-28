@@ -2958,10 +2958,10 @@ void W3DRoadBuffer::insertCurveSegmentAt(Int ndx1, Int ndx2)
 		direction.Rotate(angle);
 		pt1 = pt2+direction;
 
+		// GeneralsX @bugfix fadi-labib 28/12/2026 Check for a free segment before writing to it.
+		CHECK_SEGMENTS;
 		m_roads[m_numRoads].m_pt1.loc=pt2;
 		m_roads[m_numRoads].m_pt2.loc=pt1;
-
-		CHECK_SEGMENTS;
 		m_roads[m_numRoads].m_pt1.last = true; // if not, that one will clear flag in prior loop.
 		m_roads[m_numRoads].m_pt2.last = true; // if not, that one will clear flag in prior loop.
 		m_roads[m_numRoads].m_scale = m_roads[ndx1].m_scale;
