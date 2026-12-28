@@ -28,7 +28,12 @@ void init() {
     SAGEPATCH_LOG("  F11             screenshot (PNG to ~/Pictures/GeneralsX)");
     SAGEPATCH_LOG("  Scroll Lock     toggle cursor lock");
     SAGEPATCH_LOG("  Ctrl+PageUp/Dn  brightness +/-");
-    SAGEPATCH_LOG("  Ctrl+1..5       window position (center / TL / TR / BL / BR)");
+// GeneralsX @bugfix MrMeeseeks 28/12/2026 Match banner hotkey text to KeyHandler (Ctrl+Alt+1..5 / Cmd+Alt+1..5)
+#ifdef __APPLE__
+    SAGEPATCH_LOG("  Cmd+Alt+1..5    window position (center / TL / TR / BL / BR)");
+#else
+    SAGEPATCH_LOG("  Ctrl+Alt+1..5   window position (center / TL / TR / BL / BR; X11 only, unsupported on Wayland)");
+#endif
 }
 
 void shutdown() {}

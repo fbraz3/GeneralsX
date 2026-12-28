@@ -1,5 +1,6 @@
-// Window position presets — Ctrl+1..5 to snap the window to common positions
-// on the active display. SDL3 does the work; works on every platform.
+// Window position presets — Ctrl+Alt+1..5 (Cmd+Alt+1..5 on macOS) to snap the
+// window to common positions on the active display. Uses SDL3 (unsupported on
+// Wayland, where compositors reject programmatic window positioning).
 
 #include "SagePatch/Features.h"
 #include "SagePatch/Logger.h"
@@ -52,7 +53,12 @@ void moveWindow(SDL_Window* window, WindowPosition where) {
             break;
     }
 
-    SDL_SetWindowPosition(window, x, y);
+    // GeneralsX @bugfix MrMeeseeks 28/12/2026 Check SDL_SetWindowPosition return value so Wayland refusals are not logged as moves
+    if (!SDL_SetWindowPosition(window, x, y)) {
+        SAGEPATCH_LOG("Window position: %s (%d,%d) failed: %s",
+                      name, x, y, SDL_GetError());
+        return;
+    }
     SAGEPATCH_LOG("Window position: %s (%d,%d)", name, x, y);
 }
 

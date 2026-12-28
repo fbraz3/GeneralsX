@@ -28,11 +28,11 @@ the original GenTool available.
 | Cursor lock toggle | `Scroll Lock` | Confines mouse to the game window. SDL3 — works on every platform. |
 | Brightness up | `Ctrl + Page Up` | +8 step on the gamma curve, range −128…+128. |
 | Brightness down | `Ctrl + Page Down` | −8 step. macOS: CoreGraphics. Linux: XF86VidMode (X11 only — no-op under Wayland). |
-| Window snap: center | `Ctrl + 1` | SDL3 `SDL_SetWindowPosition` to display center. |
-| Window snap: top-left | `Ctrl + 2` | |
-| Window snap: top-right | `Ctrl + 3` | |
-| Window snap: bottom-left | `Ctrl + 4` | |
-| Window snap: bottom-right | `Ctrl + 5` | |
+| Window snap: center | `Ctrl + Alt + 1` | SDL3 `SDL_SetWindowPosition` to display center (`Cmd + Alt + 1..5` on macOS). Unsupported on Wayland. |
+| Window snap: top-left | `Ctrl + Alt + 2` | |
+| Window snap: top-right | `Ctrl + Alt + 3` | |
+| Window snap: bottom-left | `Ctrl + Alt + 4` | |
+| Window snap: bottom-right | `Ctrl + Alt + 5` | |
 | Camera zoom range | (passive) | `MaxCameraHeight=800`, `MinCameraHeight=60`, `EnforceMaxCameraHeight=No`. |
 | Camera pitch | (passive) | `CameraPitch=50` (vanilla ~63). |
 | Keyboard scroll speed | (passive) | `KeyboardScrollSpeedFactor=1.0` (vanilla 0.5). |
@@ -99,7 +99,7 @@ Game process (GeneralsXZH)
     │       └── SDL_PollEvent gets replaced (interpose table on macOS,
     │           symbol override + dlsym RTLD_NEXT on Linux)
     │              │
-    │              └── F11, Scroll Lock, Ctrl+PgUp/Dn, Ctrl+1..5 → SagePatch handlers
+    │              └── F11, Scroll Lock, Ctrl+PgUp/Dn, Ctrl+Alt+1..5 → SagePatch handlers
     │                      │
     │                      └── Per-platform: screencapture / ImageMagick,
     │                          CoreGraphics gamma / XF86VidMode, SDL_SetWindowPosition
