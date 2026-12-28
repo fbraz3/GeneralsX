@@ -1,6 +1,8 @@
-// Linux screenshot via ImageMagick `import` — captures by X11 window id.
-// Wayland fallback: `grim -g <geom>` if available. We do not depend on either
-// at link time; if neither is installed, we log a hint and skip.
+// Linux screenshot via ImageMagick `import` (X11 window id) or
+// `gnome-screenshot`. We do not depend on either at link time; if neither is
+// available, we log a hint pointing to the engine's built-in F12 / Ctrl+F12
+// screenshot hotkeys. Inside Flatpak, external capture tools and ~/Pictures
+// are not available in the sandbox, so F11 reports that limitation directly.
 
 #include "SagePatch/Features.h"
 #include "SagePatch/Logger.h"
@@ -62,9 +64,23 @@ static bool tryGnomeScreenshot(const char* path) {
     return stat(path, &st) == 0 && st.st_size > 0;
 }
 
+// GeneralsX @bugfix MrMeeseeks 28/12/2026 Detect Flatpak sandbox where external capture tools and ~/Pictures are unavailable
+static bool isRunningInFlatpak() {
+    const char* flatpakId = getenv("FLATPAK_ID");
+    if (flatpakId && *flatpakId) {
+        return true;
+    }
+    return access("/.flatpak-info", F_OK) == 0;
+}
+
 void takeScreenshot(SDL_Window* window) {
     if (!window) {
         SAGEPATCH_LOG("Screenshot: no window");
+        return;
+    }
+
+    if (isRunningInFlatpak()) {
+        SAGEPATCH_LOG("Screenshot: F11 external capture is unavailable in Flatpak; use F12 (JPEG) or Ctrl+F12 (PNG) for built-in screenshots saved to Screenshots/.");
         return;
     }
 
@@ -87,7 +103,7 @@ void takeScreenshot(SDL_Window* window) {
     if (ok) {
         SAGEPATCH_LOG("Screenshot saved: %s", path);
     } else {
-        SAGEPATCH_LOG("Screenshot: install ImageMagick (`import`) or gnome-screenshot to enable.");
+        SAGEPATCH_LOG("Screenshot: install ImageMagick (`import`) or gnome-screenshot to enable F11, or use F12 (JPEG) / Ctrl+F12 (PNG) for built-in screenshots.");
         SAGEPATCH_LOG("Screenshot: target was %s", path);
     }
 }
