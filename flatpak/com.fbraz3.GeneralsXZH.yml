@@ -150,7 +150,7 @@ modules:
         fi
 
         # SagePatch (optional QoL: F11 screenshot, Scroll Lock cursor lock,
-        # Ctrl+PgUp/Dn brightness, Ctrl+1..5 window snap). Loaded via LD_PRELOAD
+        # Ctrl+PgUp/Dn brightness, Ctrl+Alt+1..5 window snap). Loaded via LD_PRELOAD
         # only if the .so is present in /app/lib.
         if [[ -f /app/lib/libsage_patch.so && "${SAGE_PATCH_DISABLED:-0}" != "1" ]]; then
           if [[ -n "${LD_PRELOAD:-}" ]]; then
