@@ -94,6 +94,8 @@ constexpr FourCC seq_id = {'s', 'e', 'q', ' '};
 constexpr FourCC rate_id = {'r', 'a', 't', 'e'};
 constexpr FourCC list_id = {'L', 'I', 'S', 'T'};
 
+// GeneralsX @bugfix fadi-labib 28/12/2026 Pack the structs, because a chunk can start at any offset in the file.
+#pragma pack(push, 1)
 struct ANIHeader
 {
 	uint32_t size; // Should be 32 bytes (all fields below)
@@ -113,8 +115,22 @@ struct RIFFChunk
 	uint32_t size; // Size of the file minus 8 bytes
 	FourCC type; // Should be 'ACON' in the first chunk
 };
+#pragma pack(pop)
 
 static_assert(sizeof(ANIHeader) == 36, "ANIHeader size is not 36 bytes");
+
+// GeneralsX @bugfix fadi-labib 28/12/2026 Check that a chunk lies inside the file before reading it.
+// The header must fit before the size of the data can be checked.
+static bool chunkHeaderFits(const RIFFChunk* chunk, const char* end)
+{
+	return end - (const char*)chunk >= (ptrdiff_t)sizeof(RIFFChunk);
+}
+
+static bool chunkDataFits(const RIFFChunk* chunk, const char* end)
+{
+	// The type is counted in the size of the chunk
+	return (size_t)(end - (const char*)&chunk->type) >= chunk->size;
+}
 
 static RIFFChunk* getNextChunk(RIFFChunk* chunk)
 {
@@ -196,8 +212,9 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 		return NULL;
 	}
 
+	const char* file_end = file_buffer + size;
 	RIFFChunk *riff_header = (RIFFChunk*)file_buffer;
-	if (riff_header->id != riff_id)
+	if (!chunkHeaderFits(riff_header, file_end) || riff_header->id != riff_id)
 	{
 		DEBUG_LOG(("SDL3Mouse::loadCursorFromFile: Not a RIFF file"));
 		delete[] file_buffer;
@@ -215,11 +232,11 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 
 	RIFFChunk* chunk = (RIFFChunk*)((char*)file_buffer + sizeof(RIFFChunk));
 
-	while (chunk != NULL && (char *)chunk < file_buffer + size)
+	while (chunk != NULL && chunkHeaderFits(chunk, file_end))
 	{
 		if (chunk->id == anih_id)
 		{
-			if (chunk->size != sizeof(ANIHeader))
+			if (chunk->size != sizeof(ANIHeader) || !chunkDataFits(chunk, file_end))
 			{
 				DEBUG_LOG(("SDL3Mouse::loadCursorFromFile: Invalid ANI header size"));
 				delete cursor;
@@ -240,9 +257,9 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 			bool has_hotspot = false;
 
 			RIFFChunk *frame = (RIFFChunk*)((char *)chunk + sizeof(RIFFChunk));
-			while (frame != NULL && (char *)frame < file_buffer + size)
+			while (frame != NULL && chunkHeaderFits(frame, file_end))
 			{
-				if (frame->id == icon_id)
+				if (frame->id == icon_id && chunkDataFits(frame, file_end))
 				{
 					const void *frame_buffer = getChunkData(frame);
 					SDL_IOStream *io_stream = SDL_IOFromConstMem(frame_buffer, frame->size);
