@@ -389,6 +389,11 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 	buttonHost = TheWindowManager->winGetWindowFromId( nullptr, buttonHostID );
 	buttonJoin = TheWindowManager->winGetWindowFromId( nullptr, buttonJoinID );
 	buttonDirectConnect = TheWindowManager->winGetWindowFromId( nullptr, buttonDirectConnectID );
+#if !defined(SAGE_USE_GAMESPY) && !defined(SAGE_USE_NGMP)
+	// GeneralsX @bugfix bulle21 28/12/2026 NetworkDirectConnect is not built without GameSpy/NGMP, so disable its button.
+	if (buttonDirectConnect)
+		buttonDirectConnect->winEnable(FALSE);
+#endif
 	buttonChat = TheWindowManager->winGetWindowFromId( nullptr,buttonChatID  );
 	staticToolTip = TheWindowManager->winGetWindowFromId( nullptr, staticToolTipID );
 	textEntryPlayerName = TheWindowManager->winGetWindowFromId( nullptr, textEntryPlayerNameID );

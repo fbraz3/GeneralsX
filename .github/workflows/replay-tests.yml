@@ -26,7 +26,7 @@ on:
         required: false
         type: string
         default: "github"
-        description: "macOS runner selection: github or local"
+        description: "macOS runner selection: github, local or intel"
     secrets:
       ASSETS_KEY:
         required: true
@@ -35,7 +35,7 @@ on:
 jobs:
   replay-test-zh:
     name: ZH Replay Tests (${{ inputs.platform }})
-    runs-on: ${{ inputs.platform == 'macos' && (inputs.macos-runner == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "local-mac"]') || 'macos-latest') || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.platform == 'macos' && (inputs.macos-runner == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "local-mac"]') || inputs.macos-runner == 'intel' && 'macos-15-intel' || 'macos-latest') || 'ubuntu-latest' }}
     timeout-minutes: 45
 
     steps:

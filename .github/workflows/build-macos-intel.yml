@@ -1,0 +1,164 @@
+name: Build macOS Intel
+
+# GeneralsX @build bulle21 28/12/2026 On-demand check of the experimental macos-intel preset (Zero Hour only).
+# Manual only: not called by ci.yml or release.yml, so it never blocks a pull request or a release.
+# Two runners:
+#   macos-latest    cross-compiles x86_64 on Apple Silicon. Build check only, no replays.
+#   macos-15-intel  builds natively and can run the replay tests. These runners are scarce, a job can
+#                   be cancelled after 15 minutes without starting, and GitHub plans to retire them in 2027.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        description: "macos-latest: cross-compile only. macos-15-intel: native build, replays possible"
+        options:
+          - macos-latest
+          - macos-15-intel
+        default: macos-latest
+      run_replays:
+        type: boolean
+        description: "Run the headless replay tests (macos-15-intel only, needs the ASSETS_KEY secret)"
+        default: true
+
+env:
+  PRESET: macos-intel
+
+jobs:
+  build:
+    name: generalsxzh@macos-intel
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: 'ffc071e0c08432c60c9b64f00334c0227667931b'
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-bincache
+          key: vcpkg-bincache-${{ runner.os }}-x64-on-${{ runner.arch }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
+          restore-keys: |
+            vcpkg-bincache-${{ runner.os }}-x64-on-${{ runner.arch }}-
+
+      - name: Configure vcpkg cache directory
+        run: |
+          cacheDir="${{ github.workspace }}/vcpkg-bincache"
+          mkdir -p "$cacheDir"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$cacheDir,readwrite" >> "$GITHUB_ENV"
+
+      # Build tools only: the preset takes its libraries from vcpkg and FetchContent, not from Homebrew.
+      - name: Install build tools
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install ninja nasm pkgconf ccache autoconf autoconf-archive automake libtool
+          cmake --version | head -1
+          clang --version | head -1
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-macos-intel-on-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-macos-intel-on-${{ runner.arch }}-
+
+      # The preset ignores /usr/local so that Homebrew libraries are not picked up by mistake.
+      # Homebrew also installs its tools under the ignored prefix, so their paths are given explicitly.
+      # On Apple Silicon, /opt/homebrew is ignored too, and vcpkg builds its own tools for arm64.
+      - name: Configure CMake
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          HOST_ARGS=()
+          if [ "$(uname -m)" = "arm64" ]; then
+            HOST_ARGS+=(-DVCPKG_HOST_TRIPLET=arm64-osx)
+            HOST_ARGS+=("-DCMAKE_IGNORE_PREFIX_PATH=/usr/local;/opt/local;/opt/homebrew")
+          fi
+          cmake --preset "$PRESET" ${HOST_ARGS[@]+"${HOST_ARGS[@]}"} \
+            -DCMAKE_MAKE_PROGRAM="$(command -v ninja)" \
+            -DPKG_CONFIG_EXECUTABLE="$(command -v pkg-config)" \
+            -DCMAKE_C_COMPILER_LAUNCHER="$(command -v ccache)" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER="$(command -v ccache)" \
+            2>&1 | tee logs/configure_macos_intel.log
+
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-bincache
+          key: ${{ steps.vcpkg_cache.outputs.cache-primary-key }}
+
+      - name: Build z_generals
+        run: |
+          set -o pipefail
+          cmake --build "build/$PRESET" --target z_generals -j "$(sysctl -n hw.ncpu)" \
+            2>&1 | tee logs/build_zh_macos_intel.log
+
+      - name: Verify binary
+        run: |
+          BINARY="build/$PRESET/GeneralsMD/GeneralsXZH"
+          file "$BINARY"
+          lipo -archs "$BINARY" | grep -qx "x86_64"
+          otool -L "$BINARY"
+          if otool -L "$BINARY" | grep -E "/usr/local/|/opt/"; then
+            echo "::error::The binary links a Homebrew or MacPorts library"
+            exit 1
+          fi
+
+      # Same layout as the arm64 bundle, reduced to what replay-tests.yml needs.
+      - name: Package for replay tests
+        run: |
+          RESOURCES="package/GeneralsXZH.app/Contents/Resources"
+          mkdir -p "$RESOURCES/bin" "$RESOURCES/lib"
+          cp "build/$PRESET/GeneralsMD/GeneralsXZH" "$RESOURCES/bin/"
+          cp -a "build/$PRESET"/_deps/sdl3-build/libSDL3*.dylib "$RESOURCES/lib/"
+          cp -a "build/$PRESET"/_deps/sdl3_image-build/libSDL3_image*.dylib "$RESOURCES/lib/"
+          python3 scripts/tooling/build_big.py pack assets/generalsx-big "$RESOURCES/generalsx.big"
+          (cd package && zip -qry ../macos-x86_64-GeneralsXZH.zip GeneralsXZH.app)
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs-macos-intel
+          path: logs/
+          retention-days: 7
+
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-x86_64-GeneralsXZH.zip
+          path: macos-x86_64-GeneralsXZH.zip
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+
+  replay-test:
+    name: Replay Tests (macos-intel)
+    needs: build
+    if: inputs.run_replays && inputs.runner == 'macos-15-intel'
+    uses: ./.github/workflows/replay-tests.yml
+    with:
+      platform: macos
+      game-artifact: macos-x86_64-GeneralsXZH.zip
+      macos-runner: intel
+    secrets:
+      ASSETS_KEY: ${{ secrets.ASSETS_KEY }}
