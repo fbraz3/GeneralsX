@@ -31,6 +31,7 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -96,6 +97,8 @@ public:
 	bool drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw) override;
 
 	bool present() override;
+	uint64_t queryLastGpuFrameTimeNs() const override;
+	uint64_t queryLastGpuFrameSample(uint64_t *outSeq) const override;
 
 	static bool canActiveDeviceSubmitFrame();
 
@@ -244,6 +247,29 @@ private:
 	WGPUTextureFormat m_activeColorFormat = WGPUTextureFormat_RGBA8Unorm;
 	bool m_activeHasDepth = true;
 	uint32_t m_activeSampleCount = 1;
+	uint32_t m_activeTargetWidth = 0u;
+	uint32_t m_activeTargetHeight = 0u;
+
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Optional WebGPU timestamp-query state for Dynamic Resolution Scaling
+	struct TimestampReadbackState
+	{
+		WGPUBuffer readbackBuffer = nullptr;
+		std::atomic<bool> mappingInFlight{ false };
+		std::atomic<bool> destroyed{ false };
+		std::mutex sampleMutex;
+		uint64_t lastGpuFrameTimeNs = 0u;
+		uint64_t lastGpuFrameSeq = 0u;
+	};
+	bool m_timestampQueryEnabled = false;
+	bool m_timestampBegunThisFrame = false;
+	bool m_timestampCopyQueued = false;
+	WGPUQuerySet m_timestampQuerySet = nullptr;
+	WGPUBuffer m_timestampResolveBuffer = nullptr;
+	std::shared_ptr<TimestampReadbackState> m_timestampState = std::make_shared<TimestampReadbackState>();
+
+	void applyViewportAndScissor(const RHI::GfxViewport &viewport);
+	void initTimestampQueries();
+	void releaseTimestampQueries();
 
 	std::array<UploadFrame, kUploadFrameCount> m_uploadFrames;
 	size_t m_activeUploadFrame = 0;

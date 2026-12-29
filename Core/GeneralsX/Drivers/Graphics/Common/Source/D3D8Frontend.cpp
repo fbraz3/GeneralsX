@@ -989,10 +989,23 @@ D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3
 			instanceCount);
 	};
 	registerInstancedDrawHook(hook);
+
+	GpuTimerHook timerHook;
+	timerHook.deviceToken = static_cast<IDirect3DDevice8 *>(this);
+	timerHook.queryLastGpuFrameTimeNs = [](void *token) -> uint64_t {
+		auto *dev = static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token));
+		return dev && dev->backend() ? dev->backend()->queryLastGpuFrameTimeNs() : 0u;
+	};
+	timerHook.queryLastGpuFrameSample = [](void *token, uint64_t *outSeq) -> uint64_t {
+		auto *dev = static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token));
+		return dev && dev->backend() ? dev->backend()->queryLastGpuFrameSample(outSeq) : 0u;
+	};
+	registerGpuTimerHook(timerHook);
 }
 
 D3D8Device::~D3D8Device()
 {
+	unregisterGpuTimerHook(static_cast<IDirect3DDevice8 *>(this));
 	unregisterInstancedDrawHook(static_cast<IDirect3DDevice8 *>(this));
 	// Release all held COM resources BEFORE destroying the backend device so
 	// every texture/surface releases its TextureHandle while the backend is live.

@@ -30,6 +30,7 @@ add_executable(graphics_driver_test
     Core/GeneralsX/Drivers/D3D8ShaderIRTest.cpp
     Core/GeneralsX/Drivers/D3D8VertexLayoutTest.cpp
     Core/GeneralsX/Drivers/D3D11DriverTest.cpp
+    Core/GeneralsX/Drivers/DynamicResolutionControllerTest.cpp
     Core/GeneralsX/Drivers/GpuSelectionTest.cpp
     Core/GeneralsX/Drivers/GraphicsDriverFactoryTest.cpp
     Core/GeneralsX/Drivers/MetalDriverTest.cpp

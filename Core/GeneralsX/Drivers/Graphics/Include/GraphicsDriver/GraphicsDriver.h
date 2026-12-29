@@ -277,6 +277,23 @@ bool drawBillboardsInstanced(
 	uint32_t instanceCount);
 
 /**
+ * Optional hook registered by D3D8Frontend devices so DRS/telemetry can read asynchronous
+ * GPU frame durations without depending on IGfxBackend headers.
+ * GeneralsX @feature Mr. Meeseeks 29/12/2026 GPU timer hook for Dynamic Resolution Scaling
+ */
+struct GpuTimerHook
+{
+	void *deviceToken = nullptr;
+	uint64_t (*queryLastGpuFrameTimeNs)(void *deviceToken) = nullptr;
+	uint64_t (*queryLastGpuFrameSample)(void *deviceToken, uint64_t *outSeq) = nullptr;
+};
+
+void registerGpuTimerHook(const GpuTimerHook &hook);
+void unregisterGpuTimerHook(void *deviceToken);
+uint64_t getLastGpuFrameTimeNs(void *d3d8Device);
+uint64_t getLastGpuFrameSample(void *d3d8Device, uint64_t *outSeq);
+
+/**
  * Reset internal selection and lifecycle state (for unit tests).
  */
 void resetGraphicsDriverStateForTesting();

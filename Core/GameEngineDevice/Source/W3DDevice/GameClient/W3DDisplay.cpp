@@ -36,6 +36,7 @@ static void drawFramerateBar();
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <numeric>
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <stdlib.h>
 #include <windows.h>
@@ -94,6 +95,8 @@ static void drawFramerateBar();
 #include "W3DDevice/GameClient/W3DVideoBuffer.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "W3DDevice/GameClient/W3DPostProcess.h"
+#include "GraphicsDriver/DynamicResolutionController.h"
+#include "GraphicsDriver/GraphicsDriver.h"
 #include "W3DDevice/GameClient/W3DDebugDisplay.h"
 #include "W3DDevice/GameClient/W3DProjectedShadow.h"
 #include "W3DDevice/GameClient/W3DScreenshot.h"
@@ -1843,6 +1846,12 @@ void W3DDisplay::drawFPSStats()
 	}
 }
 
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Track effective per-frame DRS dimensions so ShowFPS reports the actual rendered size.
+static bool s_lastFrameDrsSuspended = false;
+static float s_lastFrameDrsScale = 1.0f;
+static uint32_t s_lastFrameDrsW = 0u;
+static uint32_t s_lastFrameDrsH = 0u;
+
 // GeneralsX @feature Mr. Meeseeks 24/12/2026 Release-accessible compact FPS & performance overlay.
 void W3DDisplay::drawFpsOverlay()
 {
@@ -1874,7 +1883,32 @@ void W3DDisplay::drawFpsOverlay()
 		const Real frameMs = (avgFps > 0.01f) ? (1000.0f / avgFps) : 0.0f;
 		const Int drawCalls = Debug_Statistics::Get_Draw_Calls();
 		UnicodeString text;
-		text.format(L"FPS: %.1f (1%% low: %.1f) | %.1f ms | Draws: %d", avgFps, low1Fps, frameMs, drawCalls);
+		const auto &drsCtrl = GeneralsX::Graphics::getDynamicResolutionController();
+		if (drsCtrl.isEnabled())
+		{
+			const auto drsStats = drsCtrl.getStats(static_cast<uint32_t>(getWidth()), static_cast<uint32_t>(getHeight()));
+			const wchar_t *srcTag = drsStats.lastUsedGpuTime ? L"GPU" : L"CPU";
+			if (s_lastFrameDrsSuspended)
+			{
+				text.format(L"FPS: %.1f (1%% low: %.1f) | %.1f ms | Draws: %d | DRS: 100%% (%ux%u paused)",
+					avgFps, low1Fps, frameMs, drawCalls,
+					static_cast<unsigned>(getWidth()), static_cast<unsigned>(getHeight()));
+			}
+			else
+			{
+				const float effScale = s_lastFrameDrsW > 0u ? s_lastFrameDrsScale : drsStats.currentScale;
+				const uint32_t effW = s_lastFrameDrsW > 0u ? s_lastFrameDrsW : drsStats.scaledWidth;
+				const uint32_t effH = s_lastFrameDrsH > 0u ? s_lastFrameDrsH : drsStats.scaledHeight;
+				text.format(L"FPS: %.1f (1%% low: %.1f) | %.1f ms | Draws: %d | DRS: %d%% (%ux%u %ls)",
+					avgFps, low1Fps, frameMs, drawCalls,
+					static_cast<int>(effScale * 100.0f + 0.5f),
+					effW, effH, srcTag);
+			}
+		}
+		else
+		{
+			text.format(L"FPS: %.1f (1%% low: %.1f) | %.1f ms | Draws: %d", avgFps, low1Fps, frameMs, drawCalls);
+		}
 		m_fpsOverlayString->setText(text);
 	}
 
@@ -2280,8 +2314,12 @@ AGAIN:
     #endif
 		{
 			//USE_PERF_TIMER(BigAssRenderLoop)
-			// GeneralsX @performance Mr. Meeseeks 24/12/2026 Skip backbuffer color+Z clear when post-processing redirects and clears m_sceneSurface immediately.
-			const Bool postProcessWillRun = (TheGlobalData->m_loadScreenRender == FALSE) && TheW3DPostProcess && TheW3DPostProcess->willActivate();
+			// GeneralsX @feature Mr. Meeseeks 29/12/2026 Lock DRS to 1.00 during singleplayer pause or TiVO replay fast-forward; keep active on shell map and multiplayer/LAN games.
+			const Bool isSpPaused = TheGameLogic && TheGameLogic->isGamePaused() && !TheGameLogic->isInMultiplayerGame();
+			const Bool isTiVoFastForward = TheGameLogic && !TheGameLogic->isGamePaused() && TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
+			const Bool drsSuspended = isSpPaused || isTiVoFastForward;
+			const Bool postProcessWillRun = (TheGlobalData->m_loadScreenRender == FALSE) && TheW3DPostProcess && TheW3DPostProcess->willActivate(drsSuspended);
+			const auto drsFrameStart = std::chrono::steady_clock::now();
 			static Bool couldRender = true;
 			if ((TheGlobalData->m_breakTheMovie == FALSE) && (TheGlobalData->m_disableRender == false) && WW3D::Begin_Render( !postProcessWillRun, !postProcessWillRun, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK)
 			{
@@ -2303,7 +2341,20 @@ AGAIN:
 				Bool postProcessActive = FALSE;
 				if (TheW3DPostProcess)
 				{
-					postProcessActive = TheW3DPostProcess->beginScene();
+					postProcessActive = TheW3DPostProcess->beginScene(drsSuspended);
+				}
+				s_lastFrameDrsSuspended = (drsSuspended != FALSE);
+				if (postProcessActive && TheW3DPostProcess)
+				{
+					s_lastFrameDrsW = static_cast<uint32_t>(TheW3DPostProcess->getActiveSceneWidth());
+					s_lastFrameDrsH = static_cast<uint32_t>(TheW3DPostProcess->getActiveSceneHeight());
+					s_lastFrameDrsScale = TheW3DPostProcess->getActiveScaleX();
+				}
+				else
+				{
+					s_lastFrameDrsW = static_cast<uint32_t>(getWidth());
+					s_lastFrameDrsH = static_cast<uint32_t>(getHeight());
+					s_lastFrameDrsScale = 1.0f;
 				}
 				if (postProcessWillRun && !postProcessActive)
 				{
@@ -2434,6 +2485,32 @@ AGAIN:
 				Renderer::Set_Transform(RenderTransform_View, savedUiView);
 				Renderer::Set_Transform(RenderTransform_Projection, savedUiProj);
 				WW3D::End_Render();
+
+				// GeneralsX @feature Mr. Meeseeks 29/12/2026 Feed GPU timestamp (preferred, keyed by completion sequence id) or active CPU+Present ms to DRS controller.
+				if (!drsSuspended && GeneralsX::Graphics::getDynamicResolutionController().isEnabled())
+				{
+					static uint64_t s_lastGpuSeq = 0u;
+					static uint32_t s_staleGpuFrames = 0u;
+					uint64_t gpuSeq = 0u;
+					const uint64_t gpuNs = GeneralsX::Graphics::getLastGpuFrameSample(DX8Wrapper::_Get_D3D_Device8(), &gpuSeq);
+					if (gpuNs > 0u && gpuSeq != s_lastGpuSeq && gpuSeq > 0u)
+					{
+						s_lastGpuSeq = gpuSeq;
+						s_staleGpuFrames = 0u;
+						GeneralsX::Graphics::getDynamicResolutionController().recordFrameSample(
+							static_cast<float>(gpuNs) * 1.0e-6f, true);
+					}
+					else
+					{
+						++s_staleGpuFrames;
+						if (gpuSeq == 0u || s_staleGpuFrames > 4u)
+						{
+							const auto drsFrameEnd = std::chrono::steady_clock::now();
+							const float frameMs = std::chrono::duration<float, std::milli>(drsFrameEnd - drsFrameStart).count();
+							GeneralsX::Graphics::getDynamicResolutionController().recordFrameSample(frameMs, false);
+						}
+					}
+				}
 			}
 			else
 			{

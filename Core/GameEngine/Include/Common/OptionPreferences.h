@@ -180,6 +180,11 @@ public:
 	Bool getAirUnitGroundIndicator(Bool defaultVal = TRUE) const;
 	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Release FPS & performance overlay toggle
 	Bool getShowFPS(Bool defaultVal = FALSE) const;
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Dynamic Resolution Scaling (DRS) preferences
+	Bool getDynamicResolutionEnabled(Bool defaultVal = FALSE) const;
+	Int getDynamicResolutionTargetFPS(Int defaultVal = 60) const;
+	Real getDynamicResolutionMinScale(Real defaultVal = 0.50f) const;
+	Real getDynamicResolutionMaxScale(Real defaultVal = 1.00f) const;
 
 	void setAdvancedShadows(Bool val);
 	void setAdvancedLighting(Bool val);
@@ -198,6 +203,10 @@ public:
 	void setPostProcessFXAA(Bool val);
 	void setAirUnitGroundIndicator(Bool val);
 	void setShowFPS(Bool val);
+	void setDynamicResolutionEnabled(Bool val);
+	void setDynamicResolutionTargetFPS(Int val);
+	void setDynamicResolutionMinScale(Real val);
+	void setDynamicResolutionMaxScale(Real val);
 
 	// GeneralsX @feature Mr. Meeseeks 12/06/2026 Audio driver selection preference
 	AsciiString getAudioDriver() const;

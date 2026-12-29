@@ -181,10 +181,18 @@ void WebGPUContext::onAdapterRequest(WGPURequestAdapterStatus status, WGPUAdapte
 
 	context->m_adapter = adapter;
 	WGPUDeviceDescriptor descriptor = WGPU_DEVICE_DESCRIPTOR_INIT;
-	static constexpr WGPUFeatureName compressedTextureFeature = WGPUFeatureName_TextureCompressionBC;
-	if (wgpuAdapterHasFeature(adapter, compressedTextureFeature)) {
-		descriptor.requiredFeatureCount = 1;
-		descriptor.requiredFeatures = &compressedTextureFeature;
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Request optional timestamp-query for DRS GPU timing alongside BC compression.
+	static WGPUFeatureName requestedFeatures[2] = {};
+	size_t requestedFeatureCount = 0;
+	if (wgpuAdapterHasFeature(adapter, WGPUFeatureName_TextureCompressionBC)) {
+		requestedFeatures[requestedFeatureCount++] = WGPUFeatureName_TextureCompressionBC;
+	}
+	if (wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery)) {
+		requestedFeatures[requestedFeatureCount++] = WGPUFeatureName_TimestampQuery;
+	}
+	if (requestedFeatureCount > 0) {
+		descriptor.requiredFeatureCount = requestedFeatureCount;
+		descriptor.requiredFeatures = requestedFeatures;
 	}
 	// GeneralsX @port Codex 04/08/2026 Surface browser WebGPU validation failures through native diagnostics.
 	descriptor.uncapturedErrorCallbackInfo.callback = OnUncapturedError;

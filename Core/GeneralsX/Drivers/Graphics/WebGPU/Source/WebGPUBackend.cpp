@@ -1477,6 +1477,7 @@ fn vertex_ffp_billboard_main(@builtin(vertex_index) vid: u32, input: FfpBillboar
 		return false;
 	}
 
+	initTimestampQueries();
 	m_deviceInitialized = true;
 	g_activeWebGPUBackend = this;
 	return true;
@@ -1542,6 +1543,7 @@ void WebGPUBackend::destroyDevice()
 	{
 		g_activeWebGPUBackend = nullptr;
 	}
+	releaseTimestampQueries();
 	releaseFrame();
 
 	for (TextureSlot &slot : m_textureSlots)
@@ -2057,6 +2059,8 @@ bool WebGPUBackend::beginPass(
 		m_surfaceView = wgpuTextureCreateView(m_surfaceTexture.texture, nullptr);
 		m_encoder = wgpuDeviceCreateCommandEncoder(m_context.device(), nullptr);
 		m_frameLoaded = false;
+		m_timestampBegunThisFrame = false;
+		m_timestampCopyQueued = false;
 	}
 	if (m_pass)
 	{
@@ -2109,6 +2113,17 @@ bool WebGPUBackend::beginPass(
 	m_activeColorFormat = customColorTarget ? customColorFormat : m_context.surfaceFormat();
 	m_activeHasDepth = depthView != nullptr;
 	m_activeSampleCount = sampleCount;
+	if (customColorTarget)
+	{
+		const TextureResource *texRes = findTexture(target.colorTexture);
+		m_activeTargetWidth = texRes ? (std::max)(1u, texRes->desc.width >> target.colorMipLevel) : m_swapchain.width;
+		m_activeTargetHeight = texRes ? (std::max)(1u, texRes->desc.height >> target.colorMipLevel) : m_swapchain.height;
+	}
+	else
+	{
+		m_activeTargetWidth = m_swapchain.width ? m_swapchain.width : m_context.width();
+		m_activeTargetHeight = m_swapchain.height ? m_swapchain.height : m_context.height();
+	}
 
 	const bool mustClearColor = !m_frameLoaded || (clear.flags & RHI::GfxClear_Color) != 0;
 	const bool mustClearDepth = !m_frameLoaded || (clear.flags & RHI::GfxClear_Depth) != 0;
@@ -2135,12 +2150,32 @@ bool WebGPUBackend::beginPass(
 	passDescriptor.colorAttachmentCount = 1;
 	passDescriptor.colorAttachments = &colorAttachment;
 	passDescriptor.depthStencilAttachment = depthView ? &depthAttachment : nullptr;
+	WGPUPassTimestampWrites timestampWrites = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+	if (m_timestampQueryEnabled && m_timestampQuerySet)
+	{
+		timestampWrites.querySet = m_timestampQuerySet;
+		timestampWrites.beginningOfPassWriteIndex = m_timestampBegunThisFrame ? WGPU_QUERY_SET_INDEX_UNDEFINED : 0u;
+		timestampWrites.endOfPassWriteIndex = 1u;
+		passDescriptor.timestampWrites = &timestampWrites;
+		m_timestampBegunThisFrame = true;
+	}
 	m_pass = wgpuCommandEncoderBeginRenderPass(m_encoder, &passDescriptor);
 	if (!m_pass)
 	{
 		return false;
 	}
 	resetPassStateCache();
+	applyViewportAndScissor(viewport);
+	m_frameLoaded = true;
+	return true;
+}
+
+void WebGPUBackend::applyViewportAndScissor(const RHI::GfxViewport &viewport)
+{
+	if (!m_pass)
+	{
+		return;
+	}
 	wgpuRenderPassEncoderSetViewport(
 		m_pass,
 		static_cast<float>(viewport.x),
@@ -2149,8 +2184,82 @@ bool WebGPUBackend::beginPass(
 		static_cast<float>(viewport.height),
 		viewport.minZ,
 		viewport.maxZ);
-	m_frameLoaded = true;
-	return true;
+	if (m_activeTargetWidth > 0u && m_activeTargetHeight > 0u)
+	{
+		const uint32_t sx = (std::min)(viewport.x, m_activeTargetWidth - 1u);
+		const uint32_t sy = (std::min)(viewport.y, m_activeTargetHeight - 1u);
+		const uint32_t maxW = m_activeTargetWidth - sx;
+		const uint32_t maxH = m_activeTargetHeight - sy;
+		const uint32_t sw = std::clamp(viewport.width, 1u, maxW);
+		const uint32_t sh = std::clamp(viewport.height, 1u, maxH);
+		wgpuRenderPassEncoderSetScissorRect(m_pass, sx, sy, sw, sh);
+	}
+}
+
+void WebGPUBackend::initTimestampQueries()
+{
+	releaseTimestampQueries();
+	WGPUDevice device = m_context.device();
+	if (!device || !wgpuDeviceHasFeature(device, WGPUFeatureName_TimestampQuery))
+	{
+		return;
+	}
+	m_timestampState = std::make_shared<TimestampReadbackState>();
+	WGPUQuerySetDescriptor qDesc = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+	qDesc.type = WGPUQueryType_Timestamp;
+	qDesc.count = 2u;
+	m_timestampQuerySet = wgpuDeviceCreateQuerySet(device, &qDesc);
+	if (!m_timestampQuerySet)
+	{
+		return;
+	}
+	WGPUBufferDescriptor resolveDesc = WGPU_BUFFER_DESCRIPTOR_INIT;
+	resolveDesc.size = sizeof(uint64_t) * 2u;
+	resolveDesc.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+	m_timestampResolveBuffer = wgpuDeviceCreateBuffer(device, &resolveDesc);
+
+	WGPUBufferDescriptor readDesc = WGPU_BUFFER_DESCRIPTOR_INIT;
+	readDesc.size = sizeof(uint64_t) * 2u;
+	readDesc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+	m_timestampState->readbackBuffer = wgpuDeviceCreateBuffer(device, &readDesc);
+
+	if (!m_timestampResolveBuffer || !m_timestampState->readbackBuffer)
+	{
+		releaseTimestampQueries();
+		return;
+	}
+	m_timestampQueryEnabled = true;
+}
+
+void WebGPUBackend::releaseTimestampQueries()
+{
+	m_timestampQueryEnabled = false;
+	m_timestampBegunThisFrame = false;
+	m_timestampCopyQueued = false;
+	if (m_timestampState)
+	{
+		m_timestampState->destroyed.store(true, std::memory_order_release);
+		if (m_timestampState->readbackBuffer)
+		{
+			wgpuBufferRelease(m_timestampState->readbackBuffer);
+			m_timestampState->readbackBuffer = nullptr;
+		}
+		{
+			std::lock_guard<std::mutex> lock(m_timestampState->sampleMutex);
+			m_timestampState->lastGpuFrameTimeNs = 0u;
+			m_timestampState->lastGpuFrameSeq = 0u;
+		}
+	}
+	if (m_timestampResolveBuffer)
+	{
+		wgpuBufferRelease(m_timestampResolveBuffer);
+		m_timestampResolveBuffer = nullptr;
+	}
+	if (m_timestampQuerySet)
+	{
+		wgpuQuerySetRelease(m_timestampQuerySet);
+		m_timestampQuerySet = nullptr;
+	}
 }
 
 void WebGPUBackend::endPass()
@@ -2167,17 +2276,7 @@ void WebGPUBackend::endPass()
 
 void WebGPUBackend::setViewport(const RHI::GfxViewport &viewport)
 {
-	if (m_pass)
-	{
-		wgpuRenderPassEncoderSetViewport(
-			m_pass,
-			static_cast<float>(viewport.x),
-			static_cast<float>(viewport.y),
-			static_cast<float>(viewport.width),
-			static_cast<float>(viewport.height),
-			viewport.minZ,
-			viewport.maxZ);
-	}
+	applyViewportAndScissor(viewport);
 }
 
 void WebGPUBackend::releaseFrame()
@@ -3269,6 +3368,25 @@ bool WebGPUBackend::present()
 	}
 	endPass();
 
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Resolve optional GPU timestamp query set without blocking.
+	bool copyQueued = false;
+	if (m_timestampQueryEnabled && m_timestampBegunThisFrame && m_timestampQuerySet &&
+		m_timestampResolveBuffer && m_timestampState && m_timestampState->readbackBuffer)
+	{
+		wgpuCommandEncoderResolveQuerySet(m_encoder, m_timestampQuerySet, 0u, 2u, m_timestampResolveBuffer, 0u);
+		bool expected = false;
+		if (m_timestampState->mappingInFlight.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+		{
+			wgpuCommandEncoderCopyBufferToBuffer(
+				m_encoder,
+				m_timestampResolveBuffer, 0u,
+				m_timestampState->readbackBuffer, 0u,
+				sizeof(uint64_t) * 2u);
+			copyQueued = true;
+		}
+	}
+	m_timestampCopyQueued = copyQueued;
+
 	UploadFrame &uploadFrame = m_uploadFrames[m_activeUploadFrame];
 	if (!uploadFrame.vertices.empty())
 	{
@@ -3296,6 +3414,50 @@ bool WebGPUBackend::present()
 		.userdata1 = new std::shared_ptr<std::atomic<bool>>(uploadFrame.busy),
 		.userdata2 = nullptr,
 	});
+	if (m_timestampCopyQueued && m_timestampState && m_timestampState->readbackBuffer)
+	{
+		auto *tsStatePtr = new std::shared_ptr<TimestampReadbackState>(m_timestampState);
+		wgpuBufferMapAsync(
+			m_timestampState->readbackBuffer,
+			WGPUMapMode_Read,
+			0u,
+			sizeof(uint64_t) * 2u,
+			WGPUBufferMapCallbackInfo {
+				.mode = WGPUCallbackMode_AllowSpontaneous,
+				.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *userdata1, void *) {
+					std::unique_ptr<std::shared_ptr<TimestampReadbackState>> holder(
+						static_cast<std::shared_ptr<TimestampReadbackState> *>(userdata1));
+					if (!holder || !(*holder))
+					{
+						return;
+					}
+					TimestampReadbackState &st = **holder;
+					if (!st.destroyed.load(std::memory_order_acquire) && st.readbackBuffer)
+					{
+						if (status == WGPUMapAsyncStatus_Success)
+						{
+							const auto *ts = static_cast<const uint64_t *>(
+								wgpuBufferGetConstMappedRange(st.readbackBuffer, 0u, sizeof(uint64_t) * 2u));
+							if (ts && ts[1] > ts[0])
+							{
+								const uint64_t deltaNs = ts[1] - ts[0];
+								if (deltaNs > 0u && deltaNs < 10000000000ull)
+								{
+									std::lock_guard<std::mutex> lock(st.sampleMutex);
+									st.lastGpuFrameTimeNs = deltaNs;
+									++st.lastGpuFrameSeq;
+								}
+							}
+							wgpuBufferUnmap(st.readbackBuffer);
+						}
+					}
+					st.mappingInFlight.store(false, std::memory_order_release);
+				},
+				.userdata1 = tsStatePtr,
+				.userdata2 = nullptr,
+			});
+		m_timestampCopyQueued = false;
+	}
 	m_nextUploadFrame = (m_activeUploadFrame + 1) % kUploadFrameCount;
 #if !defined(__EMSCRIPTEN__)
 	// GeneralsX @port Codex 04/08/2026 Browsers present WebGPU surfaces when requestAnimationFrame returns.
@@ -3306,6 +3468,28 @@ bool WebGPUBackend::present()
 	m_encoder = nullptr;
 	releaseFrame();
 	return true;
+}
+
+uint64_t WebGPUBackend::queryLastGpuFrameTimeNs() const
+{
+	if (!m_timestampState)
+	{
+		return 0u;
+	}
+	std::lock_guard<std::mutex> lock(m_timestampState->sampleMutex);
+	return m_timestampState->lastGpuFrameTimeNs;
+}
+
+uint64_t WebGPUBackend::queryLastGpuFrameSample(uint64_t *outSeq) const
+{
+	if (!m_timestampState)
+	{
+		if (outSeq) *outSeq = 0u;
+		return 0u;
+	}
+	std::lock_guard<std::mutex> lock(m_timestampState->sampleMutex);
+	if (outSeq) *outSeq = m_timestampState->lastGpuFrameSeq;
+	return m_timestampState->lastGpuFrameTimeNs;
 }
 
 } // namespace WebGPU
