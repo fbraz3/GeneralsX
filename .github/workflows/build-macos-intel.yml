@@ -65,11 +65,18 @@ jobs:
       - name: Install build tools
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install ninja nasm pkgconf ccache autoconf autoconf-archive automake libtool
+          tools="ninja nasm pkgconf autoconf autoconf-archive automake libtool"
+          # Homebrew has no prebuilt ccache for Intel any more, and building it with its
+          # dependencies takes too long. It only speeds up later builds, so Intel does without it.
+          if [ "$(uname -m)" = "arm64" ]; then tools="$tools ccache"; fi
+          for tool in $tools; do
+            brew list --formula "$tool" >/dev/null 2>&1 || brew install "$tool"
+          done
           cmake --version | head -1
           clang --version | head -1
 
       - name: Cache ccache
+        if: runner.arch == 'ARM64'
         uses: actions/cache@v5
         with:
           path: ~/Library/Caches/ccache
@@ -92,11 +99,13 @@ jobs:
             HOST_ARGS+=(-DVCPKG_HOST_TRIPLET=arm64-osx)
             HOST_ARGS+=("-DCMAKE_IGNORE_PREFIX_PATH=/usr/local;/opt/local;/opt/homebrew")
           fi
+          if command -v ccache >/dev/null; then
+            HOST_ARGS+=("-DCMAKE_C_COMPILER_LAUNCHER=$(command -v ccache)")
+            HOST_ARGS+=("-DCMAKE_CXX_COMPILER_LAUNCHER=$(command -v ccache)")
+          fi
           cmake --preset "$PRESET" ${HOST_ARGS[@]+"${HOST_ARGS[@]}"} \
             -DCMAKE_MAKE_PROGRAM="$(command -v ninja)" \
             -DPKG_CONFIG_EXECUTABLE="$(command -v pkg-config)" \
-            -DCMAKE_C_COMPILER_LAUNCHER="$(command -v ccache)" \
-            -DCMAKE_CXX_COMPILER_LAUNCHER="$(command -v ccache)" \
             2>&1 | tee logs/configure_macos_intel.log
 
       - name: Save vcpkg binary cache
