@@ -568,6 +568,11 @@ public:
 	static void					Pillarbox_End();
 	static void					Pillarbox_Process_Resize();
 
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Active DRS viewport scaling override for 3D scene pass
+	static void					Set_Dynamic_Resolution_Viewport(bool active, int nativeW, int nativeH, int activeW, int activeH);
+	static bool					Is_Dynamic_Resolution_Viewport_Active();
+	static void					Get_Dynamic_Resolution_Viewport(int& activeW, int& activeH);
+
 	// for depth map support KJM V
 	static void Create_Render_Target
 	(

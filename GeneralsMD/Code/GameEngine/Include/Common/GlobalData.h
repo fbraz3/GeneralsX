@@ -187,6 +187,11 @@ public:
 	Bool m_airUnitGroundIndicator;
 	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Release-accessible FPS & performance overlay toggle
 	Bool m_showFPS;
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Dynamic Resolution Scaling (DRS) settings
+	Bool m_dynamicResolutionEnabled;
+	Int  m_dynamicResolutionTargetFPS;
+	Real m_dynamicResolutionMinScale;
+	Real m_dynamicResolutionMaxScale;
 
 	Bool isUseShadowVolumesForSkins() const { return m_advancedShadows && m_useShadowVolumesForSkins; }
 	Bool isShadowsForProjectiles() const { return m_advancedShadows && m_shadowsForProjectiles; }

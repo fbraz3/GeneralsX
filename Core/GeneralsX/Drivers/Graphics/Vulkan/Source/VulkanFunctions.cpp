@@ -238,6 +238,13 @@ bool loadVulkanDevice(VulkanFunctions &vk, VkDevice device, std::string &outErro
 	GX_LOAD_VK_DEV(vkCmdCopyImage);
 	GX_LOAD_VK_DEV(vkCmdBlitImage);
 
+	// Optional: GPU timestamp queries for Dynamic Resolution Scaling (fall back cleanly when absent)
+	vk.vkCreateQueryPool = reinterpret_cast<PFN_vkCreateQueryPool>(vk.vkGetDeviceProcAddr(device, "vkCreateQueryPool"));
+	vk.vkDestroyQueryPool = reinterpret_cast<PFN_vkDestroyQueryPool>(vk.vkGetDeviceProcAddr(device, "vkDestroyQueryPool"));
+	vk.vkCmdResetQueryPool = reinterpret_cast<PFN_vkCmdResetQueryPool>(vk.vkGetDeviceProcAddr(device, "vkCmdResetQueryPool"));
+	vk.vkCmdWriteTimestamp = reinterpret_cast<PFN_vkCmdWriteTimestamp>(vk.vkGetDeviceProcAddr(device, "vkCmdWriteTimestamp"));
+	vk.vkGetQueryPoolResults = reinterpret_cast<PFN_vkGetQueryPoolResults>(vk.vkGetDeviceProcAddr(device, "vkGetQueryPoolResults"));
+
 #undef GX_LOAD_VK_DEV
 	return true;
 }

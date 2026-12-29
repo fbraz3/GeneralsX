@@ -150,6 +150,7 @@ void *s_sdlWindow = nullptr;
 const GraphicsDriverDescriptor *s_activeDriver = nullptr;
 const GraphicsDriverDescriptor *s_preInitedDriver = nullptr;
 InstancedDrawHook s_instancedHook = {};
+GpuTimerHook s_gpuTimerHook = {};
 bool s_instancingEnvChecked = false;
 bool s_instancingDisabledByEnv = false;
 bool s_gpuParticlesEnvChecked = false;
@@ -518,6 +519,7 @@ void unregisterInstancedDrawHook(void *deviceToken)
 	if (s_instancedHook.deviceToken == deviceToken)
 	{
 		s_instancedHook = {};
+	s_gpuTimerHook = {};
 	}
 }
 
@@ -589,6 +591,51 @@ bool drawBillboardsInstanced(
 		instanceCount);
 }
 
+void registerGpuTimerHook(const GpuTimerHook &hook)
+{
+	s_gpuTimerHook = hook;
+}
+
+void unregisterGpuTimerHook(void *deviceToken)
+{
+	if (s_gpuTimerHook.deviceToken == deviceToken)
+	{
+		s_gpuTimerHook = {};
+	}
+}
+
+uint64_t getLastGpuFrameTimeNs(void *d3d8Device)
+{
+	if (d3d8Device == nullptr ||
+		s_gpuTimerHook.deviceToken != d3d8Device ||
+		s_gpuTimerHook.queryLastGpuFrameTimeNs == nullptr)
+	{
+		return 0u;
+	}
+	return s_gpuTimerHook.queryLastGpuFrameTimeNs(d3d8Device);
+}
+
+uint64_t getLastGpuFrameSample(void *d3d8Device, uint64_t *outSeq)
+{
+	if (outSeq)
+	{
+		*outSeq = 0u;
+	}
+	if (d3d8Device == nullptr || s_gpuTimerHook.deviceToken != d3d8Device)
+	{
+		return 0u;
+	}
+	if (s_gpuTimerHook.queryLastGpuFrameSample != nullptr)
+	{
+		return s_gpuTimerHook.queryLastGpuFrameSample(d3d8Device, outSeq);
+	}
+	if (s_gpuTimerHook.queryLastGpuFrameTimeNs != nullptr)
+	{
+		return s_gpuTimerHook.queryLastGpuFrameTimeNs(d3d8Device);
+	}
+	return 0u;
+}
+
 void resetGraphicsDriverStateForTesting()
 {
 	s_cliDriver.clear();
@@ -598,6 +645,7 @@ void resetGraphicsDriverStateForTesting()
 	s_activeDriver = nullptr;
 	s_preInitedDriver = nullptr;
 	s_instancedHook = {};
+	s_gpuTimerHook = {};
 	s_instancingEnvChecked = false;
 	s_instancingDisabledByEnv = false;
 	s_gpuParticlesEnvChecked = false;

@@ -151,7 +151,13 @@ static bool Is_MSAA_Mode_Supported(
 // GeneralsX @feature xxorza 15/04/2026 Unified pillarbox for fullscreen and windowed
 DX8Wrapper::DisplaySizeFunc DX8Wrapper::s_getNativeDisplaySize = nullptr;
 DX8Wrapper::DisplaySizeFunc DX8Wrapper::s_getWindowSize = nullptr;
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Active DRS viewport scaling state for 3D scene pass
 bool DX8Wrapper::s_pillarboxEnabled = false;
+static bool s_drsViewportActive = false;
+static int s_drsNativeW = 0;
+static int s_drsNativeH = 0;
+static int s_drsActiveW = 0;
+static int s_drsActiveH = 0;
 bool DX8Wrapper::s_pillarboxActive = false;
 int DX8Wrapper::s_bbW = 0;
 int DX8Wrapper::s_bbH = 0;
@@ -352,6 +358,39 @@ bool DX8Wrapper::Pillarbox_Get_Rect(int& x, int& y, int& w, int& h)
 	w = (int)(s_dstW / s_pixelDensity);
 	h = (int)(s_dstH / s_pixelDensity);
 	return true;
+}
+
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Store active DRS sub-viewport dimensions for DX8Wrapper::Set_Viewport scaling.
+void DX8Wrapper::Set_Dynamic_Resolution_Viewport(bool active, int nativeW, int nativeH, int activeW, int activeH)
+{
+	if (active && nativeW > 0 && nativeH > 0 && activeW > 0 && activeH > 0 &&
+		(activeW < nativeW || activeH < nativeH))
+	{
+		s_drsViewportActive = true;
+		s_drsNativeW = nativeW;
+		s_drsNativeH = nativeH;
+		s_drsActiveW = activeW;
+		s_drsActiveH = activeH;
+	}
+	else
+	{
+		s_drsViewportActive = false;
+		s_drsNativeW = 0;
+		s_drsNativeH = 0;
+		s_drsActiveW = 0;
+		s_drsActiveH = 0;
+	}
+}
+
+bool DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active()
+{
+	return s_drsViewportActive;
+}
+
+void DX8Wrapper::Get_Dynamic_Resolution_Viewport(int& activeW, int& activeH)
+{
+	activeW = s_drsActiveW;
+	activeH = s_drsActiveH;
 }
 
 // GeneralsX @bugfix GitHub Copilot 27/04/2026 Keep SDL-managed fullscreen swapchains aligned to the current window size until the native fullscreen transition finishes.
@@ -2300,6 +2339,25 @@ void DX8Wrapper::Clear(bool clear_color, bool clear_z_stencil, const Vector3 &co
 void DX8Wrapper::Set_Viewport(CONST D3DVIEWPORT8* pViewport)
 {
 	DX8_THREAD_ASSERT();
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Scale 3D viewports into the active DRS sub-region while leaving 2D/UI unscaled.
+	if (s_drsViewportActive && pViewport && s_drsNativeW > 0 && s_drsNativeH > 0)
+	{
+		D3DVIEWPORT8 scaled = *pViewport;
+		const uint64_t x0 = (static_cast<uint64_t>(pViewport->X) * static_cast<uint64_t>(s_drsActiveW) + static_cast<uint64_t>(s_drsNativeW / 2)) / static_cast<uint64_t>(s_drsNativeW);
+		const uint64_t y0 = (static_cast<uint64_t>(pViewport->Y) * static_cast<uint64_t>(s_drsActiveH) + static_cast<uint64_t>(s_drsNativeH / 2)) / static_cast<uint64_t>(s_drsNativeH);
+		const uint64_t x1 = (static_cast<uint64_t>(pViewport->X + pViewport->Width) * static_cast<uint64_t>(s_drsActiveW) + static_cast<uint64_t>(s_drsNativeW / 2)) / static_cast<uint64_t>(s_drsNativeW);
+		const uint64_t y1 = (static_cast<uint64_t>(pViewport->Y + pViewport->Height) * static_cast<uint64_t>(s_drsActiveH) + static_cast<uint64_t>(s_drsNativeH / 2)) / static_cast<uint64_t>(s_drsNativeH);
+		const DWORD clampedX0 = static_cast<DWORD>((std::min)(x0, static_cast<uint64_t>(s_drsActiveW > 0 ? s_drsActiveW - 1 : 0)));
+		const DWORD clampedY0 = static_cast<DWORD>((std::min)(y0, static_cast<uint64_t>(s_drsActiveH > 0 ? s_drsActiveH - 1 : 0)));
+		const DWORD clampedX1 = static_cast<DWORD>((std::min)((std::max)(x1, static_cast<uint64_t>(clampedX0 + 1u)), static_cast<uint64_t>(s_drsActiveW)));
+		const DWORD clampedY1 = static_cast<DWORD>((std::min)((std::max)(y1, static_cast<uint64_t>(clampedY0 + 1u)), static_cast<uint64_t>(s_drsActiveH)));
+		scaled.X = clampedX0;
+		scaled.Y = clampedY0;
+		scaled.Width = (clampedX1 > clampedX0) ? (clampedX1 - clampedX0) : 1u;
+		scaled.Height = (clampedY1 > clampedY0) ? (clampedY1 - clampedY0) : 1u;
+		DX8CALL(SetViewport(&scaled));
+		return;
+	}
 	DX8CALL(SetViewport(pViewport));
 }
 

@@ -41,8 +41,12 @@
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "GeneralsX/Diagnostics/PerfStats.h"
+#include "GraphicsDriver/DynamicResolutionController.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <errno.h>
 #include <limits.h>
 
@@ -452,6 +456,97 @@ Int parseGraphicsDriver(char *args[], int num)
 	if (num > 1 && args[1] != nullptr && args[1][0] != '\0')
 	{
 		GeneralsX::Graphics::setCommandLineGraphicsDriver(args[1]);
+		return 2;
+	}
+	return 1;
+}
+
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Dynamic Resolution Scaling CLI flags
+Int parseDynamicRes(char *args[], int num)
+{
+	if (num > 1 && args[1] != nullptr && args[1][0] != '\0')
+	{
+		if (stricmp(args[1], "on") == 0 || stricmp(args[1], "1") == 0 ||
+			stricmp(args[1], "true") == 0 || stricmp(args[1], "yes") == 0)
+		{
+			GeneralsX::Graphics::getDynamicResolutionController().setCommandLineEnabled(true);
+			return 2;
+		}
+		if (stricmp(args[1], "off") == 0 || stricmp(args[1], "0") == 0 ||
+			stricmp(args[1], "false") == 0 || stricmp(args[1], "no") == 0)
+		{
+			GeneralsX::Graphics::getDynamicResolutionController().setCommandLineEnabled(false);
+			return 2;
+		}
+		// Treat a following option (e.g. "-drs -win") as an omitted value.
+	}
+	GeneralsX::Graphics::getDynamicResolutionController().setCommandLineEnabled(true);
+	return 1;
+}
+
+static bool parseStrictDrsInt(const char *arg, Int &outVal)
+{
+	if (arg == nullptr || arg[0] == '\0')
+		return false;
+	const unsigned char first = static_cast<unsigned char>(arg[0]);
+	if (!std::isdigit(first) && arg[0] != '+')
+		return false;
+	errno = 0;
+	char *end = nullptr;
+	const long parsed = std::strtol(arg, &end, 10);
+	if (end == arg || *end != '\0' || errno == ERANGE || parsed < INT_MIN || parsed > INT_MAX)
+		return false;
+	outVal = static_cast<Int>(parsed);
+	return true;
+}
+
+static bool parseStrictDrsFloat(const char *arg, float &outVal)
+{
+	if (arg == nullptr || arg[0] == '\0')
+		return false;
+	const unsigned char first = static_cast<unsigned char>(arg[0]);
+	if (!std::isdigit(first) && arg[0] != '.' && arg[0] != '+')
+		return false;
+	errno = 0;
+	char *end = nullptr;
+	const double parsed = std::strtod(arg, &end);
+	if (end == arg || *end != '\0' || errno == ERANGE || !std::isfinite(parsed))
+		return false;
+	const float narrowed = static_cast<float>(parsed);
+	if (!std::isfinite(narrowed))
+		return false;
+	outVal = narrowed;
+	return true;
+}
+
+Int parseDrsTargetFps(char *args[], int num)
+{
+	Int fps = 0;
+	if (num > 1 && parseStrictDrsInt(args[1], fps))
+	{
+		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineTargetFps(fps);
+		return 2;
+	}
+	return 1;
+}
+
+Int parseDrsMinScale(char *args[], int num)
+{
+	float scale = 0.0f;
+	if (num > 1 && parseStrictDrsFloat(args[1], scale))
+	{
+		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineMinScale(scale);
+		return 2;
+	}
+	return 1;
+}
+
+Int parseDrsMaxScale(char *args[], int num)
+{
+	float scale = 0.0f;
+	if (num > 1 && parseStrictDrsFloat(args[1], scale))
+	{
+		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineMaxScale(scale);
 		return 2;
 	}
 	return 1;
@@ -1362,6 +1457,13 @@ static CommandLineParam paramsForStartup[] =
 
 	// GeneralsX @feature Mr. Meeseeks 08/12/2026 Select modular graphics driver ("auto", "dxvk", "d3d8to9", "d3d8", "webgpu", "null")
 	{ "-graphicsDriver", parseGraphicsDriver },
+
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Dynamic Resolution Scaling (DRS) CLI overrides
+	{ "-dynamicRes", parseDynamicRes },
+	{ "-drs", parseDynamicRes },
+	{ "-drsTargetFps", parseDrsTargetFps },
+	{ "-drsMinScale", parseDrsMinScale },
+	{ "-drsMaxScale", parseDrsMaxScale },
 
 	// GeneralsX @feature Mr. Meeseeks 24/12/2026 Enable lightweight runtime perf telemetry ("-perfStats" or "-perfStats path.csv")
 	{ "-perfStats", parsePerfStats },

@@ -2,10 +2,12 @@
 
 add_library(corei_graphics_driver_public INTERFACE)
 add_library(core_graphics_driver STATIC
+    Include/GraphicsDriver/DynamicResolutionController.h
     Include/GraphicsDriver/GpuSelection.h
     Include/GraphicsDriver/GraphicsDriver.h
     Include/GraphicsDriver/IGfxBackend.h
     Null/Include/NullGraphicsDriver.h
+    Source/DynamicResolutionController.cpp
     Source/GpuSelection.cpp
     Source/GraphicsDriverFactory.cpp
 )

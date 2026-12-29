@@ -125,6 +125,8 @@ public:
 	bool drawGpuBuffers(const RHI::GfxGpuDrawDesc &draw) override;
 
 	bool present() override;
+	uint64_t queryLastGpuFrameTimeNs() const override;
+	uint64_t queryLastGpuFrameSample(uint64_t *outSeq) const override;
 
 	const std::string &lastError() const { return m_lastError; }
 	void setContextLost(bool lost) { m_contextLost = lost; }
@@ -342,6 +344,18 @@ private:
 	WebGLVsCustomConstantsBlock m_lastVsCustomBlock = {};
 	bool m_hasLastPsCustomBlock = false;
 	WebGLPsConstantsBlock m_lastPsCustomBlock = {};
+
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Optional EXT_disjoint_timer_query_webgl2 state for DRS
+	bool m_timerQuerySupported = false;
+	static constexpr uint32_t kGpuTimerSlots = 3u;
+	std::array<uint32_t, kGpuTimerSlots> m_gpuTimerQueries = {};
+	std::array<uint64_t, kGpuTimerSlots> m_gpuTimerSeq = {};
+	std::array<bool, kGpuTimerSlots> m_gpuTimerActive = {};
+	uint32_t m_gpuTimerWriteIdx = 0u;
+	bool m_gpuTimerFrameOpen = false;
+	uint64_t m_nextGpuTimerSeq = 1u;
+	uint64_t m_lastGpuFrameTimeNs = 0u;
+	uint64_t m_lastGpuFrameSeq = 0u;
 };
 
 } // namespace WebGL
