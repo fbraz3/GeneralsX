@@ -244,6 +244,12 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 	// While cooldown drains in-flight frames after a resolution change, do not re-seed EMA yet.
 	if (m_cooldownFrames > 0u && !m_hasSample)
 	{
+		if (m_lastUsedGpuTime != isGpuTime)
+		{
+			m_lastUsedGpuTime = isGpuTime;
+			m_cpuProbeBackoff = 0u;
+			m_lastStepWasCpuUpProbe = false;
+		}
 		--m_cooldownFrames;
 		return m_currentScale;
 	}

@@ -322,3 +322,52 @@ TEST(DynamicResolutionControllerTest, CpuToGpuToCpuTransitionResetsProbeBackoff)
 	}
 	EXPECT_GT(ctrl.getStats().upSteps, upsAfterSwitch);
 }
+
+TEST(DynamicResolutionControllerTest, CpuToGpuToCpuDuringCooldownResetsProbeBackoff)
+{
+	DynamicResolutionController ctrl;
+	DynamicResolutionConfig cfg;
+	cfg.enabled = true;
+	cfg.targetFps = 60;
+	cfg.minScale = 0.70f;
+	cfg.maxScale = 1.00f;
+	cfg.upHoldFrames = 10u;
+	cfg.upCooldownFrames = 5u;
+	cfg.downCooldownFrames = 2u;
+	cfg.cpuMaxProbeBackoffFrames = 80u;
+	ctrl.configure(cfg);
+
+	for (int i = 0; i < 40; ++i)
+	{
+		ctrl.recordFrameSample(26.0f, false);
+	}
+	ASSERT_FLOAT_EQ(ctrl.getCurrentScale(), 0.70f);
+
+	uint32_t initialUps = ctrl.getStats().upSteps;
+	bool sawDrop = false;
+	for (int i = 0; i < 60; ++i)
+	{
+		const float sampleMs = (ctrl.getCurrentScale() > 0.71f) ? 18.2f : 16.0f;
+		ctrl.recordFrameSample(sampleMs, false);
+		if (ctrl.getStats().upSteps > initialUps && ctrl.getCurrentScale() <= 0.71f)
+		{
+			sawDrop = true;
+			break;
+		}
+	}
+	ASSERT_TRUE(sawDrop);
+
+	// Send GPU sample inside downCooldownFrames, then resume CPU samples.
+	ctrl.recordFrameSample(15.5f, true);
+	for (uint32_t i = 1; i < cfg.downCooldownFrames; ++i)
+	{
+		ctrl.recordFrameSample(16.0f, false);
+	}
+
+	const uint32_t upsAfterResume = ctrl.getStats().upSteps;
+	for (uint32_t i = 0; i < cfg.upHoldFrames; ++i)
+	{
+		ctrl.recordFrameSample(16.0f, false);
+	}
+	EXPECT_GT(ctrl.getStats().upSteps, upsAfterResume);
+}
