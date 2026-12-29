@@ -190,18 +190,29 @@ TEST_F(GraphicsDriverFactoryTest, ProbeAndLastErrorDiagnostics)
 TEST_F(GraphicsDriverFactoryTest, GpuTimerHookLifecycle)
 {
 	int dummyDevice = 0;
+	uint64_t seq = 99u;
 	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(&dummyDevice), 0u);
+	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameSample(&dummyDevice, &seq), 0u);
+	EXPECT_EQ(seq, 0u);
 
 	GeneralsX::Graphics::GpuTimerHook hook;
 	hook.deviceToken = &dummyDevice;
 	hook.queryLastGpuFrameTimeNs = [](void *) -> uint64_t { return 12345678ull; };
+	hook.queryLastGpuFrameSample = [](void *, uint64_t *outSeq) -> uint64_t {
+		if (outSeq) *outSeq = 7u;
+		return 10000000ull;
+	};
 	GeneralsX::Graphics::registerGpuTimerHook(hook);
 
 	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(&dummyDevice), 12345678ull);
+	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameSample(&dummyDevice, &seq), 10000000ull);
+	EXPECT_EQ(seq, 7u);
 	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(nullptr), 0u);
 
 	GeneralsX::Graphics::unregisterGpuTimerHook(&dummyDevice);
 	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(&dummyDevice), 0u);
+	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameSample(&dummyDevice, &seq), 0u);
+	EXPECT_EQ(seq, 0u);
 }
 
 } // namespace

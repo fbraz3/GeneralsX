@@ -197,6 +197,7 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	tryLoadOptional("glFenceSync", table.FenceSync);
 	tryLoadOptional("glClientWaitSync", table.ClientWaitSync);
 	tryLoadOptional("glDeleteSync", table.DeleteSync);
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Optional GL_TIME_ELAPSED query procs for DRS GPU timing
 	tryLoadOptional("glGenQueries", table.GenQueries);
 	tryLoadOptional("glDeleteQueries", table.DeleteQueries);
 	tryLoadOptional("glBeginQuery", table.BeginQuery);

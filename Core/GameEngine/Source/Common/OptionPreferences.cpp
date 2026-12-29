@@ -1436,10 +1436,12 @@ Int OptionPreferences::getDynamicResolutionTargetFPS(Int defaultVal) const
 
 Real OptionPreferences::getDynamicResolutionMinScale(Real defaultVal) const
 {
+	const Real safeDefault = isFinite(defaultVal) ? defaultVal : 0.50f;
 	OptionPreferences::const_iterator it = find("DynamicResolutionMinScale");
 	if (it == end() || it->second.isEmpty())
-		return defaultVal;
+		return safeDefault;
 	Real val = static_cast<Real>(atof(it->second.str()));
+	if (!isFinite(val)) return safeDefault;
 	if (val < 0.50f) val = 0.50f;
 	if (val > 1.00f) val = 1.00f;
 	return val;
@@ -1447,10 +1449,12 @@ Real OptionPreferences::getDynamicResolutionMinScale(Real defaultVal) const
 
 Real OptionPreferences::getDynamicResolutionMaxScale(Real defaultVal) const
 {
+	const Real safeDefault = isFinite(defaultVal) ? defaultVal : 1.00f;
 	OptionPreferences::const_iterator it = find("DynamicResolutionMaxScale");
 	if (it == end() || it->second.isEmpty())
-		return defaultVal;
+		return safeDefault;
 	Real val = static_cast<Real>(atof(it->second.str()));
+	if (!isFinite(val)) return safeDefault;
 	if (val < 0.50f) val = 0.50f;
 	if (val > 1.00f) val = 1.00f;
 	return val;
@@ -1472,6 +1476,7 @@ void OptionPreferences::setDynamicResolutionTargetFPS(Int val)
 
 void OptionPreferences::setDynamicResolutionMinScale(Real val)
 {
+	if (!isFinite(val)) val = 0.50f;
 	if (val < 0.50f) val = 0.50f;
 	if (val > 1.00f) val = 1.00f;
 	AsciiString str;
@@ -1481,6 +1486,7 @@ void OptionPreferences::setDynamicResolutionMinScale(Real val)
 
 void OptionPreferences::setDynamicResolutionMaxScale(Real val)
 {
+	if (!isFinite(val)) val = 1.00f;
 	if (val < 0.50f) val = 0.50f;
 	if (val > 1.00f) val = 1.00f;
 	AsciiString str;

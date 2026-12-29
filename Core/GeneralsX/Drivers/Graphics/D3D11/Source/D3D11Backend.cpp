@@ -721,13 +721,16 @@ struct D3D11Backend::Impl
 		ID3D11Query *disjoint = nullptr;
 		ID3D11Query *start    = nullptr;
 		ID3D11Query *end      = nullptr;
+		uint64_t seq          = 0u;
 		bool active           = false;
 	};
 	static constexpr uint32_t kGpuTimerSlots = 3u;
 	std::array<GpuTimerSlot, kGpuTimerSlots> gpuTimers = {};
 	uint32_t gpuTimerWriteIdx = 0u;
 	bool gpuTimerFrameOpen = false;
+	uint64_t nextGpuTimerSeq = 1u;
 	uint64_t lastGpuFrameTimeNs = 0u;
+	uint64_t lastGpuFrameSeq = 0u;
 	RHI::GfxRenderTargetBinding activeTarget = {};
 	RHI::GfxViewport activeViewport = {};
 	bool hasActiveViewport = false;
@@ -2051,11 +2054,14 @@ struct D3D11Backend::Impl
 			safeRelease(t.end);
 			safeRelease(t.start);
 			safeRelease(t.disjoint);
+			t.seq = 0u;
 			t.active = false;
 		}
 		gpuTimerWriteIdx = 0u;
 		gpuTimerFrameOpen = false;
+		nextGpuTimerSeq = 1u;
 		lastGpuFrameTimeNs = 0u;
+		lastGpuFrameSeq = 0u;
 
 		releaseBackbufferResources();
 
@@ -3920,11 +3926,14 @@ bool D3D11Backend::present()
 		{
 			m_impl->context->End(cur.end);
 			m_impl->context->End(cur.disjoint);
+			cur.seq = m_impl->nextGpuTimerSeq++;
 			cur.active = true;
 		}
 		m_impl->gpuTimerFrameOpen = false;
 		m_impl->gpuTimerWriteIdx = (m_impl->gpuTimerWriteIdx + 1u) % Impl::kGpuTimerSlots;
 	}
+	uint64_t newestSeq = m_impl->lastGpuFrameSeq;
+	uint64_t newestNs = 0u;
 	for (auto &t : m_impl->gpuTimers)
 	{
 		if (!t.active || !t.disjoint || !t.start || !t.end)
@@ -3942,13 +3951,20 @@ bool D3D11Backend::present()
 				t1 > t0)
 			{
 				const double deltaNs = static_cast<double>(t1 - t0) * 1.0e9 / static_cast<double>(dj.Frequency);
-				if (deltaNs > 0.0 && deltaNs < 1.0e10)
+				if (deltaNs > 0.0 && deltaNs < 1.0e10 && t.seq > newestSeq)
 				{
-					m_impl->lastGpuFrameTimeNs = static_cast<uint64_t>(deltaNs);
+					newestSeq = t.seq;
+					newestNs = static_cast<uint64_t>(deltaNs);
 				}
 			}
 			t.active = false;
+			t.seq = 0u;
 		}
+	}
+	if (newestSeq > m_impl->lastGpuFrameSeq && newestNs > 0u)
+	{
+		m_impl->lastGpuFrameSeq = newestSeq;
+		m_impl->lastGpuFrameTimeNs = newestNs;
 	}
 
 	const UINT syncInterval = (m_impl->swapchainDesc.presentInterval > 0u)
@@ -3990,6 +4006,17 @@ bool D3D11Backend::present()
 uint64_t D3D11Backend::queryLastGpuFrameTimeNs() const
 {
 	return m_impl ? m_impl->lastGpuFrameTimeNs : 0u;
+}
+
+uint64_t D3D11Backend::queryLastGpuFrameSample(uint64_t *outSeq) const
+{
+	if (!m_impl)
+	{
+		if (outSeq) *outSeq = 0u;
+		return 0u;
+	}
+	if (outSeq) *outSeq = m_impl->lastGpuFrameSeq;
+	return m_impl->lastGpuFrameTimeNs;
 }
 
 } // namespace D3D11

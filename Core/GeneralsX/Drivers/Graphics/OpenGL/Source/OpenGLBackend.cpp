@@ -807,6 +807,7 @@ void OpenGLBackend::destroyDevice()
 	if (m_gl.BindVertexArray) m_gl.BindVertexArray(0);
 	if (m_gl.UseProgram) m_gl.UseProgram(0);
 
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Tear down optional GPU timer query ring
 	if (m_gpuTimerFrameOpen && m_gl.EndQuery)
 	{
 		m_gl.EndQuery(kGL_TIME_ELAPSED);
@@ -821,11 +822,14 @@ void OpenGLBackend::destroyDevice()
 				m_gl.DeleteQueries(1, &m_gpuTimerQueries[i]);
 				m_gpuTimerQueries[i] = 0u;
 			}
+			m_gpuTimerSeq[i] = 0u;
 			m_gpuTimerActive[i] = false;
 		}
 	}
 	m_gpuTimerWriteIdx = 0u;
+	m_nextGpuTimerSeq = 1u;
 	m_lastGpuFrameTimeNs = 0u;
+	m_lastGpuFrameSeq = 0u;
 
 	for (GLTextureSlot &slot : m_textureSlots)
 	{
@@ -2431,6 +2435,7 @@ bool OpenGLBackend::beginPass(
 		refreshFramebufferPixelSize();
 		m_fbSizeRefreshedThisFrame = true;
 	}
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Begin optional GL_TIME_ELAPSED query for DRS
 	if (!m_gpuTimerFrameOpen &&
 		m_gl.GenQueries && m_gl.BeginQuery && m_gl.EndQuery &&
 		m_gl.GetQueryObjectuiv && m_gl.GetQueryObjectui64v)
@@ -3836,15 +3841,19 @@ bool OpenGLBackend::present()
 	ensureCurrentContext();
 	resolveMsaaBackbufferIfNeeded();
 
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 End and poll GPU timer queries in submission order
 	if (m_gpuTimerFrameOpen && m_gl.EndQuery)
 	{
 		m_gl.EndQuery(kGL_TIME_ELAPSED);
+		m_gpuTimerSeq[m_gpuTimerWriteIdx] = m_nextGpuTimerSeq++;
 		m_gpuTimerActive[m_gpuTimerWriteIdx] = true;
 		m_gpuTimerFrameOpen = false;
 		m_gpuTimerWriteIdx = (m_gpuTimerWriteIdx + 1u) % kGpuTimerSlots;
 	}
 	if (m_gl.GetQueryObjectuiv && m_gl.GetQueryObjectui64v)
 	{
+		uint64_t newestSeq = m_lastGpuFrameSeq;
+		uint64_t newestNs = 0u;
 		for (uint32_t i = 0u; i < kGpuTimerSlots; ++i)
 		{
 			if (!m_gpuTimerActive[i] || m_gpuTimerQueries[i] == 0u)
@@ -3857,12 +3866,19 @@ bool OpenGLBackend::present()
 			{
 				GLuint64 elapsedNs = 0u;
 				m_gl.GetQueryObjectui64v(m_gpuTimerQueries[i], kGL_QUERY_RESULT, &elapsedNs);
-				if (elapsedNs > 0u && elapsedNs < 10000000000ull)
+				if (elapsedNs > 0u && elapsedNs < 10000000000ull && m_gpuTimerSeq[i] > newestSeq)
 				{
-					m_lastGpuFrameTimeNs = static_cast<uint64_t>(elapsedNs);
+					newestSeq = m_gpuTimerSeq[i];
+					newestNs = static_cast<uint64_t>(elapsedNs);
 				}
 				m_gpuTimerActive[i] = false;
+				m_gpuTimerSeq[i] = 0u;
 			}
+		}
+		if (newestSeq > m_lastGpuFrameSeq && newestNs > 0u)
+		{
+			m_lastGpuFrameSeq = newestSeq;
+			m_lastGpuFrameTimeNs = newestNs;
 		}
 	}
 
@@ -3915,6 +3931,12 @@ bool OpenGLBackend::present()
 
 uint64_t OpenGLBackend::queryLastGpuFrameTimeNs() const
 {
+	return m_lastGpuFrameTimeNs;
+}
+
+uint64_t OpenGLBackend::queryLastGpuFrameSample(uint64_t *outSeq) const
+{
+	if (outSeq) *outSeq = m_lastGpuFrameSeq;
 	return m_lastGpuFrameTimeNs;
 }
 

@@ -521,10 +521,13 @@ bool WebGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_anisoSupported = (emscripten_webgl_enable_extension(m_context, "EXT_texture_filter_anisotropic") == EM_TRUE);
 	m_timerQuerySupported = (emscripten_webgl_enable_extension(m_context, "EXT_disjoint_timer_query_webgl2") == EM_TRUE);
 	m_gpuTimerQueries.fill(0u);
+	m_gpuTimerSeq.fill(0u);
 	m_gpuTimerActive.fill(false);
 	m_gpuTimerWriteIdx = 0u;
 	m_gpuTimerFrameOpen = false;
+	m_nextGpuTimerSeq = 1u;
 	m_lastGpuFrameTimeNs = 0u;
+	m_lastGpuFrameSeq = 0u;
 	if (m_timerQuerySupported)
 	{
 		glGenQueries(static_cast<GLsizei>(kGpuTimerSlots), m_gpuTimerQueries.data());
@@ -764,10 +767,13 @@ void WebGLBackend::destroyDevice()
 			glDeleteQueries(static_cast<GLsizei>(kGpuTimerSlots), m_gpuTimerQueries.data());
 		}
 		m_gpuTimerQueries.fill(0u);
+		m_gpuTimerSeq.fill(0u);
 		m_gpuTimerActive.fill(false);
 		m_gpuTimerWriteIdx = 0u;
+		m_nextGpuTimerSeq = 1u;
 		m_timerQuerySupported = false;
 		m_lastGpuFrameTimeNs = 0u;
+		m_lastGpuFrameSeq = 0u;
 
 		emscripten_webgl_destroy_context(m_context);
 		m_context = 0;
@@ -2325,6 +2331,7 @@ bool WebGLBackend::present()
 		if (m_gpuTimerFrameOpen)
 		{
 			glEndQuery(GL_TIME_ELAPSED_EXT);
+			m_gpuTimerSeq[m_gpuTimerWriteIdx] = m_nextGpuTimerSeq++;
 			m_gpuTimerActive[m_gpuTimerWriteIdx] = true;
 			m_gpuTimerFrameOpen = false;
 			m_gpuTimerWriteIdx = (m_gpuTimerWriteIdx + 1u) % kGpuTimerSlots;
@@ -2334,9 +2341,12 @@ bool WebGLBackend::present()
 		if (disjoint)
 		{
 			m_gpuTimerActive.fill(false);
+			m_gpuTimerSeq.fill(0u);
 		}
 		else
 		{
+			uint64_t newestSeq = m_lastGpuFrameSeq;
+			uint64_t newestNs = 0u;
 			for (uint32_t i = 0u; i < kGpuTimerSlots; ++i)
 			{
 				if (!m_gpuTimerActive[i] || m_gpuTimerQueries[i] == 0u)
@@ -2349,12 +2359,19 @@ bool WebGLBackend::present()
 				{
 					GLuint elapsedNs = 0u;
 					glGetQueryObjectuiv(m_gpuTimerQueries[i], GL_QUERY_RESULT, &elapsedNs);
-					if (elapsedNs > 0u && elapsedNs < 4000000000u)
+					if (elapsedNs > 0u && elapsedNs < 4000000000u && m_gpuTimerSeq[i] > newestSeq)
 					{
-						m_lastGpuFrameTimeNs = static_cast<uint64_t>(elapsedNs);
+						newestSeq = m_gpuTimerSeq[i];
+						newestNs = static_cast<uint64_t>(elapsedNs);
 					}
 					m_gpuTimerActive[i] = false;
+					m_gpuTimerSeq[i] = 0u;
 				}
+			}
+			if (newestSeq > m_lastGpuFrameSeq && newestNs > 0u)
+			{
+				m_lastGpuFrameSeq = newestSeq;
+				m_lastGpuFrameTimeNs = newestNs;
 			}
 		}
 	}
@@ -2363,6 +2380,12 @@ bool WebGLBackend::present()
 
 uint64_t WebGLBackend::queryLastGpuFrameTimeNs() const
 {
+	return m_lastGpuFrameTimeNs;
+}
+
+uint64_t WebGLBackend::queryLastGpuFrameSample(uint64_t *outSeq) const
+{
+	if (outSeq) *outSeq = m_lastGpuFrameSeq;
 	return m_lastGpuFrameTimeNs;
 }
 
@@ -2401,6 +2424,7 @@ bool WebGLBackend::updateBuffer(RHI::BufferHandle, uint32_t, const void *, uint3
 bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &) { return false; }
 bool WebGLBackend::present() { return false; }
 uint64_t WebGLBackend::queryLastGpuFrameTimeNs() const { return 0u; }
+uint64_t WebGLBackend::queryLastGpuFrameSample(uint64_t *outSeq) const { if (outSeq) *outSeq = 0u; return 0u; }
 
 #endif
 

@@ -101,10 +101,22 @@ protected:
 };
 
 //this table will contain custom versions of each shader tuned for specific video card and user options.
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 DRS-aware screen-effect quad bounds and saved RTT scene state.
+static IDirect3DSurface8 *s_savedRttColor = nullptr;
+static IDirect3DSurface8 *s_savedRttDepth = nullptr;
+static D3DVIEWPORT8 s_savedRttViewport = {};
+static bool s_hasSavedRttViewport = false;
+static bool s_hasCapturedDrsExtent = false;
+static Int s_capturedDrsActiveW = 0;
+static Int s_capturedDrsActiveH = 0;
+static Int s_capturedDrsTexW = 0;
+static Int s_capturedDrsTexH = 0;
+
 static void getDrsScreenQuadBounds(
 	Int xpos, Int ypos, Int width, Int height,
 	float &outX0, float &outY0, float &outX1, float &outY1,
-	float &outU0, float &outV0, float &outU1, float &outV1)
+	float &outU0, float &outV0, float &outU1, float &outV1,
+	bool useCapturedUvExtent = false)
 {
 	const Real dispW = (TheDisplay && TheDisplay->getWidth() > 0) ? (Real)TheDisplay->getWidth() : 1.0f;
 	const Real dispH = (TheDisplay && TheDisplay->getHeight() > 0) ? (Real)TheDisplay->getHeight() : 1.0f;
@@ -112,14 +124,15 @@ static void getDrsScreenQuadBounds(
 	{
 		const Real scaleX = TheW3DPostProcess->getActiveScaleX();
 		const Real scaleY = TheW3DPostProcess->getActiveScaleY();
-		const Real texW = (TheW3DPostProcess->getSceneTextureWidth() > 0) ? (Real)TheW3DPostProcess->getSceneTextureWidth() : dispW;
-		const Real texH = (TheW3DPostProcess->getSceneTextureHeight() > 0) ? (Real)TheW3DPostProcess->getSceneTextureHeight() : dispH;
-		const Real activeW = (Real)TheW3DPostProcess->getActiveSceneWidth();
-		const Real activeH = (Real)TheW3DPostProcess->getActiveSceneHeight();
 		outX0 = (Real)xpos * scaleX - 0.5f;
 		outY0 = (Real)ypos * scaleY - 0.5f;
 		outX1 = (Real)(xpos + width) * scaleX - 0.5f;
 		outY1 = (Real)(ypos + height) * scaleY - 0.5f;
+		const bool useCap = useCapturedUvExtent && s_hasCapturedDrsExtent && s_capturedDrsTexW > 0 && s_capturedDrsTexH > 0;
+		const Real texW = useCap ? (Real)s_capturedDrsTexW : ((TheW3DPostProcess->getSceneTextureWidth() > 0) ? (Real)TheW3DPostProcess->getSceneTextureWidth() : dispW);
+		const Real texH = useCap ? (Real)s_capturedDrsTexH : ((TheW3DPostProcess->getSceneTextureHeight() > 0) ? (Real)TheW3DPostProcess->getSceneTextureHeight() : dispH);
+		const Real activeW = useCap ? (Real)s_capturedDrsActiveW : (Real)TheW3DPostProcess->getActiveSceneWidth();
+		const Real activeH = useCap ? (Real)s_capturedDrsActiveH : (Real)TheW3DPostProcess->getActiveSceneHeight();
 		outU0 = std::clamp(((Real)xpos / dispW) * (activeW / texW), 0.5f / texW, (activeW - 0.5f) / texW);
 		outV0 = std::clamp(((Real)ypos / dispH) * (activeH / texH), 0.5f / texH, (activeH - 0.5f) / texH);
 		outU1 = std::clamp(((Real)(xpos + width) / dispW) * (activeW / texW), outU0, (activeW - 0.5f) / texW);
@@ -130,6 +143,19 @@ static void getDrsScreenQuadBounds(
 	outY0 = (Real)ypos - 0.5f;
 	outX1 = (Real)(xpos + width) - 0.5f;
 	outY1 = (Real)(ypos + height) - 0.5f;
+	if (useCapturedUvExtent && s_hasCapturedDrsExtent && s_capturedDrsTexW > 0 && s_capturedDrsTexH > 0 &&
+		(s_capturedDrsActiveW < s_capturedDrsTexW || s_capturedDrsActiveH < s_capturedDrsTexH))
+	{
+		const Real texW = (Real)s_capturedDrsTexW;
+		const Real texH = (Real)s_capturedDrsTexH;
+		const Real activeW = (Real)s_capturedDrsActiveW;
+		const Real activeH = (Real)s_capturedDrsActiveH;
+		outU0 = std::clamp(((Real)xpos / dispW) * (activeW / texW), 0.5f / texW, (activeW - 0.5f) / texW);
+		outV0 = std::clamp(((Real)ypos / dispH) * (activeH / texH), 0.5f / texH, (activeH - 0.5f) / texH);
+		outU1 = std::clamp(((Real)(xpos + width) / dispW) * (activeW / texW), outU0, (activeW - 0.5f) / texW);
+		outV1 = std::clamp(((Real)(ypos + height) / dispH) * (activeH / texH), outV0, (activeH - 0.5f) / texH);
+		return;
+	}
 	outU0 = (Real)xpos / dispW;
 	outV0 = (Real)ypos / dispH;
 	outU1 = (Real)(xpos + width) / dispW;
@@ -1037,7 +1063,7 @@ Bool ScreenMotionBlurFilter::postRender(FilterModes mode, Coord2D &scrollDelta,B
 	height=TheTacticalView->getHeight();
 
 	float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
-	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1);
+	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, m_skipRender);
 
 	//bottom right
 	v[0].p = D3DXVECTOR4( qx1, qy1, 0.0f, 1.0f );
@@ -1070,14 +1096,15 @@ Bool ScreenMotionBlurFilter::postRender(FilterModes mode, Coord2D &scrollDelta,B
 	Renderer::Apply_Render_State_Changes();
 	pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
 
+	const Real uvSpanW = qu1 - qu0;
+	const Real uvSpanH = qv1 - qv0;
 	Coord2D center;
-	center.x = 0.5f;
-	center.y = 0.5f;
+	center.x = qu0 + uvSpanW * 0.5f;
+	center.y = qv0 + uvSpanH * 0.5f;
 	Bool pan = false;
 	if (mode>=FM_VIEW_MB_PAN_ALPHA) {
 		Real len = sqrt(scrollDelta.x*scrollDelta.x + scrollDelta.y*scrollDelta.y);
-		//center.x += 0.5f * (scrollDelta.x/len);
-		center.y -= 0.5f; // * (scrollDelta.y/len);
+		center.y -= 0.5f * uvSpanH;
 		m_decrement = false;
 		m_maxCount = (len*200*m_panFactor/(Real)DEFAULT_PAN_FACTOR);
 		if (m_maxCount<m_panFactor/2)
@@ -1088,8 +1115,8 @@ Bool ScreenMotionBlurFilter::postRender(FilterModes mode, Coord2D &scrollDelta,B
 		m_priorDelta = scrollDelta;
 	} else if (mode == FM_VIEW_MB_END_PAN_ALPHA) {
 		Real len = sqrt(m_priorDelta.x*m_priorDelta.x + m_priorDelta.y*m_priorDelta.y);
-		center.x += 0.5f * (m_priorDelta.x/len);
-		center.y -= 0.5f * (m_priorDelta.y/len);
+		center.x += 0.5f * (m_priorDelta.x/len) * uvSpanW;
+		center.y -= 0.5f * (m_priorDelta.y/len) * uvSpanH;
 		m_decrement = false;
 		m_maxCount--;
 		if (m_maxCount<2) {
@@ -1128,8 +1155,8 @@ Bool ScreenMotionBlurFilter::postRender(FilterModes mode, Coord2D &scrollDelta,B
 		for (i=0; i<4; i++) {
 			Real factor = 1.0f - (m_maxCount/(Real)MAX_COUNT)*0.90f;
 			factor = sqrt(factor);
-			v[i].u = ((v[i].u-center.x)*factor) + center.x;
-			v[i].v = ((v[i].v-center.y)*factor) + center.y;
+			v[i].u = std::clamp(((v[i].u-center.x)*factor) + center.x, qu0, qu1);
+			v[i].v = std::clamp(((v[i].v-center.y)*factor) + center.y, qv0, qv1);
 		}
 	}
 	pDev->SetTextureStageState(0,D3DTSS_ALPHAARG1, D3DTA_CURRENT);
@@ -1156,11 +1183,11 @@ Bool ScreenMotionBlurFilter::postRender(FilterModes mode, Coord2D &scrollDelta,B
 				}
 				v[i].color = (alpha<<24)|0x00ffffff; //
 				if (pan) {
-					v[i].u = ((v[i].u-center.x)*(factor+.006)) + center.x;
-					v[i].v = ((v[i].v-center.y)*factor) + center.y;
+					v[i].u = std::clamp(((v[i].u-center.x)*(factor+.006f)) + center.x, qu0, qu1);
+					v[i].v = std::clamp(((v[i].v-center.y)*factor) + center.y, qv0, qv1);
 				} else {
-					v[i].u = ((v[i].u-center.x)*factor) + center.x;
-					v[i].v = ((v[i].v-center.y)*factor) + center.y;
+					v[i].u = std::clamp(((v[i].u-center.x)*factor) + center.x, qu0, qu1);
+					v[i].v = std::clamp(((v[i].v-center.y)*factor) + center.y, qv0, qv1);
 				}
 			}
 			pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(_TRANS_LIT_TEX_VERTEX));
@@ -2836,13 +2863,31 @@ void W3DShaderManager::startRenderToTexture()
 	DEBUG_ASSERTCRASH(!m_renderingToTexture, ("Already rendering to texture - cannot nest calls."));
 
 	if (m_renderingToTexture || m_newRenderSurface==nullptr || m_oldDepthSurface==nullptr) return;
-	HRESULT hr = DX8Wrapper::_Get_D3D_Device8()->SetRenderTarget(m_newRenderSurface,m_oldDepthSurface);
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Save active scene render target, depth buffer, and viewport instead of init-time surfaces.
+	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
+	SAFE_RELEASE(s_savedRttColor);
+	SAFE_RELEASE(s_savedRttDepth);
+	s_hasSavedRttViewport = false;
+	if (pDev)
+	{
+		pDev->GetRenderTarget(&s_savedRttColor);
+		pDev->GetDepthStencilSurface(&s_savedRttDepth);
+		if (SUCCEEDED(pDev->GetViewport(&s_savedRttViewport)))
+		{
+			s_hasSavedRttViewport = true;
+		}
+	}
+	IDirect3DSurface8 *depthForRtt = s_savedRttDepth ? s_savedRttDepth : m_oldDepthSurface;
+	HRESULT hr = pDev->SetRenderTarget(m_newRenderSurface, depthForRtt);
 
 	// TheSuperHackers @bugfix If SetRenderTarget fails (e.g. due to MSAA forced by driver
 	// profile causing a depth buffer mismatch that D3DSURFACE_DESC doesn't report), permanently
 	// disable RTT to prevent repeated failures and accidental backbuffer clears.
 	if (hr != S_OK)
 	{
+		SAFE_RELEASE(s_savedRttColor);
+		SAFE_RELEASE(s_savedRttDepth);
+		s_hasSavedRttViewport = false;
 		// Permanently disable RTT
 		SAFE_RELEASE(m_newRenderSurface);
 		SAFE_RELEASE(m_renderTexture);
@@ -2852,6 +2897,18 @@ void W3DShaderManager::startRenderToTexture()
 	}
 
 	m_renderingToTexture = true;
+	if (TheW3DPostProcess && TheW3DPostProcess->isDynamicResolutionActive())
+	{
+		s_hasCapturedDrsExtent = true;
+		s_capturedDrsActiveW = TheW3DPostProcess->getActiveSceneWidth();
+		s_capturedDrsActiveH = TheW3DPostProcess->getActiveSceneHeight();
+		s_capturedDrsTexW = TheW3DPostProcess->getSceneTextureWidth();
+		s_capturedDrsTexH = TheW3DPostProcess->getSceneTextureHeight();
+	}
+	else
+	{
+		s_hasCapturedDrsExtent = false;
+	}
 	if (DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active())
 	{
 		Int drsW = 0, drsH = 0;
@@ -2859,7 +2916,7 @@ void W3DShaderManager::startRenderToTexture()
 		if (drsW > 0 && drsH > 0)
 		{
 			D3DVIEWPORT8 drsVp = { 0, 0, (DWORD)drsW, (DWORD)drsH, 0.0f, 1.0f };
-			DX8Wrapper::_Get_D3D_Device8()->SetViewport(&drsVp);
+			pDev->SetViewport(&drsVp);
 		}
 	}
 	if (TheGlobalData->m_showSoftWaterEdge)
@@ -2895,7 +2952,10 @@ IDirect3DTexture8 *W3DShaderManager::endRenderToTexture()
 {
 	DEBUG_ASSERTCRASH(m_renderingToTexture, ("Not rendering to texture."));
 	if (!m_renderingToTexture) return nullptr;
-	HRESULT hr = DX8Wrapper::_Get_D3D_Device8()->SetRenderTarget(m_oldRenderSurface,m_oldDepthSurface);	//restore original render target
+	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
+	IDirect3DSurface8 *restoreColor = s_savedRttColor ? s_savedRttColor : m_oldRenderSurface;
+	IDirect3DSurface8 *restoreDepth = s_savedRttDepth ? s_savedRttDepth : m_oldDepthSurface;
+	HRESULT hr = pDev->SetRenderTarget(restoreColor, restoreDepth);	//restore active scene target
 	DEBUG_ASSERTCRASH(hr==S_OK, ("Set target failed unexpectedly."));
 	if (hr == S_OK)
 	{
@@ -2908,17 +2968,24 @@ IDirect3DTexture8 *W3DShaderManager::endRenderToTexture()
 		Renderer::Set_Texture_Mip_Filter(0, RenderTextureFilter_None);
 
 		m_renderingToTexture = false;
-		if (DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active())
+		if (s_hasSavedRttViewport)
+		{
+			pDev->SetViewport(&s_savedRttViewport);
+		}
+		else if (DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active())
 		{
 			Int drsW = 0, drsH = 0;
 			DX8Wrapper::Get_Dynamic_Resolution_Viewport(drsW, drsH);
 			if (drsW > 0 && drsH > 0)
 			{
 				D3DVIEWPORT8 drsVp = { 0, 0, (DWORD)drsW, (DWORD)drsH, 0.0f, 1.0f };
-				DX8Wrapper::_Get_D3D_Device8()->SetViewport(&drsVp);
+				pDev->SetViewport(&drsVp);
 			}
 		}
 	}
+	SAFE_RELEASE(s_savedRttColor);
+	SAFE_RELEASE(s_savedRttDepth);
+	s_hasSavedRttViewport = false;
 	return m_renderTexture;
 }
 

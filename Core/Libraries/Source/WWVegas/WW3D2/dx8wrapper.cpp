@@ -151,6 +151,7 @@ static bool Is_MSAA_Mode_Supported(
 // GeneralsX @feature xxorza 15/04/2026 Unified pillarbox for fullscreen and windowed
 DX8Wrapper::DisplaySizeFunc DX8Wrapper::s_getNativeDisplaySize = nullptr;
 DX8Wrapper::DisplaySizeFunc DX8Wrapper::s_getWindowSize = nullptr;
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Active DRS viewport scaling state for 3D scene pass
 bool DX8Wrapper::s_pillarboxEnabled = false;
 static bool s_drsViewportActive = false;
 static int s_drsNativeW = 0;

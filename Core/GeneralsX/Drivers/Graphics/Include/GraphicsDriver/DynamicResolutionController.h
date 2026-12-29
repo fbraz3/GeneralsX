@@ -45,6 +45,8 @@ struct DynamicResolutionConfig
 	float downThresholdRatio  = 1.03f;
 	float spikeThresholdRatio = 1.25f;
 	float upThresholdRatio    = 0.85f;
+	// Presentation-capped CPU fallback (e.g. VSync 60 Hz = 16.67 ms) needs a relaxed upward threshold.
+	float cpuUpThresholdRatio = 1.02f;
 	float emaAlpha            = 0.20f;
 	uint32_t downCooldownFrames = 3u;
 	uint32_t upHoldFrames       = 24u;

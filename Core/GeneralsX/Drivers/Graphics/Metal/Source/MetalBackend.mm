@@ -554,6 +554,7 @@ struct MetalBackend::Impl
 	std::shared_ptr<std::atomic<uint64_t>> completedFrameId = std::make_shared<std::atomic<uint64_t>>(0u);
 	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Asynchronous GPU frame duration for Dynamic Resolution Scaling
 	std::shared_ptr<std::atomic<uint64_t>> lastGpuFrameTimeNs = std::make_shared<std::atomic<uint64_t>>(0u);
+	std::shared_ptr<std::atomic<uint64_t>> lastGpuFrameSeq = std::make_shared<std::atomic<uint64_t>>(0u);
 
 	id<MTLCommandBuffer> currentCommandBuffer = nil;
 	id<MTLCommandBuffer> lastSubmittedCommandBuffer = nil;
@@ -1920,6 +1921,7 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		m_impl->currentFrameId = 1u;
 		m_impl->completedFrameId = std::make_shared<std::atomic<uint64_t>>(0u);
 		m_impl->lastGpuFrameTimeNs = std::make_shared<std::atomic<uint64_t>>(0u);
+		m_impl->lastGpuFrameSeq = std::make_shared<std::atomic<uint64_t>>(0u);
 		m_impl->refreshDrawableSize();
 
 		m_impl->commandQueue = [m_impl->device newCommandQueue];
@@ -4083,6 +4085,7 @@ bool MetalBackend::present()
 			}
 			std::shared_ptr<std::atomic<uint64_t>> completedPtr = m_impl->completedFrameId;
 			std::shared_ptr<std::atomic<uint64_t>> gpuTimePtr = m_impl->lastGpuFrameTimeNs;
+			std::shared_ptr<std::atomic<uint64_t>> gpuSeqPtr = m_impl->lastGpuFrameSeq;
 			const uint64_t submittedFrame = m_impl->currentFrameId;
 			__block dispatch_semaphore_t sem = m_impl->inFlightSemaphore;
 			[m_impl->currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completedBuffer) {
@@ -4096,6 +4099,10 @@ bool MetalBackend::present()
 						if (deltaNs > 0.0 && deltaNs < 1.0e10)
 						{
 							gpuTimePtr->store(static_cast<uint64_t>(deltaNs), std::memory_order_release);
+							if (gpuSeqPtr)
+							{
+								gpuSeqPtr->fetch_add(1u, std::memory_order_release);
+							}
 						}
 					}
 				}
@@ -4131,6 +4138,18 @@ uint64_t MetalBackend::queryLastGpuFrameTimeNs() const
 	return (m_impl && m_impl->lastGpuFrameTimeNs)
 		? m_impl->lastGpuFrameTimeNs->load(std::memory_order_acquire)
 		: 0u;
+}
+
+uint64_t MetalBackend::queryLastGpuFrameSample(uint64_t *outSeq) const
+{
+	if (!m_impl || !m_impl->lastGpuFrameSeq || !m_impl->lastGpuFrameTimeNs)
+	{
+		if (outSeq) *outSeq = 0u;
+		return 0u;
+	}
+	const uint64_t seq = m_impl->lastGpuFrameSeq->load(std::memory_order_acquire);
+	if (outSeq) *outSeq = seq;
+	return m_impl->lastGpuFrameTimeNs->load(std::memory_order_acquire);
 }
 
 } // namespace Metal

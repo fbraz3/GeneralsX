@@ -139,6 +139,7 @@ public:
 
 	bool present() override;
 	uint64_t queryLastGpuFrameTimeNs() const override;
+	uint64_t queryLastGpuFrameSample(uint64_t *outSeq) const override;
 
 	const std::string &lastError() const { return m_lastError; }
 
@@ -400,10 +401,13 @@ private:
 	bool m_deviceReady                     = false;
 	static constexpr uint32_t kGpuTimerSlots = 3u;
 	std::array<GLuint, kGpuTimerSlots> m_gpuTimerQueries = {};
+	std::array<uint64_t, kGpuTimerSlots> m_gpuTimerSeq = {};
 	std::array<bool, kGpuTimerSlots> m_gpuTimerActive = {};
 	uint32_t m_gpuTimerWriteIdx            = 0u;
 	bool m_gpuTimerFrameOpen               = false;
+	uint64_t m_nextGpuTimerSeq             = 1u;
 	uint64_t m_lastGpuFrameTimeNs          = 0u;
+	uint64_t m_lastGpuFrameSeq             = 0u;
 };
 
 } // namespace OpenGL

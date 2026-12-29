@@ -615,6 +615,27 @@ uint64_t getLastGpuFrameTimeNs(void *d3d8Device)
 	return s_gpuTimerHook.queryLastGpuFrameTimeNs(d3d8Device);
 }
 
+uint64_t getLastGpuFrameSample(void *d3d8Device, uint64_t *outSeq)
+{
+	if (outSeq)
+	{
+		*outSeq = 0u;
+	}
+	if (d3d8Device == nullptr || s_gpuTimerHook.deviceToken != d3d8Device)
+	{
+		return 0u;
+	}
+	if (s_gpuTimerHook.queryLastGpuFrameSample != nullptr)
+	{
+		return s_gpuTimerHook.queryLastGpuFrameSample(d3d8Device, outSeq);
+	}
+	if (s_gpuTimerHook.queryLastGpuFrameTimeNs != nullptr)
+	{
+		return s_gpuTimerHook.queryLastGpuFrameTimeNs(d3d8Device);
+	}
+	return 0u;
+}
+
 void resetGraphicsDriverStateForTesting()
 {
 	s_cliDriver.clear();

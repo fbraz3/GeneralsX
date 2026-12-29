@@ -127,6 +127,9 @@ static GameWindow *labelDRSTargetFPS = nullptr;
 static GameWindow *sliderDRSTargetFPS = nullptr;
 static GameWindow *labelDRSMinScale = nullptr;
 static GameWindow *sliderDRSMinScale = nullptr;
+static Bool initialDrsEnabled = FALSE;
+static Int initialDrsTargetFps = 60;
+static Int initialDrsMinScalePct = 50;
 static GameWindow *checkCommandDragScroll = nullptr;
 static GameWindow *checkUltrawideHorPlus = nullptr;
 static GameWindow *sliderUltrawideMaxFOV = nullptr;
@@ -496,38 +499,60 @@ static Bool saveOptions()
 
 	if (checkDynamicResolution || sliderDRSTargetFPS || sliderDRSMinScale)
 	{
-		Bool drsEnabled = TheGlobalData->m_dynamicResolutionEnabled;
-		Int drsTargetFps = TheGlobalData->m_dynamicResolutionTargetFPS;
-		Real drsMinScale = TheGlobalData->m_dynamicResolutionMinScale;
+		Bool drsEnabled = pref ? pref->getDynamicResolutionEnabled(FALSE) : TheGlobalData->m_dynamicResolutionEnabled;
+		Int drsTargetFps = pref ? pref->getDynamicResolutionTargetFPS(60) : TheGlobalData->m_dynamicResolutionTargetFPS;
+		Real drsMinScale = pref ? pref->getDynamicResolutionMinScale(0.50f) : TheGlobalData->m_dynamicResolutionMinScale;
+		Bool anyDrsEdited = FALSE;
 		if (checkDynamicResolution)
 		{
-			drsEnabled = GadgetCheckBoxIsChecked(checkDynamicResolution);
-			TheWritableGlobalData->m_dynamicResolutionEnabled = drsEnabled;
-			pref->setDynamicResolutionEnabled(drsEnabled);
+			const Bool uiEnabled = GadgetCheckBoxIsChecked(checkDynamicResolution);
+			if (uiEnabled != initialDrsEnabled)
+			{
+				drsEnabled = uiEnabled;
+				pref->setDynamicResolutionEnabled(drsEnabled);
+				anyDrsEdited = TRUE;
+			}
 		}
 		if (sliderDRSTargetFPS)
 		{
-			drsTargetFps = GadgetSliderGetPosition(sliderDRSTargetFPS);
-			if (drsTargetFps < 30) drsTargetFps = 30;
-			if (drsTargetFps > 120) drsTargetFps = 120;
-			TheWritableGlobalData->m_dynamicResolutionTargetFPS = drsTargetFps;
-			pref->setDynamicResolutionTargetFPS(drsTargetFps);
+			Int uiTargetFps = GadgetSliderGetPosition(sliderDRSTargetFPS);
+			if (uiTargetFps < 30) uiTargetFps = 30;
+			if (uiTargetFps > 144) uiTargetFps = 144;
+			if (uiTargetFps != initialDrsTargetFps)
+			{
+				drsTargetFps = uiTargetFps;
+				pref->setDynamicResolutionTargetFPS(drsTargetFps);
+				anyDrsEdited = TRUE;
+			}
 		}
 		if (sliderDRSMinScale)
 		{
 			Int pct = GadgetSliderGetPosition(sliderDRSMinScale);
 			if (pct < 50) pct = 50;
 			if (pct > 100) pct = 100;
-			drsMinScale = static_cast<Real>(pct) / 100.0f;
-			TheWritableGlobalData->m_dynamicResolutionMinScale = drsMinScale;
-			pref->setDynamicResolutionMinScale(drsMinScale);
+			if (pct != initialDrsMinScalePct)
+			{
+				drsMinScale = static_cast<Real>(pct) / 100.0f;
+				pref->setDynamicResolutionMinScale(drsMinScale);
+				anyDrsEdited = TRUE;
+			}
 		}
-		GeneralsX::Graphics::DynamicResolutionConfig drsCfg;
-		drsCfg.enabled = (drsEnabled != FALSE) && (TheGlobalData->m_headless == FALSE);
-		drsCfg.targetFps = drsTargetFps;
-		drsCfg.minScale = drsMinScale;
-		drsCfg.maxScale = TheGlobalData->m_dynamicResolutionMaxScale;
-		GeneralsX::Graphics::getDynamicResolutionController().configure(drsCfg);
+		if (anyDrsEdited)
+		{
+			GeneralsX::Graphics::DynamicResolutionConfig drsCfg;
+			drsCfg.enabled = (drsEnabled != FALSE) && (TheGlobalData->m_headless == FALSE);
+			drsCfg.targetFps = drsTargetFps;
+			drsCfg.minScale = drsMinScale;
+			drsCfg.maxScale = pref ? pref->getDynamicResolutionMaxScale(1.00f) : TheGlobalData->m_dynamicResolutionMaxScale;
+			auto &drsCtrl = GeneralsX::Graphics::getDynamicResolutionController();
+			drsCtrl.applyCommandLineOverrides(drsCfg);
+			if (TheGlobalData->m_headless) drsCfg.enabled = false;
+			drsCtrl.configure(drsCfg);
+			TheWritableGlobalData->m_dynamicResolutionEnabled = drsCfg.enabled ? TRUE : FALSE;
+			TheWritableGlobalData->m_dynamicResolutionTargetFPS = drsCfg.targetFps;
+			TheWritableGlobalData->m_dynamicResolutionMinScale = drsCfg.minScale;
+			TheWritableGlobalData->m_dynamicResolutionMaxScale = drsCfg.maxScale;
+		}
 	}
 
 #ifdef __APPLE__
@@ -811,24 +836,24 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	if (checkShowFPS)
 		GadgetCheckBoxSetChecked(checkShowFPS, TheGlobalData->m_showFPS);
 
+	// Load editable DRS values from saved Options.ini preferences so temporary CLI overrides are never persisted.
+	initialDrsEnabled = pref ? pref->getDynamicResolutionEnabled(FALSE) : FALSE;
+	initialDrsTargetFps = pref ? pref->getDynamicResolutionTargetFPS(60) : 60;
+	if (initialDrsTargetFps < 30) initialDrsTargetFps = 30;
+	if (initialDrsTargetFps > 144) initialDrsTargetFps = 144;
+	Real rawMin = pref ? pref->getDynamicResolutionMinScale(0.50f) : 0.50f;
+	if (!isFinite(rawMin) || rawMin < 0.50f) rawMin = 0.50f;
+	else if (rawMin > 1.00f) rawMin = 1.00f;
+	initialDrsMinScalePct = (Int)(rawMin * 100.0f + 0.5f);
+
 	if (checkDynamicResolution)
-		GadgetCheckBoxSetChecked(checkDynamicResolution, TheGlobalData->m_dynamicResolutionEnabled);
+		GadgetCheckBoxSetChecked(checkDynamicResolution, initialDrsEnabled);
 
 	if (sliderDRSTargetFPS)
-	{
-		Int targetFps = TheGlobalData->m_dynamicResolutionTargetFPS;
-		if (targetFps < 30) targetFps = 30;
-		if (targetFps > 120) targetFps = 120;
-		GadgetSliderSetPosition(sliderDRSTargetFPS, targetFps);
-	}
+		GadgetSliderSetPosition(sliderDRSTargetFPS, initialDrsTargetFps);
 
 	if (sliderDRSMinScale)
-	{
-		Real rawMin = TheGlobalData->m_dynamicResolutionMinScale;
-		if (!isFinite(rawMin) || rawMin < 0.50f) rawMin = 0.50f;
-		else if (rawMin > 1.00f) rawMin = 1.00f;
-		GadgetSliderSetPosition(sliderDRSMinScale, (Int)(rawMin * 100.0f + 0.5f));
-	}
+		GadgetSliderSetPosition(sliderDRSMinScale, initialDrsMinScalePct);
 
 #ifdef __APPLE__
 	if (checkCommandDragScroll)

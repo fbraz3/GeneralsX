@@ -38,14 +38,26 @@ DynamicResolutionConfig DynamicResolutionController::sanitizeConfig(const Dynami
 {
 	DynamicResolutionConfig cfg = raw;
 	cfg.targetFps = std::clamp(cfg.targetFps, 30, 144);
+	// Reject NaN/Inf before std::clamp because std::clamp preserves NaN comparisons.
+	if (!std::isfinite(cfg.minScale)) cfg.minScale = 0.50f;
 	cfg.minScale = std::clamp(cfg.minScale, 0.50f, 1.00f);
+	if (!std::isfinite(cfg.maxScale)) cfg.maxScale = 1.00f;
 	cfg.maxScale = std::clamp(cfg.maxScale, cfg.minScale, 1.00f);
+	if (!std::isfinite(cfg.stepSize)) cfg.stepSize = 0.05f;
 	cfg.stepSize = std::clamp(cfg.stepSize, 0.01f, 0.25f);
+	if (!std::isfinite(cfg.maxDownStep)) cfg.maxDownStep = 0.10f;
 	cfg.maxDownStep = std::clamp(cfg.maxDownStep, cfg.stepSize, 0.50f);
+	if (!std::isfinite(cfg.downThresholdRatio)) cfg.downThresholdRatio = 1.03f;
 	cfg.downThresholdRatio = std::clamp(cfg.downThresholdRatio, 1.00f, 1.50f);
+	if (!std::isfinite(cfg.spikeThresholdRatio)) cfg.spikeThresholdRatio = 1.25f;
 	cfg.spikeThresholdRatio = std::clamp(cfg.spikeThresholdRatio, cfg.downThresholdRatio, 3.00f);
+	if (!std::isfinite(cfg.upThresholdRatio)) cfg.upThresholdRatio = 0.85f;
 	cfg.upThresholdRatio = std::clamp(cfg.upThresholdRatio, 0.40f, 0.99f);
+	if (!std::isfinite(cfg.cpuUpThresholdRatio)) cfg.cpuUpThresholdRatio = 1.02f;
+	cfg.cpuUpThresholdRatio = std::clamp(cfg.cpuUpThresholdRatio, 0.40f, cfg.downThresholdRatio);
+	if (!std::isfinite(cfg.emaAlpha)) cfg.emaAlpha = 0.20f;
 	cfg.emaAlpha = std::clamp(cfg.emaAlpha, 0.05f, 1.00f);
+	if (!std::isfinite(cfg.maxValidSampleMs)) cfg.maxValidSampleMs = 250.0f;
 	cfg.maxValidSampleMs = (std::max)(cfg.maxValidSampleMs, 33.0f);
 	cfg.pixelAlignment = (std::max)(cfg.pixelAlignment, 1u);
 	cfg.minDimension = (std::max)(cfg.minDimension, 16u);
@@ -63,17 +75,23 @@ uint32_t DynamicResolutionController::alignDimension(
 		return 0u;
 	}
 	const uint32_t clampedMin = (std::min)(minDim, maxDim);
-	uint32_t aligned = value;
-	if (alignment > 1u)
+	const uint32_t clamped = std::clamp(value, clampedMin, maxDim);
+	if (alignment <= 1u)
 	{
-		aligned = (aligned / alignment) * alignment;
+		return (std::max)(1u, clamped);
 	}
-	aligned = std::clamp(aligned, clampedMin, maxDim);
-	if (alignment > 1u && aligned < maxDim && (aligned % alignment) != 0u)
+	// Prefer an aligned value inside [clampedMin, maxDim]; never round down below clampedMin.
+	const uint32_t down = (clamped / alignment) * alignment;
+	if (down >= clampedMin)
 	{
-		aligned = (aligned / alignment) * alignment;
+		return (std::max)(1u, (std::min)(down, maxDim));
 	}
-	return (std::max)(1u, (std::min)(aligned, maxDim));
+	const uint64_t up = static_cast<uint64_t>(down) + static_cast<uint64_t>(alignment);
+	if (up <= static_cast<uint64_t>(maxDim))
+	{
+		return static_cast<uint32_t>(up);
+	}
+	return (std::max)(1u, clampedMin);
 }
 
 float DynamicResolutionController::quantizeScale(float scale) const
@@ -145,6 +163,10 @@ void DynamicResolutionController::setCommandLineTargetFps(int fps)
 
 void DynamicResolutionController::setCommandLineMinScale(float minScale)
 {
+	if (!std::isfinite(minScale))
+	{
+		return;
+	}
 	std::lock_guard<std::mutex> lock(m_mutex);
 	m_hasCliMinScale = true;
 	m_cliMinScale = std::clamp(minScale, 0.50f, 1.00f);
@@ -152,6 +174,10 @@ void DynamicResolutionController::setCommandLineMinScale(float minScale)
 
 void DynamicResolutionController::setCommandLineMaxScale(float maxScale)
 {
+	if (!std::isfinite(maxScale))
+	{
+		return;
+	}
 	std::lock_guard<std::mutex> lock(m_mutex);
 	m_hasCliMaxScale = true;
 	m_cliMaxScale = std::clamp(maxScale, 0.50f, 1.00f);
@@ -235,7 +261,9 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 	const float targetMs = 1000.0f / static_cast<float>(m_config.targetFps);
 	const float downThresholdMs = targetMs * m_config.downThresholdRatio;
 	const float spikeThresholdMs = targetMs * m_config.spikeThresholdRatio;
-	const float upThresholdMs = targetMs * m_config.upThresholdRatio;
+	// Presentation-capped CPU fallback (e.g. VSync 60 Hz = 16.67 ms) cannot drop below 0.85 * targetMs,
+	// so allow conservative upward probing when CPU+Present stays within the target frame budget.
+	const float upThresholdMs = targetMs * (isGpuTime ? m_config.upThresholdRatio : m_config.cpuUpThresholdRatio);
 
 	if (sampleMs > spikeThresholdMs)
 	{

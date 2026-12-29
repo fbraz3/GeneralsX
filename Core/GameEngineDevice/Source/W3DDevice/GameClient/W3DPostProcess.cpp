@@ -617,10 +617,34 @@ bool W3DPostProcess::endSceneAndApply()
 	D3DVIEWPORT8 vpScene = {0, 0, (DWORD)m_sceneWidth, (DWORD)m_sceneHeight, 0.0f, 1.0f};
 	D3DVIEWPORT8 vpActive = {0, 0, (DWORD)m_activeWidth, (DWORD)m_activeHeight, 0.0f, 1.0f};
 
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Clear 2px right/bottom border strips so un-clamped 4-tap FXAA keeps constant interior offsets.
+	auto clearDrsBorder = [&](IDirect3DSurface8 *surface) {
+		if (!m_drsActiveThisScene || !surface) return;
+		D3DRECT borderRects[2] = {};
+		DWORD rectCount = 0;
+		if (m_activeWidth < m_sceneWidth)
+		{
+			borderRects[rectCount++] = { m_activeWidth, 0, (std::min)(m_sceneWidth, m_activeWidth + 2), m_sceneHeight };
+		}
+		if (m_activeHeight < m_sceneHeight)
+		{
+			borderRects[rectCount++] = { 0, m_activeHeight, m_sceneWidth, (std::min)(m_sceneHeight, m_activeHeight + 2) };
+		}
+		if (rectCount > 0)
+		{
+			pDev->SetRenderTarget(surface, nullptr);
+			pDev->Clear(rectCount, borderRects, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
+		}
+	};
+
 	// 2. Pass: Composite / Tone-Mapping / FXAA (+ final bilinear upscale onto native savedRenderTarget)
 	const bool canRunFXAA = doFXAA && m_psFXAA != 0 && m_compositeSurface != nullptr && m_compositeTexture != nullptr;
 	if (doBloom || doHDR)
 	{
+		if (canRunFXAA && m_drsActiveThisScene)
+		{
+			clearDrsBorder(m_compositeSurface);
+		}
 		const int compW = canRunFXAA ? m_activeWidth : m_sceneWidth;
 		const int compH = canRunFXAA ? m_activeHeight : m_sceneHeight;
 		IDirect3DSurface8 *destSurface = canRunFXAA ? m_compositeSurface : m_savedRenderTarget;
@@ -657,6 +681,10 @@ bool W3DPostProcess::endSceneAndApply()
 	}
 	else if (doFXAA && m_psFXAA)
 	{
+		if (m_drsActiveThisScene)
+		{
+			clearDrsBorder(m_sceneSurface);
+		}
 		// Only FXAA is enabled: run directly from m_sceneTexture to m_savedRenderTarget (upscaling if DRS active)
 		pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 		pDev->SetViewport(&vpScene);
@@ -875,36 +903,35 @@ void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, i
 	}
 	else
 	{
-		auto clampU = [u0, u1](float u) { return std::clamp(u, u0, u1); };
-		auto clampV = [v0, v1](float v) { return std::clamp(v, v0, v1); };
+		// Preserve constant interior tap spacing (borders of bloom/FXAA targets are cleared before sampling).
 		PostQuadVertex4 quad[4] = {
 			// Top-Left (u0, v0)
 			{ x0, y0, 0.0f, 1.0f,
-			  clampU(u0 - 1.5f * offsetU), clampV(v0 - 1.5f * offsetV),
-			  clampU(u0 - 0.5f * offsetU), clampV(v0 - 0.5f * offsetV),
-			  clampU(u0 + 0.5f * offsetU), clampV(v0 + 0.5f * offsetV),
-			  clampU(u0 + 1.5f * offsetU), clampV(v0 + 1.5f * offsetV) },
+			  u0 - 1.5f * offsetU, v0 - 1.5f * offsetV,
+			  u0 - 0.5f * offsetU, v0 - 0.5f * offsetV,
+			  u0 + 0.5f * offsetU, v0 + 0.5f * offsetV,
+			  u0 + 1.5f * offsetU, v0 + 1.5f * offsetV },
 
 			// Top-Right (u1, v0)
 			{ x1, y0, 0.0f, 1.0f,
-			  clampU(u1 - 1.5f * offsetU), clampV(v0 - 1.5f * offsetV),
-			  clampU(u1 - 0.5f * offsetU), clampV(v0 - 0.5f * offsetV),
-			  clampU(u1 + 0.5f * offsetU), clampV(v0 + 0.5f * offsetV),
-			  clampU(u1 + 1.5f * offsetU), clampV(v0 + 1.5f * offsetV) },
+			  u1 - 1.5f * offsetU, v0 - 1.5f * offsetV,
+			  u1 - 0.5f * offsetU, v0 - 0.5f * offsetV,
+			  u1 + 0.5f * offsetU, v0 + 0.5f * offsetV,
+			  u1 + 1.5f * offsetU, v0 + 1.5f * offsetV },
 
 			// Bottom-Left (u0, v1)
 			{ x0, y1, 0.0f, 1.0f,
-			  clampU(u0 - 1.5f * offsetU), clampV(v1 - 1.5f * offsetV),
-			  clampU(u0 - 0.5f * offsetU), clampV(v1 - 0.5f * offsetV),
-			  clampU(u0 + 0.5f * offsetU), clampV(v1 + 0.5f * offsetV),
-			  clampU(u0 + 1.5f * offsetU), clampV(v1 + 1.5f * offsetV) },
+			  u0 - 1.5f * offsetU, v1 - 1.5f * offsetV,
+			  u0 - 0.5f * offsetU, v1 - 0.5f * offsetV,
+			  u0 + 0.5f * offsetU, v1 + 0.5f * offsetV,
+			  u0 + 1.5f * offsetU, v1 + 1.5f * offsetV },
 
 			// Bottom-Right (u1, v1)
 			{ x1, y1, 0.0f, 1.0f,
-			  clampU(u1 - 1.5f * offsetU), clampV(v1 - 1.5f * offsetV),
-			  clampU(u1 - 0.5f * offsetU), clampV(v1 - 0.5f * offsetV),
-			  clampU(u1 + 0.5f * offsetU), clampV(v1 + 0.5f * offsetV),
-			  clampU(u1 + 1.5f * offsetU), clampV(v1 + 1.5f * offsetV) }
+			  u1 - 1.5f * offsetU, v1 - 1.5f * offsetV,
+			  u1 - 0.5f * offsetU, v1 - 0.5f * offsetV,
+			  u1 + 0.5f * offsetU, v1 + 0.5f * offsetV,
+			  u1 + 1.5f * offsetU, v1 + 1.5f * offsetV }
 		};
 		pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex4));
 	}

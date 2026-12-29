@@ -20,6 +20,9 @@
 
 #include "GraphicsDriver/DynamicResolutionController.h"
 
+#include <cmath>
+#include <limits>
+
 using GeneralsX::Graphics::DynamicResolutionConfig;
 using GeneralsX::Graphics::DynamicResolutionController;
 
@@ -146,4 +149,69 @@ TEST(DynamicResolutionControllerTest, PixelAlignmentAndFixedScaleMode)
 
 	ctrl.reset();
 	EXPECT_FLOAT_EQ(ctrl.getCurrentScale(), 0.75f);
+}
+
+TEST(DynamicResolutionControllerTest, RejectsNonFiniteScalesAndPreservesMinDimension)
+{
+	DynamicResolutionController ctrl;
+	DynamicResolutionConfig cfg;
+	cfg.enabled = true;
+	cfg.minScale = std::numeric_limits<float>::quiet_NaN();
+	cfg.maxScale = std::numeric_limits<float>::infinity();
+	cfg.minDimension = 64u;
+	cfg.pixelAlignment = 128u;
+	ctrl.configure(cfg);
+
+	const auto sanitized = ctrl.getConfig();
+	EXPECT_TRUE(std::isfinite(sanitized.minScale));
+	EXPECT_TRUE(std::isfinite(sanitized.maxScale));
+	EXPECT_FLOAT_EQ(sanitized.minScale, 0.50f);
+	EXPECT_FLOAT_EQ(sanitized.maxScale, 1.00f);
+
+	ctrl.setCommandLineMinScale(std::numeric_limits<float>::quiet_NaN());
+	ctrl.setCommandLineMaxScale(std::numeric_limits<float>::quiet_NaN());
+	auto overridden = sanitized;
+	ctrl.applyCommandLineOverrides(overridden);
+	EXPECT_FLOAT_EQ(overridden.minScale, 0.50f);
+	EXPECT_FLOAT_EQ(overridden.maxScale, 1.00f);
+
+	cfg.minScale = 0.50f;
+	cfg.maxScale = 0.50f;
+	ctrl.configure(cfg);
+	uint32_t w = 0u, h = 0u;
+	ctrl.computeScaledExtent(100u, 100u, w, h);
+	EXPECT_EQ(w, 64u);
+	EXPECT_EQ(h, 64u);
+
+	cfg.pixelAlignment = 7u;
+	ctrl.configure(cfg);
+	ctrl.computeScaledExtent(100u, 100u, w, h);
+	EXPECT_GE(w, 64u);
+	EXPECT_GE(h, 64u);
+	EXPECT_LE(w, 100u);
+	EXPECT_LE(h, 100u);
+}
+
+TEST(DynamicResolutionControllerTest, CpuFallbackRecoversUnderVsyncCap)
+{
+	DynamicResolutionController ctrl;
+	DynamicResolutionConfig cfg;
+	cfg.enabled = true;
+	cfg.targetFps = 60;
+	cfg.upHoldFrames = 10u;
+	cfg.upCooldownFrames = 5u;
+	cfg.downCooldownFrames = 2u;
+	ctrl.configure(cfg);
+
+	for (int i = 0; i < 40; ++i)
+	{
+		ctrl.recordFrameSample(26.0f, false);
+	}
+	EXPECT_FLOAT_EQ(ctrl.getCurrentScale(), 0.50f);
+
+	for (int i = 0; i < 250; ++i)
+	{
+		ctrl.recordFrameSample(16.67f, false);
+	}
+	EXPECT_FLOAT_EQ(ctrl.getCurrentScale(), 1.00f);
 }

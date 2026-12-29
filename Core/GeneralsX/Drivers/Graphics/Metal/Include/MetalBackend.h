@@ -130,6 +130,7 @@ public:
 
 	bool present() override;
 	uint64_t queryLastGpuFrameTimeNs() const override;
+	uint64_t queryLastGpuFrameSample(uint64_t *outSeq) const override;
 
 	const std::string &lastError() const;
 

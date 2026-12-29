@@ -463,9 +463,19 @@ Int parseDynamicRes(char *args[], int num)
 {
 	if (num > 1 && args[1] != nullptr && args[1][0] != '\0')
 	{
-		const bool enable = (stricmp(args[1], "on") == 0 || stricmp(args[1], "1") == 0 || stricmp(args[1], "true") == 0 || stricmp(args[1], "yes") == 0);
-		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineEnabled(enable);
-		return 2;
+		if (stricmp(args[1], "on") == 0 || stricmp(args[1], "1") == 0 ||
+			stricmp(args[1], "true") == 0 || stricmp(args[1], "yes") == 0)
+		{
+			GeneralsX::Graphics::getDynamicResolutionController().setCommandLineEnabled(true);
+			return 2;
+		}
+		if (stricmp(args[1], "off") == 0 || stricmp(args[1], "0") == 0 ||
+			stricmp(args[1], "false") == 0 || stricmp(args[1], "no") == 0)
+		{
+			GeneralsX::Graphics::getDynamicResolutionController().setCommandLineEnabled(false);
+			return 2;
+		}
+		// Treat a following option (e.g. "-drs -win") as an omitted value.
 	}
 	GeneralsX::Graphics::getDynamicResolutionController().setCommandLineEnabled(true);
 	return 1;

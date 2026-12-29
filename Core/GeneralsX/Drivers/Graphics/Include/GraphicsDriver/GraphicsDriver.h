@@ -285,11 +285,13 @@ struct GpuTimerHook
 {
 	void *deviceToken = nullptr;
 	uint64_t (*queryLastGpuFrameTimeNs)(void *deviceToken) = nullptr;
+	uint64_t (*queryLastGpuFrameSample)(void *deviceToken, uint64_t *outSeq) = nullptr;
 };
 
 void registerGpuTimerHook(const GpuTimerHook &hook);
 void unregisterGpuTimerHook(void *deviceToken);
 uint64_t getLastGpuFrameTimeNs(void *d3d8Device);
+uint64_t getLastGpuFrameSample(void *d3d8Device, uint64_t *outSeq);
 
 /**
  * Reset internal selection and lifecycle state (for unit tests).

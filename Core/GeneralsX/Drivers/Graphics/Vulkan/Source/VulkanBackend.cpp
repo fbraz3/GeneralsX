@@ -1234,7 +1234,10 @@ struct VulkanBackend::Impl
 	uint64_t currentFrameId = 1u;
 	uint64_t lastSubmittedFrameId = 0u;
 	uint64_t completedFrameId = 0u;
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Asynchronous GPU timestamp tracking for DRS
+	uint32_t timestampValidBits = 0u;
 	uint64_t lastGpuFrameTimeNs = 0u;
+	uint64_t lastGpuFrameSeq = 0u;
 	size_t uniformAlignment = 256u;
 	size_t stagingAlignment = 256u;
 
@@ -4018,6 +4021,7 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 
 	m_impl->graphicsQueueFamily = UINT32_MAX;
 	m_impl->presentQueueFamily = UINT32_MAX;
+	m_impl->timestampValidBits = 0u;
 	for (uint32_t i = 0u; i < qCount; ++i)
 	{
 		const bool hasGraphics = (qProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
@@ -4027,11 +4031,13 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		{
 			m_impl->graphicsQueueFamily = i;
 			m_impl->presentQueueFamily = i;
+			m_impl->timestampValidBits = qProps[i].timestampValidBits;
 			break;
 		}
 		if (hasGraphics && m_impl->graphicsQueueFamily == UINT32_MAX)
 		{
 			m_impl->graphicsQueueFamily = i;
+			m_impl->timestampValidBits = qProps[i].timestampValidBits;
 		}
 		if (hasPresent && m_impl->presentQueueFamily == UINT32_MAX)
 		{
@@ -4367,9 +4373,11 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		slot.fenceSignaled = true;
 		VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0u };
 		m_impl->vk.vkCreateSemaphore(m_impl->device, &sci, nullptr, &slot.imageAvailableSem);
+		// GeneralsX @feature Mr. Meeseeks 29/12/2026 Optional GPU timestamp pool per frame slot for DRS
 		slot.timestampPool = VK_NULL_HANDLE;
 		slot.timestampWritten = false;
-		if (m_impl->physProps.limits.timestampComputeAndGraphics != VK_FALSE &&
+		if (m_impl->timestampValidBits > 0u &&
+			m_impl->physProps.limits.timestampComputeAndGraphics != VK_FALSE &&
 			m_impl->physProps.limits.timestampPeriod > 0.0f &&
 			m_impl->vk.vkCreateQueryPool &&
 			m_impl->vk.vkDestroyQueryPool &&
@@ -5767,13 +5775,24 @@ bool VulkanBackend::beginPass(
 					timestamps,
 					sizeof(uint64_t),
 					VK_QUERY_RESULT_64_BIT);
-				if (qr == VK_SUCCESS && timestamps[1] > timestamps[0])
+				if (qr == VK_SUCCESS)
 				{
-					const double deltaNs = static_cast<double>(timestamps[1] - timestamps[0]) *
-						static_cast<double>(m_impl->physProps.limits.timestampPeriod);
-					if (deltaNs > 0.0 && deltaNs < 1.0e10)
+					// GeneralsX @feature Mr. Meeseeks 29/12/2026 Mask GPU timestamp deltas to timestampValidBits to recover counter wrap.
+					uint64_t rawDelta = timestamps[1] - timestamps[0];
+					if (m_impl->timestampValidBits > 0u && m_impl->timestampValidBits < 64u)
 					{
-						m_impl->lastGpuFrameTimeNs = static_cast<uint64_t>(deltaNs);
+						const uint64_t mask = (1ull << m_impl->timestampValidBits) - 1ull;
+						rawDelta &= mask;
+					}
+					if (rawDelta > 0u)
+					{
+						const double deltaNs = static_cast<double>(rawDelta) *
+							static_cast<double>(m_impl->physProps.limits.timestampPeriod);
+						if (deltaNs > 0.0 && deltaNs < 1.0e10)
+						{
+							m_impl->lastGpuFrameTimeNs = static_cast<uint64_t>(deltaNs);
+							++m_impl->lastGpuFrameSeq;
+						}
 					}
 				}
 				slot.timestampWritten = false;
@@ -6615,6 +6634,17 @@ bool VulkanBackend::present()
 uint64_t VulkanBackend::queryLastGpuFrameTimeNs() const
 {
 	return m_impl ? m_impl->lastGpuFrameTimeNs : 0u;
+}
+
+uint64_t VulkanBackend::queryLastGpuFrameSample(uint64_t *outSeq) const
+{
+	if (!m_impl)
+	{
+		if (outSeq) *outSeq = 0u;
+		return 0u;
+	}
+	if (outSeq) *outSeq = m_impl->lastGpuFrameSeq;
+	return m_impl->lastGpuFrameTimeNs;
 }
 
 } // namespace Vulkan

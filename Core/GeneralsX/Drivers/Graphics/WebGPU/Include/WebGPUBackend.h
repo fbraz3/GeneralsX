@@ -97,6 +97,7 @@ public:
 
 	bool present() override;
 	uint64_t queryLastGpuFrameTimeNs() const override;
+	uint64_t queryLastGpuFrameSample(uint64_t *outSeq) const override;
 
 	static bool canActiveDeviceSubmitFrame();
 
@@ -255,6 +256,7 @@ private:
 		std::atomic<bool> mappingInFlight{ false };
 		std::atomic<bool> destroyed{ false };
 		std::atomic<uint64_t> lastGpuFrameTimeNs{ 0u };
+		std::atomic<uint64_t> lastGpuFrameSeq{ 0u };
 	};
 	bool m_timestampQueryEnabled = false;
 	bool m_timestampBegunThisFrame = false;

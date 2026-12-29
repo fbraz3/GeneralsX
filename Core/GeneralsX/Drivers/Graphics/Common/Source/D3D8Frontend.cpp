@@ -996,6 +996,10 @@ D3D8Device::D3D8Device(D3D8Direct3D *parent, RHI::IGfxBackend *backend, const D3
 		auto *dev = static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token));
 		return dev && dev->backend() ? dev->backend()->queryLastGpuFrameTimeNs() : 0u;
 	};
+	timerHook.queryLastGpuFrameSample = [](void *token, uint64_t *outSeq) -> uint64_t {
+		auto *dev = static_cast<D3D8Device *>(static_cast<IDirect3DDevice8 *>(token));
+		return dev && dev->backend() ? dev->backend()->queryLastGpuFrameSample(outSeq) : 0u;
+	};
 	registerGpuTimerHook(timerHook);
 }
 
