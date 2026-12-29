@@ -269,3 +269,56 @@ TEST(DynamicResolutionControllerTest, CpuFallbackBacksOffAfterFailedUpwardProbe)
 	ASSERT_GT(secondProbeFrames, 0);
 	EXPECT_GT(secondProbeFrames, firstProbeFrames);
 }
+
+TEST(DynamicResolutionControllerTest, CpuToGpuToCpuTransitionResetsProbeBackoff)
+{
+	DynamicResolutionController ctrl;
+	DynamicResolutionConfig cfg;
+	cfg.enabled = true;
+	cfg.targetFps = 60;
+	cfg.minScale = 0.70f;
+	cfg.maxScale = 1.00f;
+	cfg.upHoldFrames = 10u;
+	cfg.upCooldownFrames = 5u;
+	cfg.downCooldownFrames = 2u;
+	cfg.cpuMaxProbeBackoffFrames = 80u;
+	ctrl.configure(cfg);
+
+	// Drive down to 0.70 on CPU fallback.
+	for (int i = 0; i < 40; ++i)
+	{
+		ctrl.recordFrameSample(26.0f, false);
+	}
+	ASSERT_FLOAT_EQ(ctrl.getCurrentScale(), 0.70f);
+
+	// Trigger one failed CPU upward probe so backoff becomes active (> 0).
+	uint32_t initialUps = ctrl.getStats().upSteps;
+	bool sawDrop = false;
+	for (int i = 0; i < 60; ++i)
+	{
+		const float sampleMs = (ctrl.getCurrentScale() > 0.71f) ? 18.2f : 16.0f;
+		ctrl.recordFrameSample(sampleMs, false);
+		if (ctrl.getStats().upSteps > initialUps && ctrl.getCurrentScale() <= 0.71f)
+		{
+			sawDrop = true;
+			break;
+		}
+	}
+	ASSERT_TRUE(sawDrop);
+
+	// Drain downCooldownFrames so source transitions are processed, then switch CPU -> GPU -> CPU.
+	for (uint32_t i = 0; i < cfg.downCooldownFrames; ++i)
+	{
+		ctrl.recordFrameSample(16.0f, false);
+	}
+	ctrl.recordFrameSample(15.5f, true);
+	ctrl.recordFrameSample(16.0f, false);
+
+	// With backoff cleared, CPU fallback must probe upward again within upHoldFrames (10) frames.
+	const uint32_t upsAfterSwitch = ctrl.getStats().upSteps;
+	for (uint32_t i = 1; i < cfg.upHoldFrames; ++i)
+	{
+		ctrl.recordFrameSample(16.0f, false);
+	}
+	EXPECT_GT(ctrl.getStats().upSteps, upsAfterSwitch);
+}

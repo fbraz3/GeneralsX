@@ -2910,7 +2910,32 @@ void W3DShaderManager::startRenderToTexture(Bool preserveCapturedDrsExtent)
 		}
 		else
 		{
-			s_hasCapturedDrsExtent = false;
+			// GeneralsX @feature Mr. Meeseeks 29/12/2026 Record full native capture extent so a later scaled reuse frame maps the entire captured frame.
+			Int texW = 0;
+			Int texH = 0;
+			D3DSURFACE_DESC rttDesc = {};
+			if (SUCCEEDED(m_newRenderSurface->GetDesc(&rttDesc)))
+			{
+				texW = static_cast<Int>(rttDesc.Width);
+				texH = static_cast<Int>(rttDesc.Height);
+			}
+			else if (TheDisplay && TheDisplay->getWidth() > 0 && TheDisplay->getHeight() > 0)
+			{
+				texW = TheDisplay->getWidth();
+				texH = TheDisplay->getHeight();
+			}
+			if (texW > 0 && texH > 0)
+			{
+				s_hasCapturedDrsExtent = true;
+				s_capturedDrsActiveW = texW;
+				s_capturedDrsActiveH = texH;
+				s_capturedDrsTexW = texW;
+				s_capturedDrsTexH = texH;
+			}
+			else
+			{
+				s_hasCapturedDrsExtent = false;
+			}
 		}
 	}
 	if (DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active())

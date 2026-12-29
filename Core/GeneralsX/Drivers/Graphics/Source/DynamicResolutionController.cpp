@@ -249,7 +249,8 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 	}
 
 	// Reset EMA when timing source switches between CPU fallback and GPU timestamps
-	if (!m_hasSample || m_lastUsedGpuTime != isGpuTime)
+	const bool sourceSwitched = (m_lastUsedGpuTime != isGpuTime);
+	if (!m_hasSample || sourceSwitched)
 	{
 		m_smoothedMs = sampleMs;
 		m_hasSample = true;
@@ -257,7 +258,7 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 		m_cooldownFrames = 0u;
 		m_consecutiveUps = 0u;
 		m_consecutiveSpikes = 0u;
-		if (m_lastUsedGpuTime != isGpuTime)
+		if (sourceSwitched)
 		{
 			m_cpuProbeBackoff = 0u;
 			m_lastStepWasCpuUpProbe = false;
