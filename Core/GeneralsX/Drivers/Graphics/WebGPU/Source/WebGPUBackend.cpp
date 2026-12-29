@@ -2244,8 +2244,11 @@ void WebGPUBackend::releaseTimestampQueries()
 			wgpuBufferRelease(m_timestampState->readbackBuffer);
 			m_timestampState->readbackBuffer = nullptr;
 		}
-		m_timestampState->lastGpuFrameTimeNs.store(0u, std::memory_order_release);
-		m_timestampState->lastGpuFrameSeq.store(0u, std::memory_order_release);
+		{
+			std::lock_guard<std::mutex> lock(m_timestampState->sampleMutex);
+			m_timestampState->lastGpuFrameTimeNs = 0u;
+			m_timestampState->lastGpuFrameSeq = 0u;
+		}
 	}
 	if (m_timestampResolveBuffer)
 	{
@@ -3440,8 +3443,9 @@ bool WebGPUBackend::present()
 								const uint64_t deltaNs = ts[1] - ts[0];
 								if (deltaNs > 0u && deltaNs < 10000000000ull)
 								{
-									st.lastGpuFrameTimeNs.store(deltaNs, std::memory_order_release);
-									st.lastGpuFrameSeq.fetch_add(1u, std::memory_order_release);
+									std::lock_guard<std::mutex> lock(st.sampleMutex);
+									st.lastGpuFrameTimeNs = deltaNs;
+									++st.lastGpuFrameSeq;
 								}
 							}
 							wgpuBufferUnmap(st.readbackBuffer);
@@ -3468,9 +3472,12 @@ bool WebGPUBackend::present()
 
 uint64_t WebGPUBackend::queryLastGpuFrameTimeNs() const
 {
-	return m_timestampState
-		? m_timestampState->lastGpuFrameTimeNs.load(std::memory_order_acquire)
-		: 0u;
+	if (!m_timestampState)
+	{
+		return 0u;
+	}
+	std::lock_guard<std::mutex> lock(m_timestampState->sampleMutex);
+	return m_timestampState->lastGpuFrameTimeNs;
 }
 
 uint64_t WebGPUBackend::queryLastGpuFrameSample(uint64_t *outSeq) const
@@ -3480,9 +3487,9 @@ uint64_t WebGPUBackend::queryLastGpuFrameSample(uint64_t *outSeq) const
 		if (outSeq) *outSeq = 0u;
 		return 0u;
 	}
-	const uint64_t seq = m_timestampState->lastGpuFrameSeq.load(std::memory_order_acquire);
-	if (outSeq) *outSeq = seq;
-	return m_timestampState->lastGpuFrameTimeNs.load(std::memory_order_acquire);
+	std::lock_guard<std::mutex> lock(m_timestampState->sampleMutex);
+	if (outSeq) *outSeq = m_timestampState->lastGpuFrameSeq;
+	return m_timestampState->lastGpuFrameTimeNs;
 }
 
 } // namespace WebGPU

@@ -106,7 +106,7 @@ public:
 
 	// Support routines for filter methods.
 	static Bool canRenderToTexture() { return (m_oldRenderSurface && m_newRenderSurface);}
-	static void startRenderToTexture(); ///< Sets render target to texture.
+	static void startRenderToTexture(Bool preserveCapturedDrsExtent = FALSE); ///< Sets render target to texture.
 	static IDirect3DTexture8 * endRenderToTexture(); ///< Ends render to texture, & returns texture.
 	static IDirect3DTexture8 * getRenderTexture();	///< returns last used render target texture
 	static Bool isRenderingToTexture() {return m_renderingToTexture; }

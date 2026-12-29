@@ -360,6 +360,7 @@ bool DX8Wrapper::Pillarbox_Get_Rect(int& x, int& y, int& w, int& h)
 	return true;
 }
 
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Store active DRS sub-viewport dimensions for DX8Wrapper::Set_Viewport scaling.
 void DX8Wrapper::Set_Dynamic_Resolution_Viewport(bool active, int nativeW, int nativeH, int activeW, int activeH)
 {
 	if (active && nativeW > 0 && nativeH > 0 && activeW > 0 && activeH > 0 &&
@@ -2338,6 +2339,7 @@ void DX8Wrapper::Clear(bool clear_color, bool clear_z_stencil, const Vector3 &co
 void DX8Wrapper::Set_Viewport(CONST D3DVIEWPORT8* pViewport)
 {
 	DX8_THREAD_ASSERT();
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Scale 3D viewports into the active DRS sub-region while leaving 2D/UI unscaled.
 	if (s_drsViewportActive && pViewport && s_drsNativeW > 0 && s_drsNativeH > 0)
 	{
 		D3DVIEWPORT8 scaled = *pViewport;

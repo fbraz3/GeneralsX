@@ -1034,7 +1034,8 @@ Int ScreenMotionBlurFilter::init()
 Bool ScreenMotionBlurFilter::preRender(Bool &skipRender, CustomScenePassModes &scenePassMode)
 {
 	skipRender = m_skipRender;
-	W3DShaderManager::startRenderToTexture();
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Preserve captured DRS extent when reusing the previous frame.
+	W3DShaderManager::startRenderToTexture(m_skipRender);
 	return true;
 }
 
@@ -2858,7 +2859,7 @@ void W3DShaderManager::drawViewport(Int color)
 /** Starts rendering to a texture.
  */
 //=============================================================================
-void W3DShaderManager::startRenderToTexture()
+void W3DShaderManager::startRenderToTexture(Bool preserveCapturedDrsExtent)
 {
 	DEBUG_ASSERTCRASH(!m_renderingToTexture, ("Already rendering to texture - cannot nest calls."));
 
@@ -2897,17 +2898,20 @@ void W3DShaderManager::startRenderToTexture()
 	}
 
 	m_renderingToTexture = true;
-	if (TheW3DPostProcess && TheW3DPostProcess->isDynamicResolutionActive())
+	if (!preserveCapturedDrsExtent)
 	{
-		s_hasCapturedDrsExtent = true;
-		s_capturedDrsActiveW = TheW3DPostProcess->getActiveSceneWidth();
-		s_capturedDrsActiveH = TheW3DPostProcess->getActiveSceneHeight();
-		s_capturedDrsTexW = TheW3DPostProcess->getSceneTextureWidth();
-		s_capturedDrsTexH = TheW3DPostProcess->getSceneTextureHeight();
-	}
-	else
-	{
-		s_hasCapturedDrsExtent = false;
+		if (TheW3DPostProcess && TheW3DPostProcess->isDynamicResolutionActive())
+		{
+			s_hasCapturedDrsExtent = true;
+			s_capturedDrsActiveW = TheW3DPostProcess->getActiveSceneWidth();
+			s_capturedDrsActiveH = TheW3DPostProcess->getActiveSceneHeight();
+			s_capturedDrsTexW = TheW3DPostProcess->getSceneTextureWidth();
+			s_capturedDrsTexH = TheW3DPostProcess->getSceneTextureHeight();
+		}
+		else
+		{
+			s_hasCapturedDrsExtent = false;
+		}
 	}
 	if (DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active())
 	{

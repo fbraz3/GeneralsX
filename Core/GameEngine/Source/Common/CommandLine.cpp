@@ -44,6 +44,9 @@
 #include "GraphicsDriver/DynamicResolutionController.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <errno.h>
 #include <limits.h>
 
@@ -481,11 +484,47 @@ Int parseDynamicRes(char *args[], int num)
 	return 1;
 }
 
+static bool parseStrictDrsInt(const char *arg, Int &outVal)
+{
+	if (arg == nullptr || arg[0] == '\0')
+		return false;
+	const unsigned char first = static_cast<unsigned char>(arg[0]);
+	if (!std::isdigit(first) && arg[0] != '+')
+		return false;
+	errno = 0;
+	char *end = nullptr;
+	const long parsed = std::strtol(arg, &end, 10);
+	if (end == arg || *end != '\0' || errno == ERANGE || parsed < INT_MIN || parsed > INT_MAX)
+		return false;
+	outVal = static_cast<Int>(parsed);
+	return true;
+}
+
+static bool parseStrictDrsFloat(const char *arg, float &outVal)
+{
+	if (arg == nullptr || arg[0] == '\0')
+		return false;
+	const unsigned char first = static_cast<unsigned char>(arg[0]);
+	if (!std::isdigit(first) && arg[0] != '.' && arg[0] != '+')
+		return false;
+	errno = 0;
+	char *end = nullptr;
+	const double parsed = std::strtod(arg, &end);
+	if (end == arg || *end != '\0' || errno == ERANGE || !std::isfinite(parsed))
+		return false;
+	const float narrowed = static_cast<float>(parsed);
+	if (!std::isfinite(narrowed))
+		return false;
+	outVal = narrowed;
+	return true;
+}
+
 Int parseDrsTargetFps(char *args[], int num)
 {
-	if (num > 1 && args[1] != nullptr)
+	Int fps = 0;
+	if (num > 1 && parseStrictDrsInt(args[1], fps))
 	{
-		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineTargetFps(atoi(args[1]));
+		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineTargetFps(fps);
 		return 2;
 	}
 	return 1;
@@ -493,9 +532,10 @@ Int parseDrsTargetFps(char *args[], int num)
 
 Int parseDrsMinScale(char *args[], int num)
 {
-	if (num > 1 && args[1] != nullptr)
+	float scale = 0.0f;
+	if (num > 1 && parseStrictDrsFloat(args[1], scale))
 	{
-		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineMinScale(static_cast<float>(atof(args[1])));
+		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineMinScale(scale);
 		return 2;
 	}
 	return 1;
@@ -503,9 +543,10 @@ Int parseDrsMinScale(char *args[], int num)
 
 Int parseDrsMaxScale(char *args[], int num)
 {
-	if (num > 1 && args[1] != nullptr)
+	float scale = 0.0f;
+	if (num > 1 && parseStrictDrsFloat(args[1], scale))
 	{
-		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineMaxScale(static_cast<float>(atof(args[1])));
+		GeneralsX::Graphics::getDynamicResolutionController().setCommandLineMaxScale(scale);
 		return 2;
 	}
 	return 1;

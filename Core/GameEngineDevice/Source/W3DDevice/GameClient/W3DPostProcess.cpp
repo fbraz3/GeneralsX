@@ -617,34 +617,109 @@ bool W3DPostProcess::endSceneAndApply()
 	D3DVIEWPORT8 vpScene = {0, 0, (DWORD)m_sceneWidth, (DWORD)m_sceneHeight, 0.0f, 1.0f};
 	D3DVIEWPORT8 vpActive = {0, 0, (DWORD)m_activeWidth, (DWORD)m_activeHeight, 0.0f, 1.0f};
 
-	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Clear 2px right/bottom border strips so un-clamped 4-tap FXAA keeps constant interior offsets.
-	auto clearDrsBorder = [&](IDirect3DSurface8 *surface) {
-		if (!m_drsActiveThisScene || !surface) return;
-		D3DRECT borderRects[2] = {};
-		DWORD rectCount = 0;
-		if (m_activeWidth < m_sceneWidth)
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Replicate active edge texels (+ corner) into a 2px border for un-clamped 4-tap FXAA without calling Clear(rects) (which wipes full targets on WebGPU).
+	auto replicateDrsEdges = [&](IDirect3DTexture8 *srcTex, IDirect3DSurface8 *dstSurface, IDirect3DTexture8 *dstTex) -> IDirect3DTexture8 * {
+		if (!m_drsActiveThisScene || !srcTex || !dstSurface || !dstTex ||
+		    m_sceneWidth <= 0 || m_sceneHeight <= 0 || m_activeWidth <= 0 || m_activeHeight <= 0)
 		{
-			borderRects[rectCount++] = { m_activeWidth, 0, (std::min)(m_sceneWidth, m_activeWidth + 2), m_sceneHeight };
+			return srcTex;
 		}
-		if (m_activeHeight < m_sceneHeight)
+		if (m_activeWidth >= m_sceneWidth && m_activeHeight >= m_sceneHeight)
 		{
-			borderRects[rectCount++] = { 0, m_activeHeight, m_sceneWidth, (std::min)(m_sceneHeight, m_activeHeight + 2) };
+			return srcTex;
 		}
-		if (rectCount > 0)
+
+		const float invTexW = 1.0f / static_cast<float>(m_sceneWidth);
+		const float invTexH = 1.0f / static_cast<float>(m_sceneHeight);
+		const float aw = static_cast<float>(m_activeWidth);
+		const float ah = static_cast<float>(m_activeHeight);
+		const float bw = static_cast<float>((std::min)(m_sceneWidth, m_activeWidth + 2));
+		const float bh = static_cast<float>((std::min)(m_sceneHeight, m_activeHeight + 2));
+		const float uMax = aw * invTexW;
+		const float vMax = ah * invTexH;
+		const float uEdge = (aw - 0.5f) * invTexW;
+		const float vEdge = (ah - 0.5f) * invTexH;
+
+		PostQuadVertex1 verts[24];
+		int vCount = 0;
+		auto pushQuad = [&](float x0, float y0, float x1, float y1, float qu0, float qv0, float qu1, float qv1) {
+			if (x1 <= x0 || y1 <= y0) return;
+			const PostQuadVertex1 tl = { x0 - 0.5f, y0 - 0.5f, 0.0f, 1.0f, qu0, qv0 };
+			const PostQuadVertex1 tr = { x1 - 0.5f, y0 - 0.5f, 0.0f, 1.0f, qu1, qv0 };
+			const PostQuadVertex1 bl = { x0 - 0.5f, y1 - 0.5f, 0.0f, 1.0f, qu0, qv1 };
+			const PostQuadVertex1 br = { x1 - 0.5f, y1 - 0.5f, 0.0f, 1.0f, qu1, qv1 };
+			verts[vCount++] = tl;
+			verts[vCount++] = tr;
+			verts[vCount++] = bl;
+			verts[vCount++] = tr;
+			verts[vCount++] = br;
+			verts[vCount++] = bl;
+		};
+
+		// Active interior (exact 1:1 texel-center copy under POINT filtering).
+		pushQuad(0.0f, 0.0f, aw, ah, 0.0f, 0.0f, uMax, vMax);
+		// Right 2px border replicating last active column.
+		if (bw > aw)
 		{
-			pDev->SetRenderTarget(surface, nullptr);
-			pDev->Clear(rectCount, borderRects, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
+			pushQuad(aw, 0.0f, bw, ah, uEdge, 0.0f, uEdge, vMax);
 		}
+		// Bottom 2px border replicating last active row.
+		if (bh > ah)
+		{
+			pushQuad(0.0f, ah, aw, bh, 0.0f, vEdge, uMax, vEdge);
+		}
+		// Bottom-right corner replicating last active texel.
+		if (bw > aw && bh > ah)
+		{
+			pushQuad(aw, ah, bw, bh, uEdge, vEdge, uEdge, vEdge);
+		}
+		if (vCount <= 0)
+		{
+			return srcTex;
+		}
+
+		pDev->SetRenderTarget(dstSurface, nullptr);
+		pDev->SetViewport(&vpScene);
+		pDev->SetTexture(0, srcTex);
+		pDev->SetTexture(1, nullptr);
+		pDev->SetTexture(2, nullptr);
+		pDev->SetTexture(3, nullptr);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | 0);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, D3DTEXF_POINT);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, D3DTEXF_POINT);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(3, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(3, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, FALSE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZWRITEENABLE, FALSE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_LIGHTING, FALSE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ALPHABLENDENABLE, FALSE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ALPHATESTENABLE, FALSE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE, D3DCULL_NONE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_FOGENABLE, FALSE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILENABLE, FALSE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE, 0xF);
+		pDev->SetPixelShader(0);
+		pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
+		pDev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, vCount / 3, verts, sizeof(PostQuadVertex1));
+		pDev->SetTexture(0, nullptr);
+		return dstTex;
 	};
 
 	// 2. Pass: Composite / Tone-Mapping / FXAA (+ final bilinear upscale onto native savedRenderTarget)
 	const bool canRunFXAA = doFXAA && m_psFXAA != 0 && m_compositeSurface != nullptr && m_compositeTexture != nullptr;
 	if (doBloom || doHDR)
 	{
-		if (canRunFXAA && m_drsActiveThisScene)
-		{
-			clearDrsBorder(m_compositeSurface);
-		}
 		const int compW = canRunFXAA ? m_activeWidth : m_sceneWidth;
 		const int compH = canRunFXAA ? m_activeHeight : m_sceneHeight;
 		IDirect3DSurface8 *destSurface = canRunFXAA ? m_compositeSurface : m_savedRenderTarget;
@@ -673,22 +748,24 @@ bool W3DPostProcess::endSceneAndApply()
 		// 3. Pass: FXAA Anti-Aliasing combined with upscale directly into native savedRenderTarget
 		if (canRunFXAA)
 		{
+			IDirect3DTexture8 *fxaaSrc = m_drsActiveThisScene
+				? replicateDrsEdges(m_compositeTexture, m_sceneSurface, m_sceneTexture)
+				: m_compositeTexture;
 			pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 			pDev->SetViewport(&vpScene);
-			renderQuad4Tap(m_compositeTexture, m_psFXAA, m_sceneWidth, m_sceneHeight,
+			renderQuad4Tap(fxaaSrc, m_psFXAA, m_sceneWidth, m_sceneHeight,
 				1.0f / (float)m_sceneWidth, 1.0f / (float)m_sceneHeight, su0, sv0, su1, sv1);
 		}
 	}
 	else if (doFXAA && m_psFXAA)
 	{
-		if (m_drsActiveThisScene)
-		{
-			clearDrsBorder(m_sceneSurface);
-		}
-		// Only FXAA is enabled: run directly from m_sceneTexture to m_savedRenderTarget (upscaling if DRS active)
+		IDirect3DTexture8 *fxaaSrc = (m_drsActiveThisScene && m_compositeSurface && m_compositeTexture)
+			? replicateDrsEdges(m_sceneTexture, m_compositeSurface, m_compositeTexture)
+			: m_sceneTexture;
+		// Only FXAA is enabled: run directly from padded edge-replicated texture to m_savedRenderTarget (upscaling if DRS active)
 		pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 		pDev->SetViewport(&vpScene);
-		renderQuad4Tap(m_sceneTexture, m_psFXAA, m_sceneWidth, m_sceneHeight,
+		renderQuad4Tap(fxaaSrc, m_psFXAA, m_sceneWidth, m_sceneHeight,
 			1.0f / (float)m_sceneWidth, 1.0f / (float)m_sceneHeight, su0, sv0, su1, sv1);
 	}
 	else
@@ -903,7 +980,7 @@ void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, i
 	}
 	else
 	{
-		// Preserve constant interior tap spacing (borders of bloom/FXAA targets are cleared before sampling).
+		// Preserve constant interior tap spacing (active edges are replicated into a 2px border before FXAA).
 		PostQuadVertex4 quad[4] = {
 			// Top-Left (u0, v0)
 			{ x0, y0, 0.0f, 1.0f,

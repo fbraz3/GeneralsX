@@ -215,3 +215,57 @@ TEST(DynamicResolutionControllerTest, CpuFallbackRecoversUnderVsyncCap)
 	}
 	EXPECT_FLOAT_EQ(ctrl.getCurrentScale(), 1.00f);
 }
+
+TEST(DynamicResolutionControllerTest, CpuFallbackBacksOffAfterFailedUpwardProbe)
+{
+	DynamicResolutionController ctrl;
+	DynamicResolutionConfig cfg;
+	cfg.enabled = true;
+	cfg.targetFps = 60;
+	cfg.minScale = 0.70f;
+	cfg.maxScale = 1.00f;
+	cfg.upHoldFrames = 10u;
+	cfg.upCooldownFrames = 5u;
+	cfg.downCooldownFrames = 2u;
+	cfg.cpuMaxProbeBackoffFrames = 80u;
+	ctrl.configure(cfg);
+
+	// Drive down to floor so base scale stays at 0.70.
+	for (int i = 0; i < 40; ++i)
+	{
+		ctrl.recordFrameSample(26.0f, false);
+	}
+	ASSERT_FLOAT_EQ(ctrl.getCurrentScale(), 0.70f);
+
+	// Simulate load straddling threshold: 16.0 ms at 0.70, 18.2 ms after stepping up.
+	uint32_t lastUpSteps = ctrl.getStats().upSteps;
+	int firstProbeFrames = -1;
+	int secondProbeFrames = -1;
+	int framesSinceStart = 0;
+	int framesSinceDrop = 0;
+	bool sawFirstDrop = false;
+	for (int i = 0; i < 200; ++i)
+	{
+		const float sampleMs = (ctrl.getCurrentScale() > 0.71f) ? 18.2f : 16.0f;
+		ctrl.recordFrameSample(sampleMs, false);
+		++framesSinceStart;
+		if (sawFirstDrop) ++framesSinceDrop;
+
+		const uint32_t upSteps = ctrl.getStats().upSteps;
+		if (upSteps > lastUpSteps)
+		{
+			if (firstProbeFrames < 0) firstProbeFrames = framesSinceStart;
+			else if (secondProbeFrames < 0) { secondProbeFrames = framesSinceDrop; break; }
+			lastUpSteps = upSteps;
+		}
+		if (firstProbeFrames >= 0 && !sawFirstDrop && ctrl.getCurrentScale() <= 0.71f)
+		{
+			sawFirstDrop = true;
+			framesSinceDrop = 0;
+		}
+	}
+
+	ASSERT_GT(firstProbeFrames, 0);
+	ASSERT_GT(secondProbeFrames, 0);
+	EXPECT_GT(secondProbeFrames, firstProbeFrames);
+}

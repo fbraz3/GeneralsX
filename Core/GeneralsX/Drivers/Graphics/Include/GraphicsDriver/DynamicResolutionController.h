@@ -49,8 +49,9 @@ struct DynamicResolutionConfig
 	float cpuUpThresholdRatio = 1.02f;
 	float emaAlpha            = 0.20f;
 	uint32_t downCooldownFrames = 3u;
-	uint32_t upHoldFrames       = 24u;
-	uint32_t upCooldownFrames   = 30u;
+	uint32_t upHoldFrames          = 24u;
+	uint32_t cpuMaxProbeBackoffFrames = 240u;
+	uint32_t upCooldownFrames      = 30u;
 	float maxValidSampleMs      = 250.0f;
 	uint32_t pixelAlignment     = 2u;
 	uint32_t minDimension       = 64u;
@@ -130,6 +131,8 @@ private:
 	uint32_t m_cooldownFrames = 0u;
 	uint32_t m_consecutiveUps = 0u;
 	uint32_t m_consecutiveSpikes = 0u;
+	uint32_t m_cpuProbeBackoff = 0u;
+	bool m_lastStepWasCpuUpProbe = false;
 	uint32_t m_downSteps    = 0u;
 	uint32_t m_upSteps      = 0u;
 	bool m_hasCliEnabled    = false;

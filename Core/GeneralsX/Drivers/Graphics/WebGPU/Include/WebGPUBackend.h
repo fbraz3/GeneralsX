@@ -31,6 +31,7 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -255,8 +256,9 @@ private:
 		WGPUBuffer readbackBuffer = nullptr;
 		std::atomic<bool> mappingInFlight{ false };
 		std::atomic<bool> destroyed{ false };
-		std::atomic<uint64_t> lastGpuFrameTimeNs{ 0u };
-		std::atomic<uint64_t> lastGpuFrameSeq{ 0u };
+		std::mutex sampleMutex;
+		uint64_t lastGpuFrameTimeNs = 0u;
+		uint64_t lastGpuFrameSeq = 0u;
 	};
 	bool m_timestampQueryEnabled = false;
 	bool m_timestampBegunThisFrame = false;

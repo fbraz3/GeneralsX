@@ -1436,7 +1436,9 @@ Int OptionPreferences::getDynamicResolutionTargetFPS(Int defaultVal) const
 
 Real OptionPreferences::getDynamicResolutionMinScale(Real defaultVal) const
 {
-	const Real safeDefault = isFinite(defaultVal) ? defaultVal : 0.50f;
+	Real safeDefault = isFinite(defaultVal) ? defaultVal : 0.50f;
+	if (safeDefault < 0.50f) safeDefault = 0.50f;
+	if (safeDefault > 1.00f) safeDefault = 1.00f;
 	OptionPreferences::const_iterator it = find("DynamicResolutionMinScale");
 	if (it == end() || it->second.isEmpty())
 		return safeDefault;
@@ -1449,7 +1451,9 @@ Real OptionPreferences::getDynamicResolutionMinScale(Real defaultVal) const
 
 Real OptionPreferences::getDynamicResolutionMaxScale(Real defaultVal) const
 {
-	const Real safeDefault = isFinite(defaultVal) ? defaultVal : 1.00f;
+	Real safeDefault = isFinite(defaultVal) ? defaultVal : 1.00f;
+	if (safeDefault < 0.50f) safeDefault = 0.50f;
+	if (safeDefault > 1.00f) safeDefault = 1.00f;
 	OptionPreferences::const_iterator it = find("DynamicResolutionMaxScale");
 	if (it == end() || it->second.isEmpty())
 		return safeDefault;

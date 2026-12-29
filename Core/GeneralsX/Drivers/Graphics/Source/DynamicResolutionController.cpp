@@ -121,6 +121,8 @@ void DynamicResolutionController::configure(const DynamicResolutionConfig &confi
 		m_cooldownFrames = 0u;
 		m_consecutiveUps = 0u;
 		m_consecutiveSpikes = 0u;
+		m_cpuProbeBackoff = 0u;
+		m_lastStepWasCpuUpProbe = false;
 		return;
 	}
 	if (!wasEnabled)
@@ -132,6 +134,8 @@ void DynamicResolutionController::configure(const DynamicResolutionConfig &confi
 		m_cooldownFrames = 0u;
 		m_consecutiveUps = 0u;
 		m_consecutiveSpikes = 0u;
+		m_cpuProbeBackoff = 0u;
+		m_lastStepWasCpuUpProbe = false;
 		m_downSteps = 0u;
 		m_upSteps = 0u;
 	}
@@ -203,6 +207,8 @@ void DynamicResolutionController::reset()
 	m_cooldownFrames = 0u;
 	m_consecutiveUps = 0u;
 	m_consecutiveSpikes = 0u;
+	m_cpuProbeBackoff = 0u;
+	m_lastStepWasCpuUpProbe = false;
 	m_downSteps = 0u;
 	m_upSteps = 0u;
 }
@@ -251,6 +257,11 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 		m_cooldownFrames = 0u;
 		m_consecutiveUps = 0u;
 		m_consecutiveSpikes = 0u;
+		if (m_lastUsedGpuTime != isGpuTime)
+		{
+			m_cpuProbeBackoff = 0u;
+			m_lastStepWasCpuUpProbe = false;
+		}
 	}
 	else
 	{
@@ -296,6 +307,21 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 				: nextScale;
 			if (finalScale < m_currentScale - 1e-4f)
 			{
+				// GeneralsX @feature Mr. Meeseeks 29/12/2026 Back off CPU upward probes that immediately drop back down to avoid VSync-threshold flicker.
+				if (!isGpuTime && m_lastStepWasCpuUpProbe)
+				{
+					const uint32_t baseHold = (m_config.upHoldFrames > 0u) ? m_config.upHoldFrames : 1u;
+					const uint32_t maxBackoff = m_config.cpuMaxProbeBackoffFrames;
+					if (m_cpuProbeBackoff == 0u)
+					{
+						m_cpuProbeBackoff = (std::min)(baseHold, maxBackoff);
+					}
+					else if (m_cpuProbeBackoff < maxBackoff)
+					{
+						m_cpuProbeBackoff = (m_cpuProbeBackoff > maxBackoff / 2u) ? maxBackoff : (m_cpuProbeBackoff * 2u);
+					}
+				}
+				m_lastStepWasCpuUpProbe = false;
 				m_currentScale = finalScale;
 				++m_downSteps;
 				// Reset EMA after scale change so stale pre-downscale timings cannot cause overshoot drops.
@@ -318,7 +344,10 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 	if (m_smoothedMs < upThresholdMs && m_currentScale < m_config.maxScale - 1e-4f)
 	{
 		++m_consecutiveUps;
-		if (m_cooldownFrames == 0u && m_consecutiveUps >= m_config.upHoldFrames)
+		const uint32_t requiredHold = isGpuTime
+			? m_config.upHoldFrames
+			: (m_config.upHoldFrames + m_cpuProbeBackoff);
+		if (m_cooldownFrames == 0u && m_consecutiveUps >= requiredHold)
 		{
 			const float nextScale = quantizeScale(m_currentScale + m_config.stepSize);
 			const float finalScale = (nextScale <= m_currentScale + 1e-4f)
@@ -326,6 +355,12 @@ float DynamicResolutionController::recordFrameSample(float sampleMs, bool isGpuT
 				: nextScale;
 			if (finalScale > m_currentScale + 1e-4f)
 			{
+				if (!isGpuTime && m_lastStepWasCpuUpProbe)
+				{
+					// Previous CPU upward probe held steady long enough to earn another step up; clear backoff.
+					m_cpuProbeBackoff = 0u;
+				}
+				m_lastStepWasCpuUpProbe = !isGpuTime;
 				m_currentScale = finalScale;
 				++m_upSteps;
 				m_hasSample = false;
