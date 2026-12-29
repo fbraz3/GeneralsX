@@ -1152,6 +1152,8 @@ struct FrameSlot
 	VkBufferAllocation stagingRing;
 	std::vector<VkBufferAllocation> overflowStagingRings;
 	size_t stagingOffset = 0u;
+	VkQueryPool timestampPool = VK_NULL_HANDLE;
+	bool timestampWritten = false;
 	uint64_t frameId = 0u;
 };
 
@@ -1232,6 +1234,7 @@ struct VulkanBackend::Impl
 	uint64_t currentFrameId = 1u;
 	uint64_t lastSubmittedFrameId = 0u;
 	uint64_t completedFrameId = 0u;
+	uint64_t lastGpuFrameTimeNs = 0u;
 	size_t uniformAlignment = 256u;
 	size_t stagingAlignment = 256u;
 
@@ -3458,6 +3461,7 @@ struct VulkanBackend::Impl
 				destroyBufferAlloc(slot.stagingRing);
 				slot.overflowUboSets.clear();
 				if (slot.overflowUboPool) vk.vkDestroyDescriptorPool(device, slot.overflowUboPool, nullptr);
+				if (slot.timestampPool && vk.vkDestroyQueryPool) vk.vkDestroyQueryPool(device, slot.timestampPool, nullptr);
 				if (slot.imageAvailableSem) vk.vkDestroySemaphore(device, slot.imageAvailableSem, nullptr);
 				if (slot.inFlightFence) vk.vkDestroyFence(device, slot.inFlightFence, nullptr);
 				if (slot.cmdPool) vk.vkDestroyCommandPool(device, slot.cmdPool, nullptr);
@@ -4363,6 +4367,25 @@ bool VulkanBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		slot.fenceSignaled = true;
 		VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0u };
 		m_impl->vk.vkCreateSemaphore(m_impl->device, &sci, nullptr, &slot.imageAvailableSem);
+		slot.timestampPool = VK_NULL_HANDLE;
+		slot.timestampWritten = false;
+		if (m_impl->physProps.limits.timestampComputeAndGraphics != VK_FALSE &&
+			m_impl->physProps.limits.timestampPeriod > 0.0f &&
+			m_impl->vk.vkCreateQueryPool &&
+			m_impl->vk.vkDestroyQueryPool &&
+			m_impl->vk.vkCmdResetQueryPool &&
+			m_impl->vk.vkCmdWriteTimestamp &&
+			m_impl->vk.vkGetQueryPoolResults)
+		{
+			VkQueryPoolCreateInfo qpci = {};
+			qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+			qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+			qpci.queryCount = 2u;
+			if (m_impl->vk.vkCreateQueryPool(m_impl->device, &qpci, nullptr, &slot.timestampPool) != VK_SUCCESS)
+			{
+				slot.timestampPool = VK_NULL_HANDLE;
+			}
+		}
 
 		if (!m_impl->createBufferAlloc(
 				kUniformRingBytes,
@@ -5732,6 +5755,29 @@ bool VulkanBackend::beginPass(
 		{
 			GeneralsX::Diagnostics::PerfStats::ScopedTimer presentTimer(&GeneralsX::Diagnostics::PerfStats::addPresentUs);
 			m_impl->vk.vkWaitForFences(m_impl->device, 1u, &slot.inFlightFence, VK_TRUE, UINT64_MAX);
+			if (slot.timestampPool && slot.timestampWritten && m_impl->vk.vkGetQueryPoolResults)
+			{
+				uint64_t timestamps[2] = { 0u, 0u };
+				const VkResult qr = m_impl->vk.vkGetQueryPoolResults(
+					m_impl->device,
+					slot.timestampPool,
+					0u,
+					2u,
+					sizeof(timestamps),
+					timestamps,
+					sizeof(uint64_t),
+					VK_QUERY_RESULT_64_BIT);
+				if (qr == VK_SUCCESS && timestamps[1] > timestamps[0])
+				{
+					const double deltaNs = static_cast<double>(timestamps[1] - timestamps[0]) *
+						static_cast<double>(m_impl->physProps.limits.timestampPeriod);
+					if (deltaNs > 0.0 && deltaNs < 1.0e10)
+					{
+						m_impl->lastGpuFrameTimeNs = static_cast<uint64_t>(deltaNs);
+					}
+				}
+				slot.timestampWritten = false;
+			}
 		}
 		m_impl->completedFrameId = (std::max)(m_impl->completedFrameId, slot.frameId);
 		m_impl->drainRetiredResources(m_impl->completedFrameId, false);
@@ -5814,6 +5860,11 @@ bool VulkanBackend::beginPass(
 			slot.fenceSignaled = true;
 			m_impl->setError("vkBeginCommandBuffer failed");
 			return false;
+		}
+		if (slot.timestampPool && m_impl->vk.vkCmdResetQueryPool && m_impl->vk.vkCmdWriteTimestamp)
+		{
+			m_impl->vk.vkCmdResetQueryPool(slot.cmdBuffer, slot.timestampPool, 0u, 2u);
+			m_impl->vk.vkCmdWriteTimestamp(slot.cmdBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, slot.timestampPool, 0u);
 		}
 
 		m_impl->frameStarted = true;
@@ -6482,6 +6533,11 @@ bool VulkanBackend::present()
 			m_impl->swapchainLayouts[imgIdx] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 		}
 
+		if (slot.timestampPool && m_impl->vk.vkCmdWriteTimestamp)
+		{
+			m_impl->vk.vkCmdWriteTimestamp(slot.cmdBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.timestampPool, 1u);
+			slot.timestampWritten = true;
+		}
 		m_impl->vk.vkEndCommandBuffer(slot.cmdBuffer);
 
 		VkCommandBuffer submitCmds[2] = {};
@@ -6554,6 +6610,11 @@ bool VulkanBackend::present()
 	}
 
 	return true;
+}
+
+uint64_t VulkanBackend::queryLastGpuFrameTimeNs() const
+{
+	return m_impl ? m_impl->lastGpuFrameTimeNs : 0u;
 }
 
 } // namespace Vulkan

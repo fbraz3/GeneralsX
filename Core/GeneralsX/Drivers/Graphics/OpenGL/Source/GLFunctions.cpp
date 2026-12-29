@@ -197,6 +197,12 @@ bool loadGLFunctions(GLFunctionTable &table, std::string &outError)
 	tryLoadOptional("glFenceSync", table.FenceSync);
 	tryLoadOptional("glClientWaitSync", table.ClientWaitSync);
 	tryLoadOptional("glDeleteSync", table.DeleteSync);
+	tryLoadOptional("glGenQueries", table.GenQueries);
+	tryLoadOptional("glDeleteQueries", table.DeleteQueries);
+	tryLoadOptional("glBeginQuery", table.BeginQuery);
+	tryLoadOptional("glEndQuery", table.EndQuery);
+	tryLoadOptional("glGetQueryObjectuiv", table.GetQueryObjectuiv);
+	tryLoadOptional("glGetQueryObjectui64v", table.GetQueryObjectui64v);
 #endif
 	return true;
 }

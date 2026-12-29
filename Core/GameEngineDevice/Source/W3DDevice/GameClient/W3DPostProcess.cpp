@@ -21,6 +21,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 #include "W3DDevice/GameClient/W3DPostProcess.h"
+#include "GraphicsDriver/DynamicResolutionController.h"
 #include "Lib/Profile.h"
 #include "W3DDevice/GameClient/W3DPostProcessShaders.h"
 #include "Common/GlobalData.h"
@@ -58,10 +59,15 @@ struct PostQuadVertex4 {
 W3DPostProcess::W3DPostProcess()
 	: m_initialized(false)
 	, m_isSceneActive(false)
+	, m_drsActiveThisScene(false)
 	, m_sceneWidth(0)
 	, m_sceneHeight(0)
+	, m_activeWidth(0)
+	, m_activeHeight(0)
 	, m_bloomWidth(0)
 	, m_bloomHeight(0)
+	, m_bloomActiveWidth(0)
+	, m_bloomActiveHeight(0)
 	, m_sceneTexture(nullptr)
 	, m_sceneSurface(nullptr)
 	, m_sceneDepthSurface(nullptr)
@@ -194,6 +200,12 @@ void W3DPostProcess::releaseResources()
 	if (m_quadVB4) { m_quadVB4->Release(); m_quadVB4 = nullptr; }
 
 	m_isSceneActive = false;
+	m_drsActiveThisScene = false;
+	m_activeWidth = 0;
+	m_activeHeight = 0;
+	m_bloomActiveWidth = 0;
+	m_bloomActiveHeight = 0;
+	DX8Wrapper::Set_Dynamic_Resolution_Viewport(false, 0, 0, 0, 0);
 }
 
 bool W3DPostProcess::reacquireResources()
@@ -354,26 +366,33 @@ bool W3DPostProcess::reacquireResources()
 	return true;
 }
 
-bool W3DPostProcess::willActivate() const
+bool W3DPostProcess::willActivate(bool forceNativeScale) const
 {
-	if (!TheGlobalData || !TheGlobalData->isEnablePostProcessing())
+	if (!TheGlobalData)
 		return false;
 
-	// GeneralsX @bugfix Mr. Meeseeks 10/12/2026 Skip offscreen post-processing pass when no enabled effect shader is available.
+	const bool drsEnabled = !forceNativeScale && GeneralsX::Graphics::getDynamicResolutionController().isEnabled();
+	const bool drsNeedsRedirect = drsEnabled &&
+		(GeneralsX::Graphics::getDynamicResolutionController().getCurrentScale() < 0.9999f);
+
+	// GeneralsX @bugfix Mr. Meeseeks 10/12/2026 Skip offscreen post-processing pass when no enabled effect shader is available
+	// (unless Dynamic Resolution Scaling needs the offscreen scene render target).
 	const bool canBloom = TheGlobalData->isPostProcessBloom() && m_psBloomExtract != 0 && m_psBloomBlur4Tap != 0 &&
 		(m_psBloomComposite != 0 || m_psBloomCompositeHDR != 0);
 	const bool canHDR = TheGlobalData->isPostProcessHDR() && (m_psToneMapOnly != 0 || m_psBloomCompositeHDR != 0);
 	const bool canFXAA = TheGlobalData->isPostProcessFXAA() && m_psFXAA != 0;
-	if (!canBloom && !canHDR && !canFXAA)
+	const bool ppActive = TheGlobalData->isEnablePostProcessing() && (canBloom || canHDR || canFXAA);
+
+	if (!ppActive && !drsNeedsRedirect)
 		return false;
 
 	return TheDisplay && TheDisplay->getFirstView();
 }
 
-bool W3DPostProcess::beginScene()
+bool W3DPostProcess::beginScene(bool forceNativeScale)
 {
 	PROFILER_SECTION_NAME("W3DPostProcess::beginScene");
-	if (!willActivate())
+	if (!willActivate(forceNativeScale))
 		return false;
 
 	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
@@ -456,8 +475,35 @@ bool W3DPostProcess::beginScene()
 		return false;
 	}
 
-	D3DVIEWPORT8 vpScene = {0, 0, (DWORD)m_sceneWidth, (DWORD)m_sceneHeight, 0.0f, 1.0f};
+	// Compute active DRS sub-viewport within the pre-allocated native-size render target (zero swapchain/RT recreation)
+	uint32_t scaledW = static_cast<uint32_t>(m_sceneWidth);
+	uint32_t scaledH = static_cast<uint32_t>(m_sceneHeight);
+	if (!forceNativeScale && GeneralsX::Graphics::getDynamicResolutionController().isEnabled())
+	{
+		GeneralsX::Graphics::getDynamicResolutionController().computeScaledExtent(
+			static_cast<uint32_t>(m_sceneWidth),
+			static_cast<uint32_t>(m_sceneHeight),
+			scaledW,
+			scaledH);
+	}
+	m_activeWidth = static_cast<int>(scaledW > 0u ? scaledW : static_cast<uint32_t>(m_sceneWidth));
+	m_activeHeight = static_cast<int>(scaledH > 0u ? scaledH : static_cast<uint32_t>(m_sceneHeight));
+	m_drsActiveThisScene = (m_activeWidth < m_sceneWidth || m_activeHeight < m_sceneHeight);
+	m_bloomActiveWidth = m_sceneWidth > 0
+		? std::clamp((m_activeWidth * m_bloomWidth) / m_sceneWidth, 1, (std::max)(1, m_bloomWidth))
+		: m_bloomWidth;
+	m_bloomActiveHeight = m_sceneHeight > 0
+		? std::clamp((m_activeHeight * m_bloomHeight) / m_sceneHeight, 1, (std::max)(1, m_bloomHeight))
+		: m_bloomHeight;
+
+	D3DVIEWPORT8 vpScene = {0, 0, (DWORD)m_activeWidth, (DWORD)m_activeHeight, 0.0f, 1.0f};
 	pDev->SetViewport(&vpScene);
+	DX8Wrapper::Set_Dynamic_Resolution_Viewport(
+		m_drsActiveThisScene,
+		m_sceneWidth,
+		m_sceneHeight,
+		m_activeWidth,
+		m_activeHeight);
 
 	// Clear scene surface to opaque black with alpha matching engine water transparency,
 	// and clear depth/stencil buffer so 3D geometry passes depth testing.
@@ -505,83 +551,128 @@ bool W3DPostProcess::endSceneAndApply()
 		return false;
 
 	// GeneralsX @bugfix Mr. Meeseeks 22/12/2026 Invalidate cached DX8 state before post-processing so bypassed device writes cannot hide stale texture transforms
+	DX8Wrapper::Set_Dynamic_Resolution_Viewport(false, 0, 0, 0, 0);
 	DX8Wrapper::Invalidate_Cached_Render_States();
 
-	bool doBloom = TheGlobalData ? TheGlobalData->isPostProcessBloom() : false;
-	bool doHDR = TheGlobalData ? TheGlobalData->isPostProcessHDR() : false;
-	bool doFXAA = TheGlobalData ? TheGlobalData->isPostProcessFXAA() : false;
+	const bool ppMaster = TheGlobalData ? TheGlobalData->isEnablePostProcessing() : false;
+	const bool doBloom = ppMaster && (TheGlobalData ? TheGlobalData->isPostProcessBloom() : false);
+	const bool doHDR = ppMaster && (TheGlobalData ? TheGlobalData->isPostProcessHDR() : false);
+	const bool doFXAA = ppMaster && (TheGlobalData ? TheGlobalData->isPostProcessFXAA() : false);
+
+	// Half-texel inner UV clamp prevents bilinear bleed from unused pixels outside the active DRS sub-region.
+	auto computeUvBounds = [](int activeW, int activeH, int rtW, int rtH, float &u0, float &v0, float &u1, float &v1) {
+		if (rtW <= 0 || rtH <= 0 || (activeW >= rtW && activeH >= rtH))
+		{
+			u0 = 0.0f; v0 = 0.0f; u1 = 1.0f; v1 = 1.0f;
+			return;
+		}
+		const float invW = 1.0f / static_cast<float>(rtW);
+		const float invH = 1.0f / static_cast<float>(rtH);
+		u0 = 0.5f * invW;
+		v0 = 0.5f * invH;
+		u1 = (static_cast<float>(activeW) - 0.5f) * invW;
+		v1 = (static_cast<float>(activeH) - 0.5f) * invH;
+		if (u1 < u0) u1 = u0;
+		if (v1 < v0) v1 = v0;
+	};
+
+	float su0 = 0.0f, sv0 = 0.0f, su1 = 1.0f, sv1 = 1.0f;
+	float bu0 = 0.0f, bv0 = 0.0f, bu1 = 1.0f, bv1 = 1.0f;
+	computeUvBounds(m_activeWidth, m_activeHeight, m_sceneWidth, m_sceneHeight, su0, sv0, su1, sv1);
+	computeUvBounds(m_bloomActiveWidth, m_bloomActiveHeight, m_bloomWidth, m_bloomHeight, bu0, bv0, bu1, bv1);
+
+	const int bloomW = m_drsActiveThisScene ? m_bloomActiveWidth : m_bloomWidth;
+	const int bloomH = m_drsActiveThisScene ? m_bloomActiveHeight : m_bloomHeight;
 
 	// 1. Pass: Bloom Extraction & Blur
 	if (doBloom && m_bloomSurface[0] && m_bloomSurface[1] && m_psBloomExtract && m_psBloomBlur4Tap)
 	{
+		if (m_drsActiveThisScene)
+		{
+			// Clear tiny 1/4-res bloom targets so 4-tap blur offsets near active edge never pull stale pixels.
+			pDev->SetRenderTarget(m_bloomSurface[0], nullptr);
+			pDev->Clear(0, nullptr, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
+			pDev->SetRenderTarget(m_bloomSurface[1], nullptr);
+			pDev->Clear(0, nullptr, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
+		}
 		// 1a. Extract bright pass to 1/4 size bloom target 0
 		pDev->SetRenderTarget(m_bloomSurface[0], nullptr);
-		D3DVIEWPORT8 vpBloom = {0, 0, (DWORD)m_bloomWidth, (DWORD)m_bloomHeight, 0.0f, 1.0f};
+		D3DVIEWPORT8 vpBloom = {0, 0, (DWORD)bloomW, (DWORD)bloomH, 0.0f, 1.0f};
 		pDev->SetViewport(&vpBloom);
-		renderQuad(m_sceneTexture, m_psBloomExtract, m_bloomWidth, m_bloomHeight);
+		renderQuad(m_sceneTexture, m_psBloomExtract, bloomW, bloomH, nullptr, su0, sv0, su1, sv1);
 
 		// 1b. Horizontal Gaussian blur: bloom 0 -> bloom 1
 		pDev->SetRenderTarget(m_bloomSurface[1], nullptr);
-		renderQuad4Tap(m_bloomTexture[0], m_psBloomBlur4Tap, m_bloomWidth, m_bloomHeight,
-			1.5f / (float)m_bloomWidth, 0.0f);
+		pDev->SetViewport(&vpBloom);
+		renderQuad4Tap(m_bloomTexture[0], m_psBloomBlur4Tap, bloomW, bloomH,
+			1.5f / (float)m_bloomWidth, 0.0f, bu0, bv0, bu1, bv1);
 
 		// 1c. Vertical Gaussian blur: bloom 1 -> bloom 0
 		pDev->SetRenderTarget(m_bloomSurface[0], nullptr);
-		renderQuad4Tap(m_bloomTexture[1], m_psBloomBlur4Tap, m_bloomWidth, m_bloomHeight,
-			0.0f, 1.5f / (float)m_bloomHeight);
+		pDev->SetViewport(&vpBloom);
+		renderQuad4Tap(m_bloomTexture[1], m_psBloomBlur4Tap, bloomW, bloomH,
+			0.0f, 1.5f / (float)m_bloomHeight, bu0, bv0, bu1, bv1);
 	}
 
 	D3DVIEWPORT8 vpScene = {0, 0, (DWORD)m_sceneWidth, (DWORD)m_sceneHeight, 0.0f, 1.0f};
+	D3DVIEWPORT8 vpActive = {0, 0, (DWORD)m_activeWidth, (DWORD)m_activeHeight, 0.0f, 1.0f};
 
-	// 2. Pass: Composite / Tone-Mapping / FXAA
+	// 2. Pass: Composite / Tone-Mapping / FXAA (+ final bilinear upscale onto native savedRenderTarget)
 	const bool canRunFXAA = doFXAA && m_psFXAA != 0 && m_compositeSurface != nullptr && m_compositeTexture != nullptr;
 	if (doBloom || doHDR)
 	{
+		const int compW = canRunFXAA ? m_activeWidth : m_sceneWidth;
+		const int compH = canRunFXAA ? m_activeHeight : m_sceneHeight;
 		IDirect3DSurface8 *destSurface = canRunFXAA ? m_compositeSurface : m_savedRenderTarget;
 		pDev->SetRenderTarget(destSurface, nullptr);
-		pDev->SetViewport(&vpScene);
+		pDev->SetViewport(canRunFXAA ? &vpActive : &vpScene);
 
 		if (doBloom && doHDR && m_psBloomCompositeHDR && m_bloomTexture[0])
 		{
-			renderQuad(m_sceneTexture, m_psBloomCompositeHDR, m_sceneWidth, m_sceneHeight, m_bloomTexture[0]);
+			renderQuad(m_sceneTexture, m_psBloomCompositeHDR, compW, compH, m_bloomTexture[0],
+				su0, sv0, su1, sv1, bu0, bv0, bu1, bv1);
 		}
 		else if (doBloom && m_psBloomComposite && m_bloomTexture[0])
 		{
-			renderQuad(m_sceneTexture, m_psBloomComposite, m_sceneWidth, m_sceneHeight, m_bloomTexture[0]);
+			renderQuad(m_sceneTexture, m_psBloomComposite, compW, compH, m_bloomTexture[0],
+				su0, sv0, su1, sv1, bu0, bv0, bu1, bv1);
 		}
 		else if (doHDR && m_psToneMapOnly)
 		{
-			renderQuad(m_sceneTexture, m_psToneMapOnly, m_sceneWidth, m_sceneHeight);
+			renderQuad(m_sceneTexture, m_psToneMapOnly, compW, compH, nullptr, su0, sv0, su1, sv1);
 		}
 		else
 		{
-			renderQuad(m_sceneTexture, m_psCopy, m_sceneWidth, m_sceneHeight);
+			renderQuad(m_sceneTexture, m_psCopy, compW, compH, nullptr, su0, sv0, su1, sv1);
 		}
 
-		// 3. Pass: FXAA Anti-Aliasing (if enabled after composite)
+		// 3. Pass: FXAA Anti-Aliasing combined with upscale directly into native savedRenderTarget
 		if (canRunFXAA)
 		{
 			pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 			pDev->SetViewport(&vpScene);
 			renderQuad4Tap(m_compositeTexture, m_psFXAA, m_sceneWidth, m_sceneHeight,
-				1.0f / (float)m_sceneWidth, 1.0f / (float)m_sceneHeight);
+				1.0f / (float)m_sceneWidth, 1.0f / (float)m_sceneHeight, su0, sv0, su1, sv1);
 		}
 	}
 	else if (doFXAA && m_psFXAA)
 	{
-		// Only FXAA is enabled: run directly from m_sceneTexture to m_savedRenderTarget
+		// Only FXAA is enabled: run directly from m_sceneTexture to m_savedRenderTarget (upscaling if DRS active)
 		pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 		pDev->SetViewport(&vpScene);
 		renderQuad4Tap(m_sceneTexture, m_psFXAA, m_sceneWidth, m_sceneHeight,
-			1.0f / (float)m_sceneWidth, 1.0f / (float)m_sceneHeight);
+			1.0f / (float)m_sceneWidth, 1.0f / (float)m_sceneHeight, su0, sv0, su1, sv1);
 	}
 	else
 	{
-		// Fallback copy
+		// Pure DRS upscale / fallback blit (works even without custom pixel shaders via fixed-function SELECTARG1)
 		pDev->SetRenderTarget(m_savedRenderTarget, nullptr);
 		pDev->SetViewport(&vpScene);
-		renderQuad(m_sceneTexture, m_psCopy, m_sceneWidth, m_sceneHeight);
+		renderQuad(m_sceneTexture, m_drsActiveThisScene ? 0 : m_psCopy, m_sceneWidth, m_sceneHeight, nullptr,
+			su0, sv0, su1, sv1);
 	}
+
+	m_drsActiveThisScene = false;
 
 	// 4. Restore original render target, depth buffer, and viewport for 2D UI rendering
 	pDev->SetRenderTarget(m_savedRenderTarget, m_savedDepthBuffer);
@@ -602,7 +693,9 @@ bool W3DPostProcess::endSceneAndApply()
 }
 
 void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int width, int height,
-                               IDirect3DTexture8 *tex1)
+                               IDirect3DTexture8 *tex1,
+                               float u0, float v0, float u1, float v1,
+                               float u1_0, float v1_0, float u1_1, float v1_1)
 {
 	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
 	if (!pDev || !tex0)
@@ -662,10 +755,12 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 	else
 		pDev->SetPixelShader(0);
 
+	const bool fullUv0 = (u0 == 0.0f && v0 == 0.0f && u1 == 1.0f && v1 == 1.0f);
+	const bool fullUv1 = (u1_0 == 0.0f && v1_0 == 0.0f && u1_1 == 1.0f && v1_1 == 1.0f);
 	if (tex1)
 	{
 		pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX2);
-		if (m_quadVB2 && width == m_sceneWidth && height == m_sceneHeight)
+		if (fullUv0 && fullUv1 && m_quadVB2 && width == m_sceneWidth && height == m_sceneHeight)
 		{
 			pDev->SetStreamSource(0, m_quadVB2, sizeof(PostQuadVertex2));
 			pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
@@ -673,10 +768,10 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 		else
 		{
 			PostQuadVertex2 quad[4] = {
-				{ x0, y0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-				{ x1, y0, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f },
-				{ x0, y1, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
-				{ x1, y1, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }
+				{ x0, y0, 0.0f, 1.0f, u0, v0, u1_0, v1_0 },
+				{ x1, y0, 0.0f, 1.0f, u1, v0, u1_1, v1_0 },
+				{ x0, y1, 0.0f, 1.0f, u0, v1, u1_0, v1_1 },
+				{ x1, y1, 0.0f, 1.0f, u1, v1, u1_1, v1_1 }
 			};
 			pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex2));
 		}
@@ -684,12 +779,12 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 	else
 	{
 		pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
-		if (m_quadVB1 && width == m_bloomWidth && height == m_bloomHeight)
+		if (fullUv0 && m_quadVB1 && width == m_bloomWidth && height == m_bloomHeight)
 		{
 			pDev->SetStreamSource(0, m_quadVB1, sizeof(PostQuadVertex1));
 			pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
 		}
-		else if (m_quadVB1 && width == m_sceneWidth && height == m_sceneHeight)
+		else if (fullUv0 && m_quadVB1 && width == m_sceneWidth && height == m_sceneHeight)
 		{
 			pDev->SetStreamSource(0, m_quadVB1, sizeof(PostQuadVertex1));
 			pDev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 4, 2);
@@ -697,10 +792,10 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 		else
 		{
 			PostQuadVertex1 quad[4] = {
-				{ x0, y0, 0.0f, 1.0f, 0.0f, 0.0f },
-				{ x1, y0, 0.0f, 1.0f, 1.0f, 0.0f },
-				{ x0, y1, 0.0f, 1.0f, 0.0f, 1.0f },
-				{ x1, y1, 0.0f, 1.0f, 1.0f, 1.0f }
+				{ x0, y0, 0.0f, 1.0f, u0, v0 },
+				{ x1, y0, 0.0f, 1.0f, u1, v0 },
+				{ x0, y1, 0.0f, 1.0f, u0, v1 },
+				{ x1, y1, 0.0f, 1.0f, u1, v1 }
 			};
 			pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex1));
 		}
@@ -712,7 +807,8 @@ void W3DPostProcess::renderQuad(IDirect3DTexture8 *tex0, DWORD pixelShader, int 
 }
 
 void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, int width, int height,
-                                    float offsetU, float offsetV)
+                                    float offsetU, float offsetV,
+                                    float u0, float v0, float u1, float v1)
 {
 	LPDIRECT3DDEVICE8 pDev = DX8Wrapper::_Get_D3D_Device8();
 	if (!pDev || !tex)
@@ -750,8 +846,9 @@ void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, i
 		pDev->SetPixelShader(0);
 
 	pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX4);
+	const bool fullUv = (u0 == 0.0f && v0 == 0.0f && u1 == 1.0f && v1 == 1.0f);
 	int staticStartVertex = -1;
-	if (m_quadVB4 && m_bloomWidth > 0 && m_bloomHeight > 0 && m_sceneWidth > 0 && m_sceneHeight > 0)
+	if (fullUv && m_quadVB4 && m_bloomWidth > 0 && m_bloomHeight > 0 && m_sceneWidth > 0 && m_sceneHeight > 0)
 	{
 		if (width == m_bloomWidth && height == m_bloomHeight &&
 		    offsetV == 0.0f && std::fabs(offsetU - (1.5f / static_cast<float>(m_bloomWidth))) < 1e-6f)
@@ -778,34 +875,36 @@ void W3DPostProcess::renderQuad4Tap(IDirect3DTexture8 *tex, DWORD pixelShader, i
 	}
 	else
 	{
+		auto clampU = [u0, u1](float u) { return std::clamp(u, u0, u1); };
+		auto clampV = [v0, v1](float v) { return std::clamp(v, v0, v1); };
 		PostQuadVertex4 quad[4] = {
-			// Top-Left (0, 0)
+			// Top-Left (u0, v0)
 			{ x0, y0, 0.0f, 1.0f,
-			  0.0f - 1.5f * offsetU, 0.0f - 1.5f * offsetV,
-			  0.0f - 0.5f * offsetU, 0.0f - 0.5f * offsetV,
-			  0.0f + 0.5f * offsetU, 0.0f + 0.5f * offsetV,
-			  0.0f + 1.5f * offsetU, 0.0f + 1.5f * offsetV },
+			  clampU(u0 - 1.5f * offsetU), clampV(v0 - 1.5f * offsetV),
+			  clampU(u0 - 0.5f * offsetU), clampV(v0 - 0.5f * offsetV),
+			  clampU(u0 + 0.5f * offsetU), clampV(v0 + 0.5f * offsetV),
+			  clampU(u0 + 1.5f * offsetU), clampV(v0 + 1.5f * offsetV) },
 
-			// Top-Right (1, 0)
+			// Top-Right (u1, v0)
 			{ x1, y0, 0.0f, 1.0f,
-			  1.0f - 1.5f * offsetU, 0.0f - 1.5f * offsetV,
-			  1.0f - 0.5f * offsetU, 0.0f - 0.5f * offsetV,
-			  1.0f + 0.5f * offsetU, 0.0f + 0.5f * offsetV,
-			  1.0f + 1.5f * offsetU, 0.0f + 1.5f * offsetV },
+			  clampU(u1 - 1.5f * offsetU), clampV(v0 - 1.5f * offsetV),
+			  clampU(u1 - 0.5f * offsetU), clampV(v0 - 0.5f * offsetV),
+			  clampU(u1 + 0.5f * offsetU), clampV(v0 + 0.5f * offsetV),
+			  clampU(u1 + 1.5f * offsetU), clampV(v0 + 1.5f * offsetV) },
 
-			// Bottom-Left (0, 1)
+			// Bottom-Left (u0, v1)
 			{ x0, y1, 0.0f, 1.0f,
-			  0.0f - 1.5f * offsetU, 1.0f - 1.5f * offsetV,
-			  0.0f - 0.5f * offsetU, 1.0f - 0.5f * offsetV,
-			  0.0f + 0.5f * offsetU, 1.0f + 0.5f * offsetV,
-			  0.0f + 1.5f * offsetU, 1.0f + 1.5f * offsetV },
+			  clampU(u0 - 1.5f * offsetU), clampV(v1 - 1.5f * offsetV),
+			  clampU(u0 - 0.5f * offsetU), clampV(v1 - 0.5f * offsetV),
+			  clampU(u0 + 0.5f * offsetU), clampV(v1 + 0.5f * offsetV),
+			  clampU(u0 + 1.5f * offsetU), clampV(v1 + 1.5f * offsetV) },
 
-			// Bottom-Right (1, 1)
+			// Bottom-Right (u1, v1)
 			{ x1, y1, 0.0f, 1.0f,
-			  1.0f - 1.5f * offsetU, 1.0f - 1.5f * offsetV,
-			  1.0f - 0.5f * offsetU, 1.0f - 0.5f * offsetV,
-			  1.0f + 0.5f * offsetU, 1.0f + 0.5f * offsetV,
-			  1.0f + 1.5f * offsetU, 1.0f + 1.5f * offsetV }
+			  clampU(u1 - 1.5f * offsetU), clampV(v1 - 1.5f * offsetV),
+			  clampU(u1 - 0.5f * offsetU), clampV(v1 - 0.5f * offsetV),
+			  clampU(u1 + 0.5f * offsetU), clampV(v1 + 0.5f * offsetV),
+			  clampU(u1 + 1.5f * offsetU), clampV(v1 + 1.5f * offsetV) }
 		};
 		pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(PostQuadVertex4));
 	}

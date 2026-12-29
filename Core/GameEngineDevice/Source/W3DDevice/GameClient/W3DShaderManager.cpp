@@ -60,6 +60,9 @@
 #include "Common/file.h"
 #include "Common/FileSystem.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
+#include "W3DDevice/GameClient/W3DPostProcess.h"
+
+#include <algorithm>
 #include "W3DDevice/GameClient/W3DShroud.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
@@ -98,6 +101,41 @@ protected:
 };
 
 //this table will contain custom versions of each shader tuned for specific video card and user options.
+static void getDrsScreenQuadBounds(
+	Int xpos, Int ypos, Int width, Int height,
+	float &outX0, float &outY0, float &outX1, float &outY1,
+	float &outU0, float &outV0, float &outU1, float &outV1)
+{
+	const Real dispW = (TheDisplay && TheDisplay->getWidth() > 0) ? (Real)TheDisplay->getWidth() : 1.0f;
+	const Real dispH = (TheDisplay && TheDisplay->getHeight() > 0) ? (Real)TheDisplay->getHeight() : 1.0f;
+	if (TheW3DPostProcess && TheW3DPostProcess->isDynamicResolutionActive())
+	{
+		const Real scaleX = TheW3DPostProcess->getActiveScaleX();
+		const Real scaleY = TheW3DPostProcess->getActiveScaleY();
+		const Real texW = (TheW3DPostProcess->getSceneTextureWidth() > 0) ? (Real)TheW3DPostProcess->getSceneTextureWidth() : dispW;
+		const Real texH = (TheW3DPostProcess->getSceneTextureHeight() > 0) ? (Real)TheW3DPostProcess->getSceneTextureHeight() : dispH;
+		const Real activeW = (Real)TheW3DPostProcess->getActiveSceneWidth();
+		const Real activeH = (Real)TheW3DPostProcess->getActiveSceneHeight();
+		outX0 = (Real)xpos * scaleX - 0.5f;
+		outY0 = (Real)ypos * scaleY - 0.5f;
+		outX1 = (Real)(xpos + width) * scaleX - 0.5f;
+		outY1 = (Real)(ypos + height) * scaleY - 0.5f;
+		outU0 = std::clamp(((Real)xpos / dispW) * (activeW / texW), 0.5f / texW, (activeW - 0.5f) / texW);
+		outV0 = std::clamp(((Real)ypos / dispH) * (activeH / texH), 0.5f / texH, (activeH - 0.5f) / texH);
+		outU1 = std::clamp(((Real)(xpos + width) / dispW) * (activeW / texW), outU0, (activeW - 0.5f) / texW);
+		outV1 = std::clamp(((Real)(ypos + height) / dispH) * (activeH / texH), outV0, (activeH - 0.5f) / texH);
+		return;
+	}
+	outX0 = (Real)xpos - 0.5f;
+	outY0 = (Real)ypos - 0.5f;
+	outX1 = (Real)(xpos + width) - 0.5f;
+	outY1 = (Real)(ypos + height) - 0.5f;
+	outU0 = (Real)xpos / dispW;
+	outV0 = (Real)ypos / dispH;
+	outU1 = (Real)(xpos + width) / dispW;
+	outV1 = (Real)(ypos + height) / dispH;
+}
+
 static W3DFilterInterface *W3DFilters[FT_MAX];
 static W3DShaderInterface *W3DShaders[W3DShaderManager::ST_MAX];
 static Int W3DShadersPassCount[W3DShaderManager::ST_MAX];	//number of passes for each of the above shaders
@@ -205,18 +243,21 @@ Bool ScreenDefaultFilter::postRender(FilterModes mode, Coord2D &scrollDelta,Bool
 	width=TheTacticalView->getWidth();
 	height=TheTacticalView->getHeight();
 
+	float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
+	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1);
+
 	//bottom right
-	v[0].p = D3DXVECTOR4( xpos+width-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[0].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[0].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[0].p = D3DXVECTOR4( qx1, qy1, 0.0f, 1.0f );
+	v[0].u = qu1;	v[0].v = qv1;
 	//top right
-	v[1].p = D3DXVECTOR4( xpos+width-0.5f, ypos-0.5f, 0.0f, 1.0f );
-	v[1].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[1].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[1].p = D3DXVECTOR4( qx1, qy0, 0.0f, 1.0f );
+	v[1].u = qu1;	v[1].v = qv0;
 	//bottom left
-	v[2].p = D3DXVECTOR4(  xpos-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[2].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[2].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[2].p = D3DXVECTOR4( qx0, qy1, 0.0f, 1.0f );
+	v[2].u = qu0;	v[2].v = qv1;
 	//top left
-	v[3].p = D3DXVECTOR4(  xpos-0.5f,  ypos-0.5f, 0.0f, 1.0f );
-	v[3].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[3].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[3].p = D3DXVECTOR4( qx0, qy0, 0.0f, 1.0f );
+	v[3].u = qu0;	v[3].v = qv0;
 	v[0].color = 0xffffffff;
 	v[1].color = 0xffffffff;
 	v[2].color = 0xffffffff;
@@ -350,18 +391,21 @@ Bool ScreenBWFilter::postRender(FilterModes mode, Coord2D &scrollDelta,Bool &doE
 	width=TheTacticalView->getWidth();
 	height=TheTacticalView->getHeight();
 
+	float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
+	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1);
+
 	//bottom right
-	v[0].p = D3DXVECTOR4( xpos+width-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[0].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[0].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[0].p = D3DXVECTOR4( qx1, qy1, 0.0f, 1.0f );
+	v[0].u = qu1;	v[0].v = qv1;
 	//top right
-	v[1].p = D3DXVECTOR4( xpos+width-0.5f, ypos-0.5f, 0.0f, 1.0f );
-	v[1].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[1].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[1].p = D3DXVECTOR4( qx1, qy0, 0.0f, 1.0f );
+	v[1].u = qu1;	v[1].v = qv0;
 	//bottom left
-	v[2].p = D3DXVECTOR4(  xpos-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[2].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[2].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[2].p = D3DXVECTOR4( qx0, qy1, 0.0f, 1.0f );
+	v[2].u = qu0;	v[2].v = qv1;
 	//top left
-	v[3].p = D3DXVECTOR4(  xpos-0.5f,  ypos-0.5f, 0.0f, 1.0f );
-	v[3].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[3].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[3].p = D3DXVECTOR4( qx0, qy0, 0.0f, 1.0f );
+	v[3].u = qu0;	v[3].v = qv0;
 	v[0].color = 0xffffffff;
 	v[1].color = 0xffffffff;
 	v[2].color = 0xffffffff;
@@ -543,18 +587,21 @@ Bool ScreenBWFilterDOT3::postRender(FilterModes mode, Coord2D &scrollDelta,Bool 
 	width=TheTacticalView->getWidth();
 	height=TheTacticalView->getHeight();
 
+	float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
+	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1);
+
 	//bottom right
-	v[0].p = D3DXVECTOR4( xpos+width-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[0].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[0].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[0].p = D3DXVECTOR4( qx1, qy1, 0.0f, 1.0f );
+	v[0].u = qu1;	v[0].v = qv1;
 	//top right
-	v[1].p = D3DXVECTOR4( xpos+width-0.5f, ypos-0.5f, 0.0f, 1.0f );
-	v[1].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[1].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[1].p = D3DXVECTOR4( qx1, qy0, 0.0f, 1.0f );
+	v[1].u = qu1;	v[1].v = qv0;
 	//bottom left
-	v[2].p = D3DXVECTOR4(  xpos-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[2].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[2].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[2].p = D3DXVECTOR4( qx0, qy1, 0.0f, 1.0f );
+	v[2].u = qu0;	v[2].v = qv1;
 	//top left
-	v[3].p = D3DXVECTOR4(  xpos-0.5f,  ypos-0.5f, 0.0f, 1.0f );
-	v[3].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[3].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[3].p = D3DXVECTOR4( qx0, qy0, 0.0f, 1.0f );
+	v[3].u = qu0;	v[3].v = qv0;
 
 	DWORD currentFade=(((Int)((1.0f-m_curFadeValue) * 255.0f))<<24) | 0x00ffffff;	//store alpha value
 
@@ -832,21 +879,24 @@ Bool ScreenCrossFadeFilter::postRender(FilterModes mode, Coord2D &scrollDelta,Bo
 		radius = 0.01f;
 	radius = 25.0f-radius*24.75f;
 */
+	float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
+	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1);
+
 	//bottom right
-	v[0].p = D3DXVECTOR4( xpos+width-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[0].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[0].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[0].p = D3DXVECTOR4( qx1, qy1, 0.0f, 1.0f );
+	v[0].u = qu1;	v[0].v = qv1;
 	v[0].u1 = 0.5f+radius;	v[0].v1 = 0.5f+radius;
 	//top right
-	v[1].p = D3DXVECTOR4( xpos+width-0.5f, ypos-0.5f, 0.0f, 1.0f );
-	v[1].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[1].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[1].p = D3DXVECTOR4( qx1, qy0, 0.0f, 1.0f );
+	v[1].u = qu1;	v[1].v = qv0;
 	v[1].u1 = 0.5f+radius;	v[1].v1 = 0.5f-radius;
 	//bottom left
-	v[2].p = D3DXVECTOR4(  xpos-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[2].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[2].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[2].p = D3DXVECTOR4( qx0, qy1, 0.0f, 1.0f );
+	v[2].u = qu0;	v[2].v = qv1;
 	v[2].u1 = 0.5f-radius;	v[2].v1 = 0.5f+radius;
 	//top left
-	v[3].p = D3DXVECTOR4(  xpos-0.5f,  ypos-0.5f, 0.0f, 1.0f );
-	v[3].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[3].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[3].p = D3DXVECTOR4( qx0, qy0, 0.0f, 1.0f );
+	v[3].u = qu0;	v[3].v = qv0;
 	v[3].u1 = 0.5f-radius;	v[3].v1 = 0.5f-radius;
 
 	DWORD diffuse = 0xffffffff;//((Int)((m_curFadeValue) * 255.0f) << 24) | 0x00ffffff;	//store alpha value in vertex diffuse
@@ -986,18 +1036,21 @@ Bool ScreenMotionBlurFilter::postRender(FilterModes mode, Coord2D &scrollDelta,B
 	width=TheTacticalView->getWidth();
 	height=TheTacticalView->getHeight();
 
+	float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
+	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1);
+
 	//bottom right
-	v[0].p = D3DXVECTOR4( xpos+width-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[0].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[0].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[0].p = D3DXVECTOR4( qx1, qy1, 0.0f, 1.0f );
+	v[0].u = qu1;	v[0].v = qv1;
 	//top right
-	v[1].p = D3DXVECTOR4( xpos+width-0.5f, ypos-0.5f, 0.0f, 1.0f );
-	v[1].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[1].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[1].p = D3DXVECTOR4( qx1, qy0, 0.0f, 1.0f );
+	v[1].u = qu1;	v[1].v = qv0;
 	//bottom left
-	v[2].p = D3DXVECTOR4(  xpos-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[2].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[2].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[2].p = D3DXVECTOR4( qx0, qy1, 0.0f, 1.0f );
+	v[2].u = qu0;	v[2].v = qv1;
 	//top left
-	v[3].p = D3DXVECTOR4(  xpos-0.5f,  ypos-0.5f, 0.0f, 1.0f );
-	v[3].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[3].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[3].p = D3DXVECTOR4( qx0, qy0, 0.0f, 1.0f );
+	v[3].u = qu0;	v[3].v = qv0;
 	v[0].color = 0xffffffff;
 	v[1].color = 0xffffffff;
 	v[2].color = 0xffffffff;
@@ -2747,18 +2800,21 @@ void W3DShaderManager::drawViewport(Int color)
 	width=TheTacticalView->getWidth();
 	height=TheTacticalView->getHeight();
 
+	float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
+	getDrsScreenQuadBounds(xpos, ypos, width, height, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1);
+
 	//bottom right
-	v[0].p = D3DXVECTOR4( xpos+width-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[0].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[0].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[0].p = D3DXVECTOR4( qx1, qy1, 0.0f, 1.0f );
+	v[0].u = qu1;	v[0].v = qv1;
 	//top right
-	v[1].p = D3DXVECTOR4( xpos+width-0.5f, ypos-0.5f, 0.0f, 1.0f );
-	v[1].u = (Real)(xpos+width)/(Real)TheDisplay->getWidth();	v[1].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[1].p = D3DXVECTOR4( qx1, qy0, 0.0f, 1.0f );
+	v[1].u = qu1;	v[1].v = qv0;
 	//bottom left
-	v[2].p = D3DXVECTOR4(  xpos-0.5f, ypos+height-0.5f, 0.0f, 1.0f );
-	v[2].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[2].v = (Real)(ypos+height)/(Real)TheDisplay->getHeight();
+	v[2].p = D3DXVECTOR4( qx0, qy1, 0.0f, 1.0f );
+	v[2].u = qu0;	v[2].v = qv1;
 	//top left
-	v[3].p = D3DXVECTOR4(  xpos-0.5f,  ypos-0.5f, 0.0f, 1.0f );
-	v[3].u = (Real)(xpos)/(Real)TheDisplay->getWidth();	v[3].v = (Real)(ypos)/(Real)TheDisplay->getHeight();
+	v[3].p = D3DXVECTOR4( qx0, qy0, 0.0f, 1.0f );
+	v[3].u = qu0;	v[3].v = qv0;
 	v[0].color = color;
 	v[1].color = color;
 	v[2].color = color;
@@ -2796,6 +2852,16 @@ void W3DShaderManager::startRenderToTexture()
 	}
 
 	m_renderingToTexture = true;
+	if (DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active())
+	{
+		Int drsW = 0, drsH = 0;
+		DX8Wrapper::Get_Dynamic_Resolution_Viewport(drsW, drsH);
+		if (drsW > 0 && drsH > 0)
+		{
+			D3DVIEWPORT8 drsVp = { 0, 0, (DWORD)drsW, (DWORD)drsH, 0.0f, 1.0f };
+			DX8Wrapper::_Get_D3D_Device8()->SetViewport(&drsVp);
+		}
+	}
 	if (TheGlobalData->m_showSoftWaterEdge)
 	{
 		//Soft water edges use frame buffer destination alpha so we must clear it to a known value.
@@ -2842,6 +2908,16 @@ IDirect3DTexture8 *W3DShaderManager::endRenderToTexture()
 		Renderer::Set_Texture_Mip_Filter(0, RenderTextureFilter_None);
 
 		m_renderingToTexture = false;
+		if (DX8Wrapper::Is_Dynamic_Resolution_Viewport_Active())
+		{
+			Int drsW = 0, drsH = 0;
+			DX8Wrapper::Get_Dynamic_Resolution_Viewport(drsW, drsH);
+			if (drsW > 0 && drsH > 0)
+			{
+				D3DVIEWPORT8 drsVp = { 0, 0, (DWORD)drsW, (DWORD)drsH, 0.0f, 1.0f };
+				DX8Wrapper::_Get_D3D_Device8()->SetViewport(&drsVp);
+			}
+		}
 	}
 	return m_renderTexture;
 }

@@ -1417,4 +1417,75 @@ void OptionPreferences::setGraphicsDriver(const AsciiString &driver)
 	(*this)["GraphicsDriver"] = driver.isEmpty() ? AsciiString("auto") : driver;
 }
 
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Dynamic Resolution Scaling (DRS) preferences
+Bool OptionPreferences::getDynamicResolutionEnabled(Bool defaultVal) const
+{
+	return parsePrefBool(find("DynamicResolutionEnabled"), end(), defaultVal);
+}
+
+Int OptionPreferences::getDynamicResolutionTargetFPS(Int defaultVal) const
+{
+	OptionPreferences::const_iterator it = find("DynamicResolutionTargetFPS");
+	if (it == end() || it->second.isEmpty())
+		return defaultVal;
+	Int val = atoi(it->second.str());
+	if (val < 30) val = 30;
+	if (val > 144) val = 144;
+	return val;
+}
+
+Real OptionPreferences::getDynamicResolutionMinScale(Real defaultVal) const
+{
+	OptionPreferences::const_iterator it = find("DynamicResolutionMinScale");
+	if (it == end() || it->second.isEmpty())
+		return defaultVal;
+	Real val = static_cast<Real>(atof(it->second.str()));
+	if (val < 0.50f) val = 0.50f;
+	if (val > 1.00f) val = 1.00f;
+	return val;
+}
+
+Real OptionPreferences::getDynamicResolutionMaxScale(Real defaultVal) const
+{
+	OptionPreferences::const_iterator it = find("DynamicResolutionMaxScale");
+	if (it == end() || it->second.isEmpty())
+		return defaultVal;
+	Real val = static_cast<Real>(atof(it->second.str()));
+	if (val < 0.50f) val = 0.50f;
+	if (val > 1.00f) val = 1.00f;
+	return val;
+}
+
+void OptionPreferences::setDynamicResolutionEnabled(Bool val)
+{
+	(*this)["DynamicResolutionEnabled"] = val ? "yes" : "no";
+}
+
+void OptionPreferences::setDynamicResolutionTargetFPS(Int val)
+{
+	if (val < 30) val = 30;
+	if (val > 144) val = 144;
+	AsciiString str;
+	str.format("%d", val);
+	(*this)["DynamicResolutionTargetFPS"] = str;
+}
+
+void OptionPreferences::setDynamicResolutionMinScale(Real val)
+{
+	if (val < 0.50f) val = 0.50f;
+	if (val > 1.00f) val = 1.00f;
+	AsciiString str;
+	str.format("%.2f", val);
+	(*this)["DynamicResolutionMinScale"] = str;
+}
+
+void OptionPreferences::setDynamicResolutionMaxScale(Real val)
+{
+	if (val < 0.50f) val = 0.50f;
+	if (val > 1.00f) val = 1.00f;
+	AsciiString str;
+	str.format("%.2f", val);
+	(*this)["DynamicResolutionMaxScale"] = str;
+}
+
 

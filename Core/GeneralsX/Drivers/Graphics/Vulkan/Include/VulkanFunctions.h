@@ -149,6 +149,12 @@ struct VulkanFunctions
 	PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer = nullptr;
 	PFN_vkCmdCopyImage vkCmdCopyImage = nullptr;
 	PFN_vkCmdBlitImage vkCmdBlitImage = nullptr;
+	// Optional GPU timestamp query procs for Dynamic Resolution Scaling
+	PFN_vkCreateQueryPool vkCreateQueryPool = nullptr;
+	PFN_vkDestroyQueryPool vkDestroyQueryPool = nullptr;
+	PFN_vkCmdResetQueryPool vkCmdResetQueryPool = nullptr;
+	PFN_vkCmdWriteTimestamp vkCmdWriteTimestamp = nullptr;
+	PFN_vkGetQueryPoolResults vkGetQueryPoolResults = nullptr;
 };
 
 bool loadVulkanGlobal(VulkanFunctions &vk, std::string &outError);

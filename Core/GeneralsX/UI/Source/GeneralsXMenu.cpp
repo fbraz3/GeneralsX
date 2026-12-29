@@ -25,6 +25,7 @@
 #include "PreRTS.h"
 
 #include "AudioDriver/AudioDriver.h"
+#include "GraphicsDriver/DynamicResolutionController.h"
 #include "GraphicsDriver/GraphicsDriver.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
@@ -98,6 +99,9 @@ static NameKeyType checkAdvancedLightingID = NAMEKEY_INVALID;
 static NameKeyType checkEnablePostProcessingID = NAMEKEY_INVALID;
 static NameKeyType checkShowFPSID = NAMEKEY_INVALID;
 static NameKeyType buttonPerformancePresetID = NAMEKEY_INVALID;
+static NameKeyType checkDynamicResolutionID = NAMEKEY_INVALID;
+static NameKeyType sliderDRSTargetFPSID = NAMEKEY_INVALID;
+static NameKeyType sliderDRSMinScaleID = NAMEKEY_INVALID;
 // GeneralsX @feature fbraz3 20/11/2026 macOS Command+Left-Click-Drag map panning toggle
 static NameKeyType checkCommandDragScrollID = NAMEKEY_INVALID;
 // GeneralsX @feature ClaudeCode 22/11/2026 Ultrawide Hor+ camera and centred 16:9 UI options
@@ -118,6 +122,11 @@ static GameWindow *checkAdvancedLighting = nullptr;
 static GameWindow *checkEnablePostProcessing = nullptr;
 static GameWindow *checkShowFPS = nullptr;
 static GameWindow *buttonPerformancePreset = nullptr;
+static GameWindow *checkDynamicResolution = nullptr;
+static GameWindow *labelDRSTargetFPS = nullptr;
+static GameWindow *sliderDRSTargetFPS = nullptr;
+static GameWindow *labelDRSMinScale = nullptr;
+static GameWindow *sliderDRSMinScale = nullptr;
 static GameWindow *checkCommandDragScroll = nullptr;
 static GameWindow *checkUltrawideHorPlus = nullptr;
 static GameWindow *sliderUltrawideMaxFOV = nullptr;
@@ -182,6 +191,27 @@ static void updateUltrawideMaxFOVLabel()
 	UnicodeString text;
 	text.format(L"%ls: %d", TheGameText->fetch("GUI:UltrawideMaxFOV").str(), GadgetSliderGetPosition(sliderUltrawideMaxFOV));
 	GadgetStaticTextSetText(label, text);
+}
+
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Show live DRS target FPS and min scale values next to sliders.
+static void updateDRSTargetFPSLabel()
+{
+	if (!sliderDRSTargetFPS || !labelDRSTargetFPS)
+		return;
+
+	UnicodeString text;
+	text.format(L"DRS Target FPS: %d", GadgetSliderGetPosition(sliderDRSTargetFPS));
+	GadgetStaticTextSetText(labelDRSTargetFPS, text);
+}
+
+static void updateDRSMinScaleLabel()
+{
+	if (!sliderDRSMinScale || !labelDRSMinScale)
+		return;
+
+	UnicodeString text;
+	text.format(L"DRS Min Scale: %d%%", GadgetSliderGetPosition(sliderDRSMinScale));
+	GadgetStaticTextSetText(labelDRSMinScale, text);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -464,6 +494,42 @@ static Bool saveOptions()
 		pref->setShowFPS(val);
 	}
 
+	if (checkDynamicResolution || sliderDRSTargetFPS || sliderDRSMinScale)
+	{
+		Bool drsEnabled = TheGlobalData->m_dynamicResolutionEnabled;
+		Int drsTargetFps = TheGlobalData->m_dynamicResolutionTargetFPS;
+		Real drsMinScale = TheGlobalData->m_dynamicResolutionMinScale;
+		if (checkDynamicResolution)
+		{
+			drsEnabled = GadgetCheckBoxIsChecked(checkDynamicResolution);
+			TheWritableGlobalData->m_dynamicResolutionEnabled = drsEnabled;
+			pref->setDynamicResolutionEnabled(drsEnabled);
+		}
+		if (sliderDRSTargetFPS)
+		{
+			drsTargetFps = GadgetSliderGetPosition(sliderDRSTargetFPS);
+			if (drsTargetFps < 30) drsTargetFps = 30;
+			if (drsTargetFps > 120) drsTargetFps = 120;
+			TheWritableGlobalData->m_dynamicResolutionTargetFPS = drsTargetFps;
+			pref->setDynamicResolutionTargetFPS(drsTargetFps);
+		}
+		if (sliderDRSMinScale)
+		{
+			Int pct = GadgetSliderGetPosition(sliderDRSMinScale);
+			if (pct < 50) pct = 50;
+			if (pct > 100) pct = 100;
+			drsMinScale = static_cast<Real>(pct) / 100.0f;
+			TheWritableGlobalData->m_dynamicResolutionMinScale = drsMinScale;
+			pref->setDynamicResolutionMinScale(drsMinScale);
+		}
+		GeneralsX::Graphics::DynamicResolutionConfig drsCfg;
+		drsCfg.enabled = (drsEnabled != FALSE) && (TheGlobalData->m_headless == FALSE);
+		drsCfg.targetFps = drsTargetFps;
+		drsCfg.minScale = drsMinScale;
+		drsCfg.maxScale = TheGlobalData->m_dynamicResolutionMaxScale;
+		GeneralsX::Graphics::getDynamicResolutionController().configure(drsCfg);
+	}
+
 #ifdef __APPLE__
 	if (checkCommandDragScroll)
 	{
@@ -565,6 +631,17 @@ static void setDefaults()
 	if (checkShowFPS)
 		GadgetCheckBoxSetChecked(checkShowFPS, FALSE);
 
+	if (checkDynamicResolution)
+		GadgetCheckBoxSetChecked(checkDynamicResolution, FALSE);
+
+	if (sliderDRSTargetFPS)
+		GadgetSliderSetPosition(sliderDRSTargetFPS, 60);
+	updateDRSTargetFPSLabel();
+
+	if (sliderDRSMinScale)
+		GadgetSliderSetPosition(sliderDRSMinScale, 50);
+	updateDRSMinScaleLabel();
+
 #ifdef __APPLE__
 	if (checkCommandDragScroll)
 		GadgetCheckBoxSetChecked(checkCommandDragScroll, TRUE);
@@ -640,6 +717,9 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkEnablePostProcessingID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckEnablePostProcessing");
 	checkShowFPSID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckShowFPS");
 	buttonPerformancePresetID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:ButtonPerformancePreset");
+	checkDynamicResolutionID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckDynamicResolution");
+	sliderDRSTargetFPSID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderDRSTargetFPS");
+	sliderDRSMinScaleID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderDRSMinScale");
 	checkCommandDragScrollID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckCommandDragScroll");
 	checkUltrawideHorPlusID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:CheckUltrawideHorPlus");
 	sliderUltrawideMaxFOVID = TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:SliderUltrawideMaxFOV");
@@ -658,6 +738,11 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	checkEnablePostProcessing = TheWindowManager->winGetWindowFromId(nullptr, checkEnablePostProcessingID);
 	checkShowFPS = TheWindowManager->winGetWindowFromId(nullptr, checkShowFPSID);
 	buttonPerformancePreset = TheWindowManager->winGetWindowFromId(nullptr, buttonPerformancePresetID);
+	checkDynamicResolution = TheWindowManager->winGetWindowFromId(nullptr, checkDynamicResolutionID);
+	labelDRSTargetFPS = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelDRSTargetFPS"));
+	sliderDRSTargetFPS = TheWindowManager->winGetWindowFromId(nullptr, sliderDRSTargetFPSID);
+	labelDRSMinScale = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("GeneralsXMenu.wnd:LabelDRSMinScale"));
+	sliderDRSMinScale = TheWindowManager->winGetWindowFromId(nullptr, sliderDRSMinScaleID);
 	checkCommandDragScroll = TheWindowManager->winGetWindowFromId(nullptr, checkCommandDragScrollID);
 	checkUltrawideHorPlus = TheWindowManager->winGetWindowFromId(nullptr, checkUltrawideHorPlusID);
 	sliderUltrawideMaxFOV = TheWindowManager->winGetWindowFromId(nullptr, sliderUltrawideMaxFOVID);
@@ -726,6 +811,25 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	if (checkShowFPS)
 		GadgetCheckBoxSetChecked(checkShowFPS, TheGlobalData->m_showFPS);
 
+	if (checkDynamicResolution)
+		GadgetCheckBoxSetChecked(checkDynamicResolution, TheGlobalData->m_dynamicResolutionEnabled);
+
+	if (sliderDRSTargetFPS)
+	{
+		Int targetFps = TheGlobalData->m_dynamicResolutionTargetFPS;
+		if (targetFps < 30) targetFps = 30;
+		if (targetFps > 120) targetFps = 120;
+		GadgetSliderSetPosition(sliderDRSTargetFPS, targetFps);
+	}
+
+	if (sliderDRSMinScale)
+	{
+		Real rawMin = TheGlobalData->m_dynamicResolutionMinScale;
+		if (!isFinite(rawMin) || rawMin < 0.50f) rawMin = 0.50f;
+		else if (rawMin > 1.00f) rawMin = 1.00f;
+		GadgetSliderSetPosition(sliderDRSMinScale, (Int)(rawMin * 100.0f + 0.5f));
+	}
+
 #ifdef __APPLE__
 	if (checkCommandDragScroll)
 		GadgetCheckBoxSetChecked(checkCommandDragScroll, TheGlobalData->m_useCommandDragScroll);
@@ -791,6 +895,10 @@ void GeneralsXMenuInit(WindowLayout *layout, void *userData)
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckEnablePostProcessing", "GUI:EnablePostProcessing");
 	setCheckBoxTextSafe("GeneralsXMenu.wnd:CheckShowFPS", "GUI:ShowFPS");
 	setButtonTextSafe("GeneralsXMenu.wnd:ButtonPerformancePreset", "GUI:PerformancePreset");
+	if (checkDynamicResolution)
+		GadgetCheckBoxSetText(checkDynamicResolution, L"Dynamic Resolution Scaling (DRS)");
+	updateDRSTargetFPSLabel();
+	updateDRSMinScaleLabel();
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsDriver", "GUI:GraphicsDriverLabel");
 	updateGraphicsDriverActiveLabel();
 	setStaticTextSafe("GeneralsXMenu.wnd:LabelGraphicsDriverNote", "GUI:GraphicsDriverRestartNote");
@@ -853,6 +961,11 @@ void GeneralsXMenuShutdown(WindowLayout *layout, void *userData)
 	checkEnablePostProcessing = nullptr;
 	checkShowFPS = nullptr;
 	buttonPerformancePreset = nullptr;
+	checkDynamicResolution = nullptr;
+	labelDRSTargetFPS = nullptr;
+	sliderDRSTargetFPS = nullptr;
+	labelDRSMinScale = nullptr;
+	sliderDRSMinScale = nullptr;
 	checkCommandDragScroll = nullptr;
 	checkUltrawideHorPlus = nullptr;
 	sliderUltrawideMaxFOV = nullptr;
@@ -908,6 +1021,16 @@ WindowMsgHandledType GeneralsXMenuSystem(GameWindow *window, UnsignedInt msg,
 			if (control && control == sliderUltrawideMaxFOV)
 			{
 				updateUltrawideMaxFOVLabel();
+				return MSG_HANDLED;
+			}
+			if (control && control == sliderDRSTargetFPS)
+			{
+				updateDRSTargetFPSLabel();
+				return MSG_HANDLED;
+			}
+			if (control && control == sliderDRSMinScale)
+			{
+				updateDRSMinScaleLabel();
 				return MSG_HANDLED;
 			}
 			if (control && control == sliderTabScroll && currentMaxScroll > 0)

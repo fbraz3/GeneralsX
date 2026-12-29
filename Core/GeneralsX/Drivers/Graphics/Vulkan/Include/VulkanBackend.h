@@ -124,6 +124,7 @@ public:
 	bool drawGpuBillboards(const RHI::GfxBillboardDrawDesc &draw) override;
 
 	bool present() override;
+	uint64_t queryLastGpuFrameTimeNs() const override;
 
 	const std::string &lastError() const;
 

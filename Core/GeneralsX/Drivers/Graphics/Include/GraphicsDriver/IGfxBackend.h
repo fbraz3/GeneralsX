@@ -670,6 +670,10 @@ public:
 	virtual bool drawGpuBillboards(const GfxBillboardDrawDesc &draw) { (void)draw; return false; }
 
 	virtual bool present() = 0;
+
+	// Optional asynchronous GPU frame duration in nanoseconds (0 when unsupported or not yet available).
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 GPU timestamp telemetry for Dynamic Resolution Scaling
+	virtual uint64_t queryLastGpuFrameTimeNs() const { return 0u; }
 };
 
 } // namespace RHI

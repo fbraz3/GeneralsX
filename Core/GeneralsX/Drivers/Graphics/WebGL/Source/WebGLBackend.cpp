@@ -65,6 +65,12 @@ std::atomic<WebGLBackend *> g_activeWebGLBackend{ nullptr };
 #ifndef GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
 #endif
+#ifndef GL_TIME_ELAPSED_EXT
+#define GL_TIME_ELAPSED_EXT 0x88BF
+#endif
+#ifndef GL_GPU_DISJOINT_EXT
+#define GL_GPU_DISJOINT_EXT 0x8FBB
+#endif
 
 EM_BOOL onWebGLContextLost(int, const void *, void *userData)
 {
@@ -513,6 +519,16 @@ bool WebGLBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 
 	m_s3tcSupported = (emscripten_webgl_enable_extension(m_context, "WEBGL_compressed_texture_s3tc") == EM_TRUE);
 	m_anisoSupported = (emscripten_webgl_enable_extension(m_context, "EXT_texture_filter_anisotropic") == EM_TRUE);
+	m_timerQuerySupported = (emscripten_webgl_enable_extension(m_context, "EXT_disjoint_timer_query_webgl2") == EM_TRUE);
+	m_gpuTimerQueries.fill(0u);
+	m_gpuTimerActive.fill(false);
+	m_gpuTimerWriteIdx = 0u;
+	m_gpuTimerFrameOpen = false;
+	m_lastGpuFrameTimeNs = 0u;
+	if (m_timerQuerySupported)
+	{
+		glGenQueries(static_cast<GLsizei>(kGpuTimerSlots), m_gpuTimerQueries.data());
+	}
 
 	GLint maxTexSize = 4096;
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
@@ -738,6 +754,20 @@ void WebGLBackend::destroyDevice()
 		}
 		m_discardIboPool.clear();
 		m_discardIboCursor = 0u;
+		if (m_gpuTimerFrameOpen)
+		{
+			glEndQuery(GL_TIME_ELAPSED_EXT);
+			m_gpuTimerFrameOpen = false;
+		}
+		if (m_gpuTimerQueries[0] != 0u)
+		{
+			glDeleteQueries(static_cast<GLsizei>(kGpuTimerSlots), m_gpuTimerQueries.data());
+		}
+		m_gpuTimerQueries.fill(0u);
+		m_gpuTimerActive.fill(false);
+		m_gpuTimerWriteIdx = 0u;
+		m_timerQuerySupported = false;
+		m_lastGpuFrameTimeNs = 0u;
 
 		emscripten_webgl_destroy_context(m_context);
 		m_context = 0;
@@ -1678,6 +1708,15 @@ bool WebGLBackend::beginPass(
 		emscripten_webgl_make_context_current(m_context);
 		m_contextCurrent = true;
 	}
+	if (m_timerQuerySupported && !m_gpuTimerFrameOpen)
+	{
+		const GLuint q = m_gpuTimerQueries[m_gpuTimerWriteIdx];
+		if (q != 0u && !m_gpuTimerActive[m_gpuTimerWriteIdx])
+		{
+			glBeginQuery(GL_TIME_ELAPSED_EXT, q);
+			m_gpuTimerFrameOpen = true;
+		}
+	}
 
 	const bool isOffscreen = (target.colorTexture != RHI::kInvalidTexture);
 	bool targetChanged = !m_hasActiveTarget ||
@@ -2281,7 +2320,50 @@ bool WebGLBackend::present()
 	}
 	m_discardVboCursor = 0u;
 	m_discardIboCursor = 0u;
+	if (m_timerQuerySupported)
+	{
+		if (m_gpuTimerFrameOpen)
+		{
+			glEndQuery(GL_TIME_ELAPSED_EXT);
+			m_gpuTimerActive[m_gpuTimerWriteIdx] = true;
+			m_gpuTimerFrameOpen = false;
+			m_gpuTimerWriteIdx = (m_gpuTimerWriteIdx + 1u) % kGpuTimerSlots;
+		}
+		GLint disjoint = 0;
+		glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+		if (disjoint)
+		{
+			m_gpuTimerActive.fill(false);
+		}
+		else
+		{
+			for (uint32_t i = 0u; i < kGpuTimerSlots; ++i)
+			{
+				if (!m_gpuTimerActive[i] || m_gpuTimerQueries[i] == 0u)
+				{
+					continue;
+				}
+				GLuint available = 0u;
+				glGetQueryObjectuiv(m_gpuTimerQueries[i], GL_QUERY_RESULT_AVAILABLE, &available);
+				if (available != 0u)
+				{
+					GLuint elapsedNs = 0u;
+					glGetQueryObjectuiv(m_gpuTimerQueries[i], GL_QUERY_RESULT, &elapsedNs);
+					if (elapsedNs > 0u && elapsedNs < 4000000000u)
+					{
+						m_lastGpuFrameTimeNs = static_cast<uint64_t>(elapsedNs);
+					}
+					m_gpuTimerActive[i] = false;
+				}
+			}
+		}
+	}
 	return true;
+}
+
+uint64_t WebGLBackend::queryLastGpuFrameTimeNs() const
+{
+	return m_lastGpuFrameTimeNs;
 }
 
 #else
@@ -2318,6 +2400,7 @@ void WebGLBackend::destroyBuffer(RHI::BufferHandle) {}
 bool WebGLBackend::updateBuffer(RHI::BufferHandle, uint32_t, const void *, uint32_t, RHI::GfxBufferUpdateMode) { return false; }
 bool WebGLBackend::drawGpuBuffers(const RHI::GfxGpuDrawDesc &) { return false; }
 bool WebGLBackend::present() { return false; }
+uint64_t WebGLBackend::queryLastGpuFrameTimeNs() const { return 0u; }
 
 #endif
 

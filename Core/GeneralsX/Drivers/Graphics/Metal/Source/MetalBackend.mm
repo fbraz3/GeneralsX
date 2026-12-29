@@ -552,6 +552,8 @@ struct MetalBackend::Impl
 	uint32_t frameIndex = 0u;
 	uint64_t currentFrameId = 1u;
 	std::shared_ptr<std::atomic<uint64_t>> completedFrameId = std::make_shared<std::atomic<uint64_t>>(0u);
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Asynchronous GPU frame duration for Dynamic Resolution Scaling
+	std::shared_ptr<std::atomic<uint64_t>> lastGpuFrameTimeNs = std::make_shared<std::atomic<uint64_t>>(0u);
 
 	id<MTLCommandBuffer> currentCommandBuffer = nil;
 	id<MTLCommandBuffer> lastSubmittedCommandBuffer = nil;
@@ -1917,6 +1919,7 @@ bool MetalBackend::createDevice(const RHI::GfxSwapchainDesc &desc)
 		m_impl->drawableSizeInitialized = false;
 		m_impl->currentFrameId = 1u;
 		m_impl->completedFrameId = std::make_shared<std::atomic<uint64_t>>(0u);
+		m_impl->lastGpuFrameTimeNs = std::make_shared<std::atomic<uint64_t>>(0u);
 		m_impl->refreshDrawableSize();
 
 		m_impl->commandQueue = [m_impl->device newCommandQueue];
@@ -4079,9 +4082,23 @@ bool MetalBackend::present()
 				[m_impl->currentCommandBuffer presentDrawable:m_impl->currentDrawable];
 			}
 			std::shared_ptr<std::atomic<uint64_t>> completedPtr = m_impl->completedFrameId;
+			std::shared_ptr<std::atomic<uint64_t>> gpuTimePtr = m_impl->lastGpuFrameTimeNs;
 			const uint64_t submittedFrame = m_impl->currentFrameId;
 			__block dispatch_semaphore_t sem = m_impl->inFlightSemaphore;
-			[m_impl->currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+			[m_impl->currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completedBuffer) {
+				if (gpuTimePtr && completedBuffer)
+				{
+					const double startSec = completedBuffer.GPUStartTime;
+					const double endSec = completedBuffer.GPUEndTime;
+					if (startSec > 0.0 && endSec > startSec)
+					{
+						const double deltaNs = (endSec - startSec) * 1.0e9;
+						if (deltaNs > 0.0 && deltaNs < 1.0e10)
+						{
+							gpuTimePtr->store(static_cast<uint64_t>(deltaNs), std::memory_order_release);
+						}
+					}
+				}
 				if (completedPtr)
 				{
 					uint64_t prev = completedPtr->load(std::memory_order_acquire);
@@ -4107,6 +4124,13 @@ bool MetalBackend::present()
 		m_impl->refreshDrawableSize();
 		return true;
 	}
+}
+
+uint64_t MetalBackend::queryLastGpuFrameTimeNs() const
+{
+	return (m_impl && m_impl->lastGpuFrameTimeNs)
+		? m_impl->lastGpuFrameTimeNs->load(std::memory_order_acquire)
+		: 0u;
 }
 
 } // namespace Metal

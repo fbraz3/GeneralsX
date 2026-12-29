@@ -222,6 +222,10 @@ inline constexpr GLenum kGL_ALREADY_SIGNALED              = 0x911Au;
 inline constexpr GLenum kGL_CONDITION_SATISFIED           = 0x911Cu;
 inline constexpr GLenum kGL_WAIT_FAILED                   = 0x911Du;
 inline constexpr GLuint64 kGL_TIMEOUT_IGNORED             = 0xFFFFFFFFFFFFFFFFull;
+// GeneralsX @feature Mr. Meeseeks 29/12/2026 Optional GL_TIME_ELAPSED query constants for DRS
+inline constexpr GLenum kGL_TIME_ELAPSED                  = 0x88BFu;
+inline constexpr GLenum kGL_QUERY_RESULT                  = 0x8866u;
+inline constexpr GLenum kGL_QUERY_RESULT_AVAILABLE        = 0x8867u;
 
 inline constexpr GLenum kGL_FRAGMENT_SHADER  = 0x8B30;
 inline constexpr GLenum kGL_VERTEX_SHADER    = 0x8B31;
@@ -286,6 +290,13 @@ struct GLFunctionTable
 	GLsync (GX_GLAPIENTRY *FenceSync)(GLenum condition, GLbitfield flags) = nullptr;
 	GLenum (GX_GLAPIENTRY *ClientWaitSync)(GLsync sync, GLbitfield flags, GLuint64 timeout) = nullptr;
 	void (GX_GLAPIENTRY *DeleteSync)(GLsync sync) = nullptr;
+	// Optional timer queries for Dynamic Resolution Scaling
+	void (GX_GLAPIENTRY *GenQueries)(GLsizei n, GLuint *ids) = nullptr;
+	void (GX_GLAPIENTRY *DeleteQueries)(GLsizei n, const GLuint *ids) = nullptr;
+	void (GX_GLAPIENTRY *BeginQuery)(GLenum target, GLuint id) = nullptr;
+	void (GX_GLAPIENTRY *EndQuery)(GLenum target) = nullptr;
+	void (GX_GLAPIENTRY *GetQueryObjectuiv)(GLuint id, GLenum pname, GLuint *params) = nullptr;
+	void (GX_GLAPIENTRY *GetQueryObjectui64v)(GLuint id, GLenum pname, GLuint64 *params) = nullptr;
 
 	// Vertex Arrays
 	void (GX_GLAPIENTRY *GenVertexArrays)(GLsizei n, GLuint *arrays) = nullptr;

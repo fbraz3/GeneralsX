@@ -30,6 +30,7 @@
 #include "Lib/BaseType.h"
 #include "WWLib/always.h"
 #include "W3DDevice/GameClient/W3DSmudge.h"
+#include "W3DDevice/GameClient/W3DPostProcess.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "Common/GameMemory.h"
 #include "GameClient/View.h"
@@ -41,6 +42,8 @@
 #include "WW3D2/rinfo.h"
 #include "WW3D2/camera.h"
 #include "WW3D2/sortingrenderer.h"
+
+#include <algorithm>
 
 
 SmudgeManager *TheSmudgeManager=nullptr;
@@ -256,18 +259,28 @@ Bool W3DSmudgeManager::testHardwareSupport()
 			float	v;
 		} v[4];
 
+		Int refW = TheDisplay->getWidth();
+		Int refH = TheDisplay->getHeight();
+		if (TheW3DPostProcess && TheW3DPostProcess->isDynamicResolutionActive())
+		{
+			refW = TheW3DPostProcess->getSceneTextureWidth();
+			refH = TheW3DPostProcess->getSceneTextureHeight();
+		}
+		if (refW <= 0) refW = 1;
+		if (refH <= 0) refH = 1;
+
 		//bottom right
 		v[0].p = Vector4( BLOCK_SIZE-0.5f, BLOCK_SIZE-0.5f, 0.0f, 1.0f );
-		v[0].u = BLOCK_SIZE/(Real)TheDisplay->getWidth();
-		v[0].v = BLOCK_SIZE/(Real)TheDisplay->getHeight();
+		v[0].u = BLOCK_SIZE/(Real)refW;
+		v[0].v = BLOCK_SIZE/(Real)refH;
 		//top right
 		v[1].p = Vector4( BLOCK_SIZE-0.5f, 0-0.5f, 0.0f, 1.0f );
-		v[1].u = BLOCK_SIZE/(Real)TheDisplay->getWidth();
+		v[1].u = BLOCK_SIZE/(Real)refW;
 		v[1].v = 0;
 		//bottom left
 		v[2].p = Vector4(  0-0.5f, BLOCK_SIZE-0.5f, 0.0f, 1.0f );
 		v[2].u = 0;
-		v[2].v = BLOCK_SIZE/(Real)TheDisplay->getHeight();
+		v[2].v = BLOCK_SIZE/(Real)refH;
 		//top left
 		v[3].p = Vector4(  0-0.5f,  0-0.5f, 0.0f, 1.0f );
 		v[3].u = 0;
@@ -404,11 +417,26 @@ void W3DSmudgeManager::render(RenderInfoClass &rinfo)
 	camera.Get_View_Matrix(&view);
 	camera.Get_Projection_Matrix(&proj);
 
-	Real texClampX = (Real)TheTacticalView->getWidth()/(Real)surface_desc.Width;
-	Real texClampY = (Real)TheTacticalView->getHeight()/(Real)surface_desc.Height;
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Clamp smudge UV bounds and copy rect to the active DRS sub-region.
+	const Bool drsActive = (TheW3DPostProcess && TheW3DPostProcess->isDynamicResolutionActive());
+	const Int drsActiveW = drsActive ? (std::min)(TheW3DPostProcess->getActiveSceneWidth(), (Int)surface_desc.Width) : (Int)surface_desc.Width;
+	const Int drsActiveH = drsActive ? (std::min)(TheW3DPostProcess->getActiveSceneHeight(), (Int)surface_desc.Height) : (Int)surface_desc.Height;
+	const Int displayW = (TheDisplay && TheDisplay->getWidth() > 0) ? TheDisplay->getWidth() : (Int)surface_desc.Width;
+	const Int displayH = (TheDisplay && TheDisplay->getHeight() > 0) ? TheDisplay->getHeight() : (Int)surface_desc.Height;
+	const Real viewFracX = (Real)TheTacticalView->getWidth() / (Real)displayW;
+	const Real viewFracY = (Real)TheTacticalView->getHeight() / (Real)displayH;
 
-	Real texScaleX = texClampX*0.5f;
-	Real texScaleY = texClampY*0.5f;
+	Real texClampX = drsActive
+		? (std::max)(0.0f, ((Real)drsActiveW * viewFracX - 0.5f) / (Real)surface_desc.Width)
+		: (Real)TheTacticalView->getWidth() / (Real)surface_desc.Width;
+	Real texClampY = drsActive
+		? (std::max)(0.0f, ((Real)drsActiveH * viewFracY - 0.5f) / (Real)surface_desc.Height)
+		: (Real)TheTacticalView->getHeight() / (Real)surface_desc.Height;
+	const Real texMinX = drsActive ? (0.5f / (Real)surface_desc.Width) : 0.0f;
+	const Real texMinY = drsActive ? (0.5f / (Real)surface_desc.Height) : 0.0f;
+
+	Real texScaleX = (texClampX - texMinX) * 0.5f;
+	Real texScaleY = (texClampY - texMinY) * 0.5f;
 
 	//Do a first pass over the smudges to determine how many are visible
 	//and to fill in their world-space positions and screen uv coordinates.
@@ -450,16 +478,16 @@ void W3DSmudgeManager::render(RenderInfoClass &rinfo)
 				ssVert = proj * verts[i].pos;
 				Real oow = 1.0f/ssVert.W;
 				ssVert *= oow;	//returned in camera space which is -1,-1 (bottom-left) to 1,1 (top-right)
-				//convert camera space to uv space: 0,0 (top-left), 1,1 (bottom-right)
-				verts[i].uv.Set((ssVert.X+1.0f)*texScaleX,(1.0f-ssVert.Y)*texScaleY);
+				//convert camera space to uv space: texMin..texClamp (DRS-aware sub-region)
+				verts[i].uv.Set(texMinX + (ssVert.X+1.0f)*texScaleX, texMinY + (1.0f-ssVert.Y)*texScaleY);
 
 				Vector2 &thisUV=verts[i].uv;
 
 				// Zero coordinates that fall outside valid texel bounds
-				if (thisUV.X < 0 || thisUV.X > texClampX)
+				if (thisUV.X < texMinX || thisUV.X > texClampX)
 					offset.X = 0;
 
-				if (thisUV.Y < 0 || thisUV.Y > texClampY)
+				if (thisUV.Y < texMinY || thisUV.Y > texClampY)
 					offset.Y = 0;
 			}
 
@@ -483,8 +511,10 @@ void W3DSmudgeManager::render(RenderInfoClass &rinfo)
 		return;	//nothing to render.
 	}
 
-	//Copy the area of render target occupied by smudges into an alternate buffer.
-	background->Copy(0,0,0,0,surface_desc.Width,surface_desc.Height,renderTarget);
+	//Copy only the active DRS region of render target into alternate buffer to save bandwidth.
+	const Int copyW = drsActive ? drsActiveW : (Int)surface_desc.Width;
+	const Int copyH = drsActive ? drsActiveH : (Int)surface_desc.Height;
+	background->Copy(0,0,0,0,copyW,copyH,renderTarget);
 
 	REF_PTR_RELEASE(background);
 	REF_PTR_RELEASE(renderTarget);

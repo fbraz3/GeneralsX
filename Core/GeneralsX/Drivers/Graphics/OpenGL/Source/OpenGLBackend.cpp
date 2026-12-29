@@ -807,6 +807,26 @@ void OpenGLBackend::destroyDevice()
 	if (m_gl.BindVertexArray) m_gl.BindVertexArray(0);
 	if (m_gl.UseProgram) m_gl.UseProgram(0);
 
+	if (m_gpuTimerFrameOpen && m_gl.EndQuery)
+	{
+		m_gl.EndQuery(kGL_TIME_ELAPSED);
+		m_gpuTimerFrameOpen = false;
+	}
+	if (m_gl.DeleteQueries)
+	{
+		for (uint32_t i = 0u; i < kGpuTimerSlots; ++i)
+		{
+			if (m_gpuTimerQueries[i] != 0u)
+			{
+				m_gl.DeleteQueries(1, &m_gpuTimerQueries[i]);
+				m_gpuTimerQueries[i] = 0u;
+			}
+			m_gpuTimerActive[i] = false;
+		}
+	}
+	m_gpuTimerWriteIdx = 0u;
+	m_lastGpuFrameTimeNs = 0u;
+
 	for (GLTextureSlot &slot : m_textureSlots)
 	{
 		if (slot.alive && slot.res.id && m_gl.DeleteTextures)
@@ -2411,6 +2431,21 @@ bool OpenGLBackend::beginPass(
 		refreshFramebufferPixelSize();
 		m_fbSizeRefreshedThisFrame = true;
 	}
+	if (!m_gpuTimerFrameOpen &&
+		m_gl.GenQueries && m_gl.BeginQuery && m_gl.EndQuery &&
+		m_gl.GetQueryObjectuiv && m_gl.GetQueryObjectui64v)
+	{
+		if (m_gpuTimerQueries[0] == 0u)
+		{
+			m_gl.GenQueries(static_cast<GLsizei>(kGpuTimerSlots), m_gpuTimerQueries.data());
+		}
+		const GLuint q = m_gpuTimerQueries[m_gpuTimerWriteIdx];
+		if (q != 0u && !m_gpuTimerActive[m_gpuTimerWriteIdx])
+		{
+			m_gl.BeginQuery(kGL_TIME_ELAPSED, q);
+			m_gpuTimerFrameOpen = true;
+		}
+	}
 
 	const bool useMsaa = (target.colorTexture == RHI::kInvalidTexture &&
 		target.depthTexture == RHI::kInvalidTexture &&
@@ -3801,6 +3836,36 @@ bool OpenGLBackend::present()
 	ensureCurrentContext();
 	resolveMsaaBackbufferIfNeeded();
 
+	if (m_gpuTimerFrameOpen && m_gl.EndQuery)
+	{
+		m_gl.EndQuery(kGL_TIME_ELAPSED);
+		m_gpuTimerActive[m_gpuTimerWriteIdx] = true;
+		m_gpuTimerFrameOpen = false;
+		m_gpuTimerWriteIdx = (m_gpuTimerWriteIdx + 1u) % kGpuTimerSlots;
+	}
+	if (m_gl.GetQueryObjectuiv && m_gl.GetQueryObjectui64v)
+	{
+		for (uint32_t i = 0u; i < kGpuTimerSlots; ++i)
+		{
+			if (!m_gpuTimerActive[i] || m_gpuTimerQueries[i] == 0u)
+			{
+				continue;
+			}
+			GLuint available = 0u;
+			m_gl.GetQueryObjectuiv(m_gpuTimerQueries[i], kGL_QUERY_RESULT_AVAILABLE, &available);
+			if (available != 0u)
+			{
+				GLuint64 elapsedNs = 0u;
+				m_gl.GetQueryObjectui64v(m_gpuTimerQueries[i], kGL_QUERY_RESULT, &elapsedNs);
+				if (elapsedNs > 0u && elapsedNs < 10000000000ull)
+				{
+					m_lastGpuFrameTimeNs = static_cast<uint64_t>(elapsedNs);
+				}
+				m_gpuTimerActive[i] = false;
+			}
+		}
+	}
+
 	const bool swapped = SDL_GL_SwapWindow(m_window);
 	refreshFramebufferPixelSize();
 
@@ -3846,6 +3911,11 @@ bool OpenGLBackend::present()
 #else
 	return false;
 #endif
+}
+
+uint64_t OpenGLBackend::queryLastGpuFrameTimeNs() const
+{
+	return m_lastGpuFrameTimeNs;
 }
 
 } // namespace OpenGL

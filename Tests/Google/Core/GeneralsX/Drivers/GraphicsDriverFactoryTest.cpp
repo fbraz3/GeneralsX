@@ -187,4 +187,21 @@ TEST_F(GraphicsDriverFactoryTest, ProbeAndLastErrorDiagnostics)
 	EXPECT_NE(GeneralsX::Graphics::getLastGraphicsDriverError(), nullptr);
 }
 
+TEST_F(GraphicsDriverFactoryTest, GpuTimerHookLifecycle)
+{
+	int dummyDevice = 0;
+	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(&dummyDevice), 0u);
+
+	GeneralsX::Graphics::GpuTimerHook hook;
+	hook.deviceToken = &dummyDevice;
+	hook.queryLastGpuFrameTimeNs = [](void *) -> uint64_t { return 12345678ull; };
+	GeneralsX::Graphics::registerGpuTimerHook(hook);
+
+	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(&dummyDevice), 12345678ull);
+	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(nullptr), 0u);
+
+	GeneralsX::Graphics::unregisterGpuTimerHook(&dummyDevice);
+	EXPECT_EQ(GeneralsX::Graphics::getLastGpuFrameTimeNs(&dummyDevice), 0u);
+}
+
 } // namespace

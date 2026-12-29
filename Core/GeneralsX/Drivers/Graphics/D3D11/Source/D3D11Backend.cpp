@@ -716,6 +716,18 @@ struct D3D11Backend::Impl
 	bool deviceLost = false;
 	bool swapOccluded = false;
 	bool renderPassActive = false;
+	struct GpuTimerSlot
+	{
+		ID3D11Query *disjoint = nullptr;
+		ID3D11Query *start    = nullptr;
+		ID3D11Query *end      = nullptr;
+		bool active           = false;
+	};
+	static constexpr uint32_t kGpuTimerSlots = 3u;
+	std::array<GpuTimerSlot, kGpuTimerSlots> gpuTimers = {};
+	uint32_t gpuTimerWriteIdx = 0u;
+	bool gpuTimerFrameOpen = false;
+	uint64_t lastGpuFrameTimeNs = 0u;
 	RHI::GfxRenderTargetBinding activeTarget = {};
 	RHI::GfxViewport activeViewport = {};
 	bool hasActiveViewport = false;
@@ -2034,6 +2046,17 @@ struct D3D11Backend::Impl
 		safeRelease(ffpVS);
 		safeRelease(canonicalVS);
 
+		for (GpuTimerSlot &t : gpuTimers)
+		{
+			safeRelease(t.end);
+			safeRelease(t.start);
+			safeRelease(t.disjoint);
+			t.active = false;
+		}
+		gpuTimerWriteIdx = 0u;
+		gpuTimerFrameOpen = false;
+		lastGpuFrameTimeNs = 0u;
+
 		releaseBackbufferResources();
 
 		safeRelease(swapChain);
@@ -2546,6 +2569,25 @@ bool D3D11Backend::createDevice(const RHI::GfxSwapchainDesc &desc)
 	m_impl->deviceLost = false;
 	m_impl->swapOccluded = false;
 	m_impl->resetCachedState();
+
+	// GeneralsX @feature Mr. Meeseeks 29/12/2026 Create asynchronous GPU timestamp query ring for DRS
+	for (auto &t : m_impl->gpuTimers)
+	{
+		D3D11_QUERY_DESC qd = {};
+		qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+		if (SUCCEEDED(m_impl->device->CreateQuery(&qd, &t.disjoint)))
+		{
+			qd.Query = D3D11_QUERY_TIMESTAMP;
+			if (FAILED(m_impl->device->CreateQuery(&qd, &t.start)) ||
+				FAILED(m_impl->device->CreateQuery(&qd, &t.end)))
+			{
+				safeRelease(t.end);
+				safeRelease(t.start);
+				safeRelease(t.disjoint);
+			}
+		}
+		t.active = false;
+	}
 
 	fprintf(stderr, "[GXGFX] d3d11=%ls dxgi=%ls\n",
 		m_impl->loadedD3D11Path.c_str(),
@@ -3362,6 +3404,16 @@ bool D3D11Backend::beginPass(
 	{
 		return false;
 	}
+	if (!m_impl->gpuTimerFrameOpen)
+	{
+		auto &t = m_impl->gpuTimers[m_impl->gpuTimerWriteIdx];
+		if (t.disjoint && t.start && t.end && !t.active)
+		{
+			m_impl->context->Begin(t.disjoint);
+			m_impl->context->End(t.start);
+			m_impl->gpuTimerFrameOpen = true;
+		}
+	}
 
 	if (m_impl->renderPassActive && clear.flags == RHI::GfxClear_None)
 	{
@@ -3861,6 +3913,44 @@ bool D3D11Backend::present()
 	endPass();
 	m_impl->resolveMsaaBackbufferIfNeeded();
 
+	if (m_impl->gpuTimerFrameOpen)
+	{
+		auto &cur = m_impl->gpuTimers[m_impl->gpuTimerWriteIdx];
+		if (cur.disjoint && cur.start && cur.end)
+		{
+			m_impl->context->End(cur.end);
+			m_impl->context->End(cur.disjoint);
+			cur.active = true;
+		}
+		m_impl->gpuTimerFrameOpen = false;
+		m_impl->gpuTimerWriteIdx = (m_impl->gpuTimerWriteIdx + 1u) % Impl::kGpuTimerSlots;
+	}
+	for (auto &t : m_impl->gpuTimers)
+	{
+		if (!t.active || !t.disjoint || !t.start || !t.end)
+		{
+			continue;
+		}
+		D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+		const HRESULT hrDj = m_impl->context->GetData(t.disjoint, &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+		if (hrDj == S_OK)
+		{
+			UINT64 t0 = 0u, t1 = 0u;
+			if (!dj.Disjoint && dj.Frequency > 0u &&
+				m_impl->context->GetData(t.start, &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+				m_impl->context->GetData(t.end, &t1, sizeof(t1), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+				t1 > t0)
+			{
+				const double deltaNs = static_cast<double>(t1 - t0) * 1.0e9 / static_cast<double>(dj.Frequency);
+				if (deltaNs > 0.0 && deltaNs < 1.0e10)
+				{
+					m_impl->lastGpuFrameTimeNs = static_cast<uint64_t>(deltaNs);
+				}
+			}
+			t.active = false;
+		}
+	}
+
 	const UINT syncInterval = (m_impl->swapchainDesc.presentInterval > 0u)
 		? (std::min)(m_impl->swapchainDesc.presentInterval, 4u)
 		: 0u;
@@ -3895,6 +3985,11 @@ bool D3D11Backend::present()
 	}
 	m_impl->swapOccluded = false;
 	return true;
+}
+
+uint64_t D3D11Backend::queryLastGpuFrameTimeNs() const
+{
+	return m_impl ? m_impl->lastGpuFrameTimeNs : 0u;
 }
 
 } // namespace D3D11

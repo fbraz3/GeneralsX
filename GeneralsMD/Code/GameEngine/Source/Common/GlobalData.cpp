@@ -36,6 +36,7 @@
 #include "WW3D2/texturefilter.h"
 
 #include "Common/GlobalData.h"
+#include "GraphicsDriver/DynamicResolutionController.h"
 
 #define DEFINE_TERRAIN_LOD_NAMES
 #define DEFINE_TIME_OF_DAY_NAMES
@@ -144,6 +145,10 @@ GlobalData* GlobalData::m_theOriginal = nullptr;
 	// GeneralsX @feature Mr. Meeseeks 16/10/2026 Tactical ground indicator for airborne units (C&C3 style ground ring)
 	{ "AirUnitGroundIndicator",			INI::parseBool,				nullptr,			offsetof( GlobalData, m_airUnitGroundIndicator ) },
 	{ "ShowFPS",						INI::parseBool,				nullptr,			offsetof( GlobalData, m_showFPS ) },
+	{ "DynamicResolutionEnabled",		INI::parseBool,				nullptr,			offsetof( GlobalData, m_dynamicResolutionEnabled ) },
+	{ "DynamicResolutionTargetFPS",		INI::parseInt,				nullptr,			offsetof( GlobalData, m_dynamicResolutionTargetFPS ) },
+	{ "DynamicResolutionMinScale",		INI::parseReal,				nullptr,			offsetof( GlobalData, m_dynamicResolutionMinScale ) },
+	{ "DynamicResolutionMaxScale",		INI::parseReal,				nullptr,			offsetof( GlobalData, m_dynamicResolutionMaxScale ) },
 	{ "UseShadowDecals",						INI::parseBool,				nullptr,			offsetof( GlobalData, m_useShadowDecals ) },
 	{ "TextureReductionFactor",			INI::parseInt,				nullptr,			offsetof( GlobalData, m_textureReductionFactor ) },
 	{ "UseBehindBuildingMarker",		INI::parseBool,				nullptr,			offsetof( GlobalData, m_enableBehindBuildingMarkers ) },
@@ -729,6 +734,10 @@ GlobalData::GlobalData()
 	m_postProcessFXAA = FALSE;
 	m_airUnitGroundIndicator = TRUE;
 	m_showFPS = FALSE;
+	m_dynamicResolutionEnabled = FALSE;
+	m_dynamicResolutionTargetFPS = 60;
+	m_dynamicResolutionMinScale = 0.50f;
+	m_dynamicResolutionMaxScale = 1.00f;
 	m_useShadowDecals = FALSE;
 	m_textureReductionFactor = -1;
 	m_enableBehindBuildingMarkers = TRUE;
@@ -1368,6 +1377,25 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_postProcessFXAA = optionPref.getPostProcessFXAA(TheWritableGlobalData->m_postProcessFXAA);
 	TheWritableGlobalData->m_airUnitGroundIndicator = optionPref.getAirUnitGroundIndicator(TheWritableGlobalData->m_airUnitGroundIndicator);
 	TheWritableGlobalData->m_showFPS = optionPref.getShowFPS(TheWritableGlobalData->m_showFPS);
+	TheWritableGlobalData->m_dynamicResolutionEnabled = optionPref.getDynamicResolutionEnabled(TheWritableGlobalData->m_dynamicResolutionEnabled);
+	TheWritableGlobalData->m_dynamicResolutionTargetFPS = optionPref.getDynamicResolutionTargetFPS(TheWritableGlobalData->m_dynamicResolutionTargetFPS);
+	TheWritableGlobalData->m_dynamicResolutionMinScale = optionPref.getDynamicResolutionMinScale(TheWritableGlobalData->m_dynamicResolutionMinScale);
+	TheWritableGlobalData->m_dynamicResolutionMaxScale = optionPref.getDynamicResolutionMaxScale(TheWritableGlobalData->m_dynamicResolutionMaxScale);
+	{
+		GeneralsX::Graphics::DynamicResolutionConfig drsCfg;
+		drsCfg.enabled = (TheWritableGlobalData->m_dynamicResolutionEnabled != FALSE) && (TheWritableGlobalData->m_headless == FALSE);
+		drsCfg.targetFps = TheWritableGlobalData->m_dynamicResolutionTargetFPS;
+		drsCfg.minScale = TheWritableGlobalData->m_dynamicResolutionMinScale;
+		drsCfg.maxScale = TheWritableGlobalData->m_dynamicResolutionMaxScale;
+		auto &drsCtrl = GeneralsX::Graphics::getDynamicResolutionController();
+		drsCtrl.applyCommandLineOverrides(drsCfg);
+		if (TheWritableGlobalData->m_headless) drsCfg.enabled = false;
+		drsCtrl.configure(drsCfg);
+		TheWritableGlobalData->m_dynamicResolutionEnabled = drsCfg.enabled ? TRUE : FALSE;
+		TheWritableGlobalData->m_dynamicResolutionTargetFPS = drsCfg.targetFps;
+		TheWritableGlobalData->m_dynamicResolutionMinScale = drsCfg.minScale;
+		TheWritableGlobalData->m_dynamicResolutionMaxScale = drsCfg.maxScale;
+	}
 
 	TheWritableGlobalData->m_antiAliasLevel = optionPref.getAntiAliasing();
 	TheWritableGlobalData->m_textureFilteringMode = optionPref.getTextureFilterMode();
