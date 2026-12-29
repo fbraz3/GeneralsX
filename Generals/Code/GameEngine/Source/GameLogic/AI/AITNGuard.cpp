@@ -514,12 +514,6 @@ StateReturnType AITNGuardOuterState::onEnter()
 //--------------------------------------------------------------------------------------
 StateReturnType AITNGuardOuterState::update()
 {
-	// TheSuperHackers @bugfix Cryo 16/12/2026 Do not use the attack state when onEnter did not create one.
-	if (m_attackState == nullptr)
-	{
-		return STATE_SUCCESS;
-	}
-
 	Object *owner = getMachineOwner();
 	if (m_attackState == nullptr)
 	{
