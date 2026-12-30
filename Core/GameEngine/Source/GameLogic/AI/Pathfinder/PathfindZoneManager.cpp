@@ -26,6 +26,55 @@
 
 #include <Utility/algorithm_adapter.h>
 
+namespace
+{
+// GeneralsX @performance 30/12/2026 Min-Root Union-Find helpers for PathfindZoneManager::calculateZones() Phases 1 & 2.
+// Maintains parent[x] <= x and findRoot(x) == min(equivalence class of x) for all valid in-range zone IDs,
+// eliminating the O(N)-per-merge full-array scans of ZoneBlock::resolveZones with path compression (O(log N) amortized).
+static inline Int dsuFindMinRoot(zoneStorageType* parent, Int x, Int limit)
+{
+	DEBUG_ASSERTCRASH(x >= 0 && x < limit, ("Pathfind zone ID out of bounds (%d >= %d).", x, limit));
+	Int root = x;
+	while (parent[root] != root) {
+		root = parent[root];
+		DEBUG_ASSERTCRASH(root >= 0 && root < limit, ("Pathfind zone parent out of bounds (%d >= %d).", root, limit));
+	}
+	while (parent[x] != root) {
+		Int next = parent[x];
+		parent[x] = static_cast<zoneStorageType>(root);
+		x = next;
+	}
+	return root;
+}
+
+static inline void dsuUnionMinRoot(zoneStorageType* parent, Int a, Int b, Int limit)
+{
+	DEBUG_ASSERTCRASH(a > 0 && b > 0 && a < limit && b < limit, ("Bad resolve zones (%d, %d; limit %d).", a, b, limit));
+	Int ra = dsuFindMinRoot(parent, a, limit);
+	Int rb = dsuFindMinRoot(parent, b, limit);
+	if (ra != rb) {
+		if (ra < rb) {
+			parent[rb] = static_cast<zoneStorageType>(ra);
+		} else {
+			parent[ra] = static_cast<zoneStorageType>(rb);
+		}
+	}
+}
+
+static inline void dsuApplyZone(PathfindCell& targetCell, const PathfindCell& sourceCell, zoneStorageType* parent, Int limit)
+{
+	const Int srcZone = sourceCell.getZone();
+	DEBUG_ASSERTCRASH(srcZone > 0 && srcZone < limit, ("Unset or out-of-range source zone (%d; limit %d).", srcZone, limit));
+	Int srcRoot = dsuFindMinRoot(parent, srcZone, limit);
+	Int tgtZone = targetCell.getZone();
+	if (tgtZone == 0) {
+		targetCell.setZone(srcRoot);
+		return;
+	}
+	dsuUnionMinRoot(parent, srcRoot, tgtZone, limit);
+}
+} // namespace
+
 PathfindZoneManager::PathfindZoneManager() : m_maxZone(0),
 m_nextFrameToCalculateZones(0),
 m_groundCliffZones(nullptr),
@@ -202,12 +251,12 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 					if (i>bounds.lo.x) {
 						if (map[i][j].getType() == map[i-1][j].getType()) {
-							ZoneBlock::applyZone(map[i][j], map[i-1][j], zoneEquivalency, m_maxZone);
+							dsuApplyZone(map[i][j], map[i-1][j], zoneEquivalency, m_maxZone);
 						}
 					}
 					if (j>bounds.lo.y) {
 						if (map[i][j].getType() == map[i][j-1].getType()) {
-							ZoneBlock::applyZone(map[i][j], map[i][j - 1], zoneEquivalency, m_maxZone);
+							dsuApplyZone(map[i][j], map[i][j - 1], zoneEquivalency, m_maxZone);
 						}
 					}
 					if (cell->getZone()==0) {
@@ -230,6 +279,11 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	}
 
 	Int totalZones = m_maxZone;
+
+	// GeneralsX @performance 30/12/2026 Flatten DSU forest in ascending order so zoneEquivalency[i] == min(class of i).
+	for (i = 1; i < totalZones; i++) {
+		zoneEquivalency[i] = zoneEquivalency[zoneEquivalency[i]];
+	}
 
 	// Collapse the zones into a 1,2,3... sequence, removing collapsed zones.
 	m_maxZone = 1;
@@ -312,7 +366,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 			if ( (r_thisCell.getConnectLayer() > LAYER_GROUND) &&
 				(r_thisCell.getType() == PathfindCell::CELL_CLEAR) ) {
 				PathfindLayer *layer = layers + r_thisCell.getConnectLayer();
-				ZoneBlock::resolveZones(r_thisCell.getZone(), layer->getZone(), m_hierarchicalZones, m_maxZone);
+				dsuUnionMinRoot(m_hierarchicalZones, r_thisCell.getZone(), layer->getZone(), m_maxZone);
 			}
 
 			if ( i > globalBounds.lo.x && r_thisCell.getZone() != map[i-1][j].getZone() ) {
@@ -320,47 +374,47 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 #if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
 				if (r_thisCell.getType() == r_leftCell.getType()) {
-					ZoneBlock::applyZone(r_thisCell, r_leftCell, m_hierarchicalZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_leftCell, m_hierarchicalZones, m_maxZone);
 				}
 				if (PathfindCell::waterGround(r_thisCell, r_leftCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_leftCell, m_groundWaterZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_leftCell, m_groundWaterZones, m_maxZone);
 				}
 				if (PathfindCell::groundRubble(r_thisCell, r_leftCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_leftCell, m_groundRubbleZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_leftCell, m_groundRubbleZones, m_maxZone);
 				}
 				if (PathfindCell::groundCliff(r_thisCell, r_leftCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_leftCell, m_groundCliffZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_leftCell, m_groundCliffZones, m_maxZone);
 				}
 				if (PathfindCell::terrain(r_thisCell, r_leftCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_leftCell, m_terrainZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_leftCell, m_terrainZones, m_maxZone);
 				}
 				if (PathfindCell::crusherGround(r_thisCell, r_leftCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_leftCell, m_crusherZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_leftCell, m_crusherZones, m_maxZone);
 				}
 #else
 				//if this is true, skip all the ones below
 				if (r_thisCell.getType() == r_leftCell.getType())
-					ZoneBlock::applyZone(r_thisCell, r_leftCell, m_hierarchicalZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_leftCell, m_hierarchicalZones, m_maxZone);
 				else {
 					Bool notTerrainOrCrusher = TRUE; // if this is false, skip the if-else-ladder below
 
 					if (PathfindCell::terrain(r_thisCell, r_leftCell)) {
-						ZoneBlock::applyZone(r_thisCell, r_leftCell, m_terrainZones, m_maxZone);
+						dsuApplyZone(r_thisCell, r_leftCell, m_terrainZones, m_maxZone);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if (PathfindCell::crusherGround(r_thisCell, r_leftCell)) {
-						ZoneBlock::applyZone(r_thisCell, r_leftCell, m_crusherZones, m_maxZone);
+						dsuApplyZone(r_thisCell, r_leftCell, m_crusherZones, m_maxZone);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if ( notTerrainOrCrusher ) {
 						if (PathfindCell::waterGround(r_thisCell, r_leftCell))
-							ZoneBlock::applyZone(r_thisCell, r_leftCell, m_groundWaterZones, m_maxZone);
+							dsuApplyZone(r_thisCell, r_leftCell, m_groundWaterZones, m_maxZone);
 						else if (PathfindCell::groundRubble(r_thisCell, r_leftCell))
-							ZoneBlock::applyZone(r_thisCell, r_leftCell, m_groundRubbleZones, m_maxZone);
+							dsuApplyZone(r_thisCell, r_leftCell, m_groundRubbleZones, m_maxZone);
 						else if (PathfindCell::groundCliff(r_thisCell, r_leftCell))
-							ZoneBlock::applyZone(r_thisCell, r_leftCell, m_groundCliffZones, m_maxZone);
+							dsuApplyZone(r_thisCell, r_leftCell, m_groundCliffZones, m_maxZone);
 					}
 
 				}
@@ -373,47 +427,47 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 #if RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING
 				if (r_thisCell.getType() == r_topCell.getType()) {
-					ZoneBlock::applyZone(r_thisCell, r_topCell, m_hierarchicalZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_topCell, m_hierarchicalZones, m_maxZone);
 				}
 				if (PathfindCell::waterGround(r_thisCell, r_topCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_topCell, m_groundWaterZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_topCell, m_groundWaterZones, m_maxZone);
 				}
 				if (PathfindCell::groundRubble(r_thisCell, r_topCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_topCell, m_groundRubbleZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_topCell, m_groundRubbleZones, m_maxZone);
 				}
 				if (PathfindCell::groundCliff(r_thisCell, r_topCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_topCell, m_groundCliffZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_topCell, m_groundCliffZones, m_maxZone);
 				}
 				if (PathfindCell::terrain(r_thisCell, r_topCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_topCell, m_terrainZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_topCell, m_terrainZones, m_maxZone);
 				}
 				if (PathfindCell::crusherGround(r_thisCell, r_topCell)) {
-					ZoneBlock::applyZone(r_thisCell, r_topCell, m_crusherZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_topCell, m_crusherZones, m_maxZone);
 				}
 #else
 				//if this is true, skip all the ones below
 				if (r_thisCell.getType() == r_topCell.getType())
-					ZoneBlock::applyZone(r_thisCell, r_topCell, m_hierarchicalZones, m_maxZone);
+					dsuApplyZone(r_thisCell, r_topCell, m_hierarchicalZones, m_maxZone);
 				else {
 					Bool notTerrainOrCrusher = TRUE; // if this is false, skip the if-else-ladder below
 
 					if (PathfindCell::terrain(r_thisCell, r_topCell)) {
-						ZoneBlock::applyZone(r_thisCell, r_topCell, m_terrainZones, m_maxZone);
+						dsuApplyZone(r_thisCell, r_topCell, m_terrainZones, m_maxZone);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if (PathfindCell::crusherGround(r_thisCell, r_topCell)) {
-						ZoneBlock::applyZone(r_thisCell, r_topCell, m_crusherZones, m_maxZone);
+						dsuApplyZone(r_thisCell, r_topCell, m_crusherZones, m_maxZone);
 						notTerrainOrCrusher = FALSE;
 					}
 
 					if (notTerrainOrCrusher) {
 						if (PathfindCell::waterGround(r_thisCell, r_topCell))
-							ZoneBlock::applyZone(r_thisCell, r_topCell, m_groundWaterZones, m_maxZone);
+							dsuApplyZone(r_thisCell, r_topCell, m_groundWaterZones, m_maxZone);
 						else if (PathfindCell::groundRubble(r_thisCell, r_topCell))
-							ZoneBlock::applyZone(r_thisCell, r_topCell, m_groundRubbleZones, m_maxZone);
+							dsuApplyZone(r_thisCell, r_topCell, m_groundRubbleZones, m_maxZone);
 						else if (PathfindCell::groundCliff(r_thisCell, r_topCell))
-							ZoneBlock::applyZone(r_thisCell, r_topCell, m_groundCliffZones, m_maxZone);
+							dsuApplyZone(r_thisCell, r_topCell, m_groundCliffZones, m_maxZone);
 					}
 
 				}
@@ -424,10 +478,14 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 		}
 	}
 
-	//FLATTEN HIERARCHICAL ZONES
+	// GeneralsX @performance 30/12/2026 Flatten all 6 DSU forests in O(m_maxZone) so every array matches retail Phase 2.
 	for (i=1; i<m_maxZone; i++) {
-		Int zone = m_hierarchicalZones[i];
-		m_hierarchicalZones[i] = m_hierarchicalZones[zone];
+		m_hierarchicalZones[i] = m_hierarchicalZones[m_hierarchicalZones[i]];
+		m_groundCliffZones[i]  = m_groundCliffZones[m_groundCliffZones[i]];
+		m_groundWaterZones[i]  = m_groundWaterZones[m_groundWaterZones[i]];
+		m_groundRubbleZones[i] = m_groundRubbleZones[m_groundRubbleZones[i]];
+		m_terrainZones[i]      = m_terrainZones[m_terrainZones[i]];
+		m_crusherZones[i]      = m_crusherZones[m_crusherZones[i]];
 	}
 
 	//THIS BLOCK IS 20%

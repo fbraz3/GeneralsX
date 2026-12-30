@@ -264,6 +264,11 @@ void __fastcall ZoneBlock::resolveZones(Int srcZone, Int targetZone, zoneStorage
 		finalZone = zoneEquivalency[srcZone];
 	}
 	DEBUG_ASSERTCRASH(finalZone < sizeOfZE, ("Bad resolve zones	."));
+	// GeneralsX @performance 30/12/2026 Skip O(N) no-op scan when both already-resolved endpoints equal finalZone.
+	if (srcZone == finalZone && targetZone == finalZone)
+	{
+		return;
+	}
 	for (i = 0; i < sizeOfZE; i++)
 	{
 		zoneStorageType ze = zoneEquivalency[i];
@@ -297,24 +302,6 @@ void ZoneBlock::flattenZones(zoneStorageType* zoneArray, zoneStorageType* zoneHi
 		}
 	}
 #endif
-}
-
-void ZoneBlock::applyZone(PathfindCell& targetCell, const PathfindCell& sourceCell, zoneStorageType* zoneEquivalency, Int sizeOfZE)
-{
-	DEBUG_ASSERTCRASH(sourceCell.getZone() != 0, ("Unset source zone."));
-	Int srcZone = zoneEquivalency[sourceCell.getZone()];
-	Int targetZone = zoneEquivalency[targetCell.getZone()];
-
-	if (targetZone == 0)
-	{
-		targetCell.setZone(srcZone);
-		return;
-	}
-	if (targetZone == srcZone)
-	{
-		return;    // already match.
-	}
-	resolveZones(srcZone, targetZone, zoneEquivalency, sizeOfZE);
 }
 
 void ZoneBlock::applyBlockZone(PathfindCell& targetCell, const PathfindCell& sourceCell, zoneStorageType* zoneEquivalency, Int firstZone, Int sizeOfZE)
