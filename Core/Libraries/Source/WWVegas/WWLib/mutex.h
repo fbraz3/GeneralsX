@@ -22,6 +22,12 @@
 #include "thread.h"
 #include <Utility/atomic_adapter.h>
 
+// GeneralsX @build bulle21 30/12/2026 std::atomic_flag::wait / notify_one need macOS 11. Yield instead on Catalina builds.
+#if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 110000
+#include <sched.h>
+#define WWLIB_NO_ATOMIC_WAIT 1
+#endif
+
 // Always use mutex or critical section when accessing the same data from multiple threads!
 
 // ----------------------------------------------------------------------------
@@ -137,6 +143,8 @@ public:
 			{
 #if defined(_MSC_VER) && _MSC_VER < 1300
 				ThreadClass::Switch_Thread();
+#elif defined(WWLIB_NO_ATOMIC_WAIT)
+				sched_yield();
 #else
 				cs.Flag.wait(true, std::memory_order_relaxed);
 #endif
@@ -146,7 +154,7 @@ public:
 		void unlock()
 		{
 			cs.Flag.clear(std::memory_order_release);
-#if !(defined(_MSC_VER) && _MSC_VER < 1300)
+#if !(defined(_MSC_VER) && _MSC_VER < 1300) && !defined(WWLIB_NO_ATOMIC_WAIT)
 			cs.Flag.notify_one();
 #endif
 		}
