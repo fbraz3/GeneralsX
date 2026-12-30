@@ -264,7 +264,7 @@ void __fastcall ZoneBlock::resolveZones(Int srcZone, Int targetZone, zoneStorage
 		finalZone = zoneEquivalency[srcZone];
 	}
 	DEBUG_ASSERTCRASH(finalZone < sizeOfZE, ("Bad resolve zones	."));
-	// GeneralsX @performance 30/12/2026 Skip O(N) no-op scan when both already-resolved endpoints equal finalZone.
+	// GeneralsX @performance Polsemaker 30/12/2026 Skip O(N) no-op scan when both already-resolved endpoints equal finalZone.
 	if (srcZone == finalZone && targetZone == finalZone)
 	{
 		return;

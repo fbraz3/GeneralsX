@@ -28,7 +28,7 @@
 
 namespace
 {
-// GeneralsX @performance 30/12/2026 Min-Root Union-Find helpers for PathfindZoneManager::calculateZones() Phases 1 & 2.
+// GeneralsX @performance Polsemaker 30/12/2026 Min-Root Union-Find helpers for PathfindZoneManager::calculateZones() Phases 1 & 2.
 // Maintains parent[x] <= x and findRoot(x) == min(equivalence class of x) for all valid in-range zone IDs,
 // eliminating the O(N)-per-merge full-array scans of ZoneBlock::resolveZones with path compression (O(log N) amortized).
 static inline Int dsuFindMinRoot(zoneStorageType* parent, Int x, Int limit)
@@ -280,7 +280,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 	Int totalZones = m_maxZone;
 
-	// GeneralsX @performance 30/12/2026 Flatten DSU forest in ascending order so zoneEquivalency[i] == min(class of i).
+	// GeneralsX @performance Polsemaker 30/12/2026 Flatten DSU forest in ascending order so zoneEquivalency[i] == min(class of i).
 	for (i = 1; i < totalZones; i++) {
 		zoneEquivalency[i] = zoneEquivalency[zoneEquivalency[i]];
 	}
@@ -478,7 +478,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 		}
 	}
 
-	// GeneralsX @performance 30/12/2026 Flatten all 6 DSU forests in O(m_maxZone) so every array matches retail Phase 2.
+	// GeneralsX @performance Polsemaker 30/12/2026 Flatten all 6 DSU forests in O(m_maxZone) so every array matches retail Phase 2.
 	for (i=1; i<m_maxZone; i++) {
 		m_hierarchicalZones[i] = m_hierarchicalZones[m_hierarchicalZones[i]];
 		m_groundCliffZones[i]  = m_groundCliffZones[m_groundCliffZones[i]];
