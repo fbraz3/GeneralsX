@@ -412,8 +412,9 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 #endif
 // TheSuperHackers @todo Enable CRC checks!
 #if !RTS_ZEROHOUR
-			if (msg->GameToJoin.iniCRC != TheGlobalData->m_iniCRC ||
-					msg->GameToJoin.exeCRC != TheGlobalData->m_exeCRC)
+			// GeneralsX @bugfix bulle21 30/12/2026 Do not compare exeCRC: it hashes the executable file, so it always differs
+			// between platforms and blocked every cross-platform LAN game. iniCRC still rejects different game data.
+			if (msg->GameToJoin.iniCRC != TheGlobalData->m_iniCRC)
 			{
 				DEBUG_LOG(("LANAPI::handleRequestJoin - join denied because of CRC mismatch. CRCs are them/us INI:%X/%X exe:%X/%X",
 					msg->GameToJoin.iniCRC, TheGlobalData->m_iniCRC,
