@@ -132,8 +132,15 @@ static bool chunkDataFits(const RIFFChunk* chunk, const char* end)
 	return (size_t)(end - (const char*)&chunk->type) >= chunk->size;
 }
 
-static RIFFChunk* getNextChunk(RIFFChunk* chunk)
+// Returns NULL if the chunk does not fit in the file. A damaged size could otherwise wrap around on
+// 32-bit builds and lead back to the same chunk.
+static RIFFChunk* getNextChunk(RIFFChunk* chunk, const char* end)
 {
+	if (!chunkDataFits(chunk, end))
+	{
+		return NULL;
+	}
+
 	return (RIFFChunk*)((char*)chunk + sizeof(RIFFChunk) + chunk->size - 4);
 }
 
@@ -212,6 +219,7 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 		return NULL;
 	}
 
+	// GeneralsX @bugfix fadi-labib 28/12/2026 Reject or skip chunks that do not lie inside the file.
 	const char* file_end = file_buffer + size;
 	RIFFChunk *riff_header = (RIFFChunk*)file_buffer;
 	if (!chunkHeaderFits(riff_header, file_end) || riff_header->id != riff_id)
@@ -291,7 +299,7 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 					break;
 				}
 
-				frame = getNextChunk(frame);
+				frame = getNextChunk(frame, file_end);
 			}
 
 			if (frame_index > 0)
@@ -344,7 +352,7 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 		{
 			DEBUG_LOG(("SDL3Mouse::loadCursorFromFile: Unhandled chunk"));
 		}
-		chunk = getNextChunk(chunk);
+		chunk = getNextChunk(chunk, file_end);
 	}
 
 #ifdef _DEBUG
