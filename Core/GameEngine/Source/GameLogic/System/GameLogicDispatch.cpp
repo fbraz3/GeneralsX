@@ -1176,7 +1176,15 @@ bool GameLogic::onEnableRetaliationMode(MAYBE_UNUSED GameMessage *msg)
 	}
 #else
 	// TheSuperHackers @fix stephanmeesters 08/03/2026 Ensure that players can only set their own retaliation mode.
-	const Bool enableRetaliation = msg->getArgument( 0 )->boolean;
+	// GeneralsX @bugfix Polsemaker 30/12/2026 Handle 2-argument retail 1.04 replays (Int playerIndex, Bool enable)
+	// as well as 1-argument recordings (Bool enable) to avoid reading playerIndex as an invalid Bool value (UB).
+	if( !msgPlayer )
+		return true;
+	const Int argCount = static_cast<Int>(msg->getArgumentCount());
+	const Int enableArg = (argCount >= 2 && msg->getArgumentDataType( 0 ) == ARGUMENTDATATYPE_INTEGER) ? 1 : 0;
+	if( enableArg >= argCount || msg->getArgumentDataType( enableArg ) != ARGUMENTDATATYPE_BOOLEAN )
+		return true;
+	const Bool enableRetaliation = msg->getArgument( enableArg )->boolean;
 	msgPlayer->setLogicalRetaliationModeEnabled( enableRetaliation );
 #endif
 
