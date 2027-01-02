@@ -12,11 +12,11 @@
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/networkutil.h"
 
-TEST(FixedSimulationProfile, StockAndExperimentalFilesUseDifferentClocks)
+TEST(FixedSimulationProfile, SaveAndReplayFormatsIdentifyTheirRates)
 {
 	using namespace SimulationFileProfile;
 	ASSERT_EQ(6, signatureLength);
-	// GeneralsX @feature Captain97r 12/12/2026 Both builds write the same formats for a given offline rate.
+	// GeneralsX @feature Captain97r 02/01/2027 Each rate retains its original file format.
 	for (int rate : {30, 60})
 	{
 		EXPECT_EQ(rate, replayRate(replaySignatureForRate(rate), signatureLength));
@@ -94,7 +94,7 @@ TEST(FixedSimulationProfile, ScratchMapCleanupFollowsTheLoadedFile)
 		EXPECT_STRNE(first.str(), second.str());
 		EXPECT_EQ(std::filesystem::path(first.str()).filename(), "same.map");
 		EXPECT_EQ(std::filesystem::path(second.str()).filename(), "same.map");
-		prepareSimulationRateForGame(DefaultSimulationRate == 30 ? 60 : 30);
+		prepareSimulationRateForGame(60);
 		a.clear();
 		prepareSimulationRateForGame(DefaultSimulationRate);
 		EXPECT_FALSE(std::filesystem::exists(first.str()));
@@ -186,6 +186,7 @@ TEST(FixedSimulationProfile, NetworkTimingFollowsTheRoomBeforeMapLoad)
 		EXPECT_EQ((MAX_FRAMES_AHEAD + 1) * 2, FRAME_DATA_LENGTH);
 		EXPECT_EQ(MAX_FRAMES_AHEAD / 2 + 1, FRAMES_TO_KEEP);
 		EXPECT_EQ(rate, clampNetworkFrameRate(144, 30));
+		EXPECT_EQ(rate == 30 ? 20 : 60, clampNetworkFrameRate(144, 20));
 		EXPECT_EQ(MIN_LOGIC_FRAMES, clampNetworkFrameRate(1, 120));
 #if defined(DEBUG_CRC) && !RETAIL_COMPATIBLE_NETWORKING
 		EXPECT_EQ(1, networkCRCIntervalForRate(rate));
@@ -199,18 +200,30 @@ TEST(FixedSimulationProfile, NetworkTimingFollowsTheRoomBeforeMapLoad)
 		EXPECT_EQ(shellRate, getSimulationRate());
 	}
 	prepareSimulationRateForGame(DefaultSimulationRate);
+}
+
+// GeneralsX @feature Captain97r 02/01/2027 The network defaults to 30 Hz even after a 60 Hz game.
+TEST(FixedSimulationProfile, NetworkDefaultsToThirtyAfterSixtyHz)
+{
+	ASSERT_EQ(nullptr, TheNetwork);
+	prepareSimulationRateForGame(60);
 	TheNetwork = NetworkInterface::createNetwork();
-	EXPECT_EQ(DefaultSimulationRate, TheNetwork->getNativeSimulationRate());
+	EXPECT_EQ(30, getNetworkSimulationRate());
+	EXPECT_EQ(100, GameInfo::defaultCRCInterval);
+	EXPECT_EQ(30, clampNetworkFrameRate(144, 60));
+	EXPECT_EQ(128, MAX_FRAMES_AHEAD);
+	EXPECT_EQ(60, getSimulationRate());
 	delete TheNetwork;
 	TheNetwork = nullptr;
 	for (Int rate : {0, 45, -1})
 	{
 		TheNetwork = NetworkInterface::createNetwork(rate);
-		EXPECT_EQ(DefaultSimulationRate, TheNetwork->getNativeSimulationRate());
-		EXPECT_EQ(128 * DefaultSimulationRate / BaseFps, MAX_FRAMES_AHEAD);
+		EXPECT_EQ(30, TheNetwork->getNativeSimulationRate());
+		EXPECT_EQ(128, MAX_FRAMES_AHEAD);
 		delete TheNetwork;
 		TheNetwork = nullptr;
 	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
 }
 
 TEST(FixedSimulationProfile, NetworkNegotiationRespectsTheEffectiveRenderCap)
@@ -221,7 +234,7 @@ TEST(FixedSimulationProfile, NetworkNegotiationRespectsTheEffectiveRenderCap)
 		EXPECT_EQ(LOGICFRAMES_PER_SECOND, clampNetworkFrameRate(144, storedCap));
 		EXPECT_EQ(20, clampNetworkFrameRate(20, storedCap));
 	}
-	EXPECT_EQ(LOGICFRAMES_PER_SECOND == BaseFps ? 20 : 60, clampNetworkFrameRate(144, 20));
+	EXPECT_EQ(20, clampNetworkFrameRate(144, 20));
 }
 
 // GeneralsX @feature Captain97r 12/12/2026 Both LAN wire formats are available regardless of the initial clock.

@@ -471,10 +471,12 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 			// TheSuperHackers @bugfix slurmlord 18/09/2025 need to validate the name of the connecting player before
 			// allowing them to join to prevent messing up the format of game state string. Commas, colons, semicolons etc.
 			// should not be in a player name. It should also not consist of only space characters.
+			UnicodeString joiningName;
 			if (canJoin)
 			{
 				// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-				if (ContainsInvalidChars(GetWindowsWideCharAsWchar(msg->name)) || !ContainsAnyReadableChars(GetWindowsWideCharAsWchar(msg->name)))
+				joiningName = GetWindowsWideCharAsWchar(msg->name);
+				if (ContainsInvalidChars(joiningName.str()) || !ContainsAnyReadableChars(joiningName.str()))
 				{
 					// Just deny with a duplicate name reason, for backwards compatibility with retail
 					reply.messageType = LANMessage::MSG_JOIN_DENY;
@@ -493,12 +495,13 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 			for (player = 0; canJoin && player<MAX_SLOTS; ++player)
 			{
 				LANGameSlot *slot = m_currentGame->getLANSlot(player);
-				// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-				if (slot->isHuman() && slot->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0)
+				// GeneralsX @bugfix Captain97r 02/01/2027 Match chat's case-insensitive slot lookup, but require an exact name for retries.
+				if (slot->isUser(joiningName))
 				{
 					// GeneralsX @bugfix fbraz3 22/12/2026 Treat a repeated join request from an already accepted player
 					// (same IP, name, and serial) as idempotent and resend MSG_JOIN_ACCEPT instead of RET_DUPLICATE_NAME.
-					if (player > 0 && slot->getIP() == senderIP && slot->getSerial().compare(msg->GameToJoin.serial) == 0)
+					if (player > 0 && slot->getIP() == senderIP && slot->getName().compare(joiningName) == 0 &&
+						slot->getSerial().compare(msg->GameToJoin.serial) == 0)
 					{
 						reply.messageType = LANMessage::MSG_JOIN_ACCEPT;
 						CopyWcharToWindowsWideChar(reply.GameJoined.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameJoined.gameName) - 1);
@@ -571,8 +574,7 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 					reply.GameJoined.playerIP = senderIP;
 
 					LANGameSlot newSlot;
-					// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-					newSlot.setState(SLOT_PLAYER, UnicodeString(GetWindowsWideCharAsWchar(msg->name)));
+					newSlot.setState(SLOT_PLAYER, joiningName);
 					newSlot.setIP(senderIP);
 					newSlot.setPort(NETWORK_BASE_PORT_NUMBER);
 					newSlot.setLastHeard(timeGetTime());
@@ -582,8 +584,7 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Int simul
 					/* 					fprintf(stderr, "[LAN86] handleRequestJoin accept sender=%d.%d.%d.%d slot=%d responseIP=%d.%d.%d.%d game=%ls\n",
 						PRINTF_IP_AS_4_INTS(senderIP), player, PRINTF_IP_AS_4_INTS(responseIP), m_currentGame->getName().str()); */
 
-					// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-					OnPlayerJoin(player, UnicodeString(GetWindowsWideCharAsWchar(msg->name)));
+					OnPlayerJoin(player, joiningName);
 
 					break;
 				}

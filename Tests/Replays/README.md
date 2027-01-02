@@ -2,7 +2,7 @@
 
 `linux_60hz_tournament_desert.rep` records a 739-tick Zero Hour skirmish on Tournament Desert. It was recorded on Linux x86-64 with the `GX60Z4` replay signature. At frame 89 the player orders a construction dozer to move. The recording uses Zero Hour 1.04 assets with INI checksum `0xDDF31B10` and map checksum `0x15F63DEA`.
 
-Launch either Zero Hour build from a working game installation. On Windows, place the executable alongside the game assets before running it. Pass the absolute path to the fixture.
+Launch Zero Hour from a working game installation. On Windows, place the executable alongside the game assets before running it. Pass the absolute path to the fixture.
 
 ```sh
 ./GeneralsXZH -headless -replay /path/to/Tests/Replays/linux_60hz_tournament_desert.rep
@@ -32,4 +32,4 @@ retail assets, run the three recordings sequentially in one process.
 
 Expect exit code 0, seven verified comparisons at 30 Hz, three at 60 Hz, then
 seven at 30 Hz. The 30 Hz recording first compares frame 100 (`0x720B3D1D`).
-Both CMake configurations should produce the same results.
+Changing the simulation rate in Gameplay should leave these results unchanged.

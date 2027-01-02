@@ -9,6 +9,7 @@
 #include "Common/GlobalData.h"
 #include "Common/MultiplayerSettings.h"
 #include "Common/PlayerTemplate.h"
+#include "Common/Recorder.h"
 #include "GameClient/MapUtil.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
@@ -78,6 +79,25 @@ public:
 
 constexpr UnsignedInt hostIP = 0xc0000201, guestIP = 0xc0000202, legacyIP = 0xc0000203;
 
+// GeneralsX @bugfix Captain97r 02/01/2027 Replay and lobby options share the same player list format.
+TEST_F(LANSimulationRate, PlayerNameDelimitersOnlyChangeInSerializedOptions)
+{
+	ReplayGameInfo room, parsed;
+	room.setMap("Maps\\Test\\Test.map");
+	room.getSlot(0)->setState(SLOT_PLAYER, L"A,B", hostIP);
+	room.getSlot(1)->setState(SLOT_PLAYER, L"\u03a9:1;2", guestIP);
+	for (Int i = 2; i < MAX_SLOTS; ++i)
+		room.getSlot(i)->setState(SLOT_MAVERICK_AI);
+
+	const AsciiString options = GameInfoToAsciiString(&room);
+	EXPECT_STREQ(L"A,B", room.getSlot(0)->getName().str());
+	EXPECT_STREQ(L"\u03a9:1;2", room.getSlot(1)->getName().str());
+	ASSERT_TRUE(ParseAsciiStringToGameInfo(&parsed, options));
+	EXPECT_STREQ(L"A_B", parsed.getSlot(0)->getName().str());
+	EXPECT_STREQ(L"\u03a9_1_2", parsed.getSlot(1)->getName().str());
+	EXPECT_EQ(guestIP, parsed.getSlot(1)->getIP());
+}
+
 // An open slot normally fetches its label from the running game's localization service.
 struct OpenTestSlot : LANGameSlot
 {
@@ -91,7 +111,8 @@ public:
 	Int optionUpdates = 0;
 	Bool ready = false;
 	ReturnType result = RET_UNKNOWN;
-	LobbyPeer(UnsignedInt ip, Int rate)
+	// GeneralsX @bugfix Captain97r 02/01/2027 Also allow tests to create a room through the host API.
+	explicit LobbyPeer(UnsignedInt ip)
 	{
 		TheLAN = this;
 		delete m_transport;
@@ -100,6 +121,9 @@ public:
 		m_localIP = ip;
 		m_name = ip == hostIP ? L"HostPlayer01" : L"GuestPlayer1";
 		ResetGameStartTimer();
+	}
+	LobbyPeer(UnsignedInt ip, Int rate) : LobbyPeer(ip)
+	{
 		addGame(new LANGameInfo);
 		m_games->enterGame();
 		m_games->setLastHeard(timeGetTime());
@@ -130,6 +154,8 @@ public:
 	UnsignedInt announcementTarget() const { return static_cast<LobbyTransport *>(m_transport)->announcementTarget; }
 	UnsignedInt source(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->sources[type]; }
 	LANMessage sent(LANMessage::Type type) const { return static_cast<LobbyTransport *>(m_transport)->packets[type]; }
+	void OnNameChange(UnsignedInt, UnicodeString) override {}
+	void OnGameCreate(ReturnType ret) override { result = ret; }
 	void OnGameJoin(ReturnType ret, LANGameInfo *) override { result = ret; }
 	void OnPlayerJoin(Int, UnicodeString) override {}
 	void OnGameList(LANGameInfo *) override {}
@@ -300,6 +326,34 @@ LANMessage legacyJoin()
 	return join;
 }
 
+// GeneralsX @bugfix Captain97r 02/01/2027 A host name from preferences must not alias a guest in the advertised roster.
+TEST_F(LANSimulationRate, HostUsesTheAdvertisedNameForChatAndJoinChecks)
+{
+	LobbyPeer host(hostIP);
+	host.RequestSetName(L"A,B");
+	host.RequestGameCreate(L"", false);
+	ASSERT_EQ(LANAPI::RET_OK, host.result);
+	LANGameInfo *room = host.GetMyGame();
+	ASSERT_NE(nullptr, room);
+	room->setSimulationRate(30);
+	room->setSlot(1, OpenTestSlot());
+	EXPECT_STREQ(L"A_B", host.GetMyName().str());
+	EXPECT_EQ(0, room->getSlotNum(host.GetMyName()));
+
+	for (const WideChar *name : {L"A_B", L"a_b", L"C,D"})
+	{
+		LANMessage join = legacyJoin();
+		CopyWcharToWindowsWideChar(join.name, name, g_lanPlayerNameLength);
+		host.receive(join, guestIP);
+		const LANMessage reply = host.sent(LANMessage::MSG_JOIN_DENY);
+		ASSERT_EQ(LANMessage::MSG_JOIN_DENY, reply.messageType);
+		const LANAPI::ReturnType reason = reply.GameNotJoined.reason;
+		EXPECT_EQ(LANAPI::RET_DUPLICATE_NAME, reason);
+	}
+	host.receive(legacyJoin(), guestIP);
+	EXPECT_EQ(1, room->getSlotNum(L"GuestPlayer2"));
+}
+
 // GeneralsX @bugfix Captain97r 27/12/2026 Recover a lost approval without allocating another slot or resetting readiness.
 TEST_F(LANSimulationRate, RepeatJoinCompletesAfterAnotherGuestLowersTheRate)
 {
@@ -384,6 +438,9 @@ TEST_F(LANSimulationRate, RetryAfterFallbackRequiresTheSameRoomAndPlayer)
 	reject(other, guestIP);
 	other = join;
 	other.name[0] = 'X';
+	reject(other, guestIP);
+	// GeneralsX @bugfix Captain97r 02/01/2027 Only the original capitalization of GuestPlayer1 identifies a retry.
+	other.name[0] = 'g';
 	reject(other, guestIP);
 	room->setSlot(1, OpenTestSlot());
 	reject(join, guestIP);

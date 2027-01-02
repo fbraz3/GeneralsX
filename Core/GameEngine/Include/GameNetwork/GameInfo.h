@@ -280,6 +280,8 @@ UnsignedShort GameInfo::getSuperweaponRestriction() const { return m_superweapon
 Bool        GameInfo::oldFactionsOnly() const           { return m_oldFactionsOnly; }
 void        GameInfo::setOldFactionsOnly( Bool oldFactionsOnly ) { m_oldFactionsOnly = oldFactionsOnly; }
 
+// GeneralsX @bugfix Captain97r 02/01/2027 Share the player name used in game options with LAN hosts.
+UnicodeString GetGameOptionsPlayerName(const UnicodeString &name);
 AsciiString GameInfoToAsciiString( const GameInfo *game );
 Bool ParseAsciiStringToGameInfo( GameInfo *game, AsciiString options, Int simulationRate = DefaultSimulationRate );
 
