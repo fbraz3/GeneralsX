@@ -68,7 +68,7 @@ extern NGMPGame* TheNGMPGame;
 
 constexpr const UnsignedInt replayBufferBytes = 8192;
 
-// GeneralsX @feature Captain97r 26/11/2026 Use the build-specific replay signature, storage directory, and CRC interval for its simulation clock.
+// GeneralsX @feature Captain97r 02/01/2027 Use the replay signature, storage directory and CRC interval for the session clock.
 // GeneralsX @feature Captain97r 12/12/2026 Zero requests the current world's interval. Explicit command-line intervals remain in ticks.
 Int REPLAY_CRC_INTERVAL = 0;
 
@@ -506,8 +506,8 @@ void RecorderClass::updateRecord()
 				maxFPS = msg->getArgument(3)->integer;
 
 			// GeneralsX @bugfix Captain97r 20/12/2026 Dispatch uses this rate even when the replay cannot be opened.
-			// GeneralsX @feature Captain97r 12/12/2026 LAN replay headers and directories follow the host clock.
-			m_recordingSimulationRate = originalGameMode == GAME_LAN
+			// GeneralsX @feature Captain97r 02/01/2027 Multiplayer recordings follow the network simulation rate.
+			m_recordingSimulationRate = rts::isMultiplayerGame(originalGameMode)
 				? getNetworkSimulationRate()
 				: TheGameState->takeNewGameSimulationRate(originalGameMode);
 			startRecording(diff, originalGameMode, rankPoints, maxFPS);
@@ -1778,13 +1778,13 @@ AsciiString RecorderClass::getReplayPathForRead(const AsciiString& filenameOrPat
 		return filenameOrPath;
 	}
 
-	// GeneralsX @feature Captain97r 05/12/2026 Prefer this build's recording when both directories have the same filename.
+	// GeneralsX @feature Captain97r 02/01/2027 Look for a bare replay name in the retail directory first.
 	AsciiString path = getReplayDir();
 	path.concat(filenameOrPath);
 	if (TheFileSystem->doesFileExist(path.str()))
 		return path;
 
-	AsciiString other = getReplayDir(DefaultSimulationRate == BaseFps ? 60 : BaseFps);
+	AsciiString other = getReplayDir(60);
 	other.concat(filenameOrPath);
 	return TheFileSystem->doesFileExist(other.str()) ? other : path;
 }

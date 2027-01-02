@@ -917,8 +917,8 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 	// GeneralsX @bugfix Captain97r 20/12/2026 The recorder has already selected the rate for this offline start.
 	else if (gameMode == GAME_SKIRMISH || gameMode == GAME_SINGLE_PLAYER)
 		rate = TheRecorder->getRecordingSimulationRate();
-	// GeneralsX @feature Captain97r 12/12/2026 Adopt the host clock after any shell reset and successful map transfer.
-	else if (gameMode == GAME_LAN)
+	// GeneralsX @feature Captain97r 02/01/2027 Use the session rate after a shell reset or map transfer.
+	else if (rts::isMultiplayerGame(gameMode))
 		rate = getNetworkSimulationRate();
 	prepareSimulationRateForGame(rate);
 	Int rankPoints = 0;

@@ -306,7 +306,9 @@ void NGMPGame::launchGame(void)
 		TheNetwork = NULL;
 	}
 
-	TheNetwork = NetworkInterface::createNetwork();
+	// GeneralsX @bugfix Captain97r 02/01/2027 Online lobbies do not negotiate a rate. Use 30 Hz for the match and its checksums.
+	setCRCInterval(networkCRCIntervalForRate(BaseFps), GameInfo::retailCRCInterval);
+	TheNetwork = NetworkInterface::createNetwork(BaseFps);
 	TheNetwork->init();
 	TheNetwork->setLocalAddress(getLocalIP(), 8888);
 	NextGenTransport* pTransport = new NextGenTransport;

@@ -56,7 +56,7 @@ public:
 		, m_isLoopContinuation(false)
 	{}
 
-	// GeneralsX @bugfix Codex 26/11/2026 Use elapsed milliseconds for queued sounds in the 60 Hz build.
+	// GeneralsX @bugfix Codex 26/11/2026 Use elapsed milliseconds for queued sounds at 60 Hz.
 	Bool isReadyToProcess(UnsignedInt now);
 	static Bool shouldQueueLoop(Real delayMs);
 	UnsignedInt m_queuedAtMs = 0;

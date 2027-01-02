@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include <gtest/gtest.h>
+#include "SimulationRateTest.h"
 
 #include "Common/FramePacer.h"
 #include "GameClient/VisualTiming.h"
@@ -42,7 +42,11 @@ TEST(VisualTiming, ScriptedRotationUsesTheActiveReplayClock)
 	prepareSimulationRateForGame(DefaultSimulationRate);
 }
 
-TEST(VisualTiming, BeaconAndRiverAdvanceByThirtyAuthoredFramesInOneSecond)
+// GeneralsX @feature Captain97r 02/01/2027 Cover both clocks independently of the startup rate.
+class VisualTimingAtRate : public SimulationRateTest {};
+INSTANTIATE_TEST_SUITE_P(Clocks, VisualTimingAtRate, testing::Values(30, 60));
+
+TEST_P(VisualTimingAtRate, BeaconAndRiverAdvanceByThirtyAuthoredFramesInOneSecond)
 {
 	VisualPacer pacer;
 	for (const Int fps : {30, 45, 60, 120})
@@ -64,7 +68,7 @@ TEST(VisualTiming, BeaconAndRiverAdvanceByThirtyAuthoredFramesInOneSecond)
 	EXPECT_FLOAT_EQ(0.0f, pacer.getActualLogicTimeScaleOverFpsRatio());
 }
 
-TEST(VisualTiming, ShakeChangesPhaseOncePerThirtyHertzRender)
+TEST_P(VisualTimingAtRate, ShakeChangesPhaseOncePerThirtyHertzRender)
 {
 	const Int ticks = logicFramesFromBaseFrames(1);
 	for (Int render = 0; render < BaseFps; ++render)
@@ -77,9 +81,10 @@ TEST(VisualTiming, ShakeChangesPhaseOncePerThirtyHertzRender)
 	}
 }
 
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+// GeneralsX @feature Captain97r 02/01/2027 Exercise the frozen camera at 60 Hz in every build.
 TEST(VisualTiming, ScriptedCameraConsumesElapsedFramesWhileTheWorldIsFrozen)
 {
+	prepareSimulationRateForGame(60);
 	VisualPacer pacer;
 	pacer.setTimeFrozen(true);
 	for (const Int fps : {30, 45, 60, 120})
@@ -104,5 +109,5 @@ TEST(VisualTiming, ScriptedCameraConsumesElapsedFramesWhileTheWorldIsFrozen)
 	EXPECT_EQ(1, pacer.cameraSteps(remainder));
 	pacer.setElapsed(3.0f / LOGICFRAMES_PER_SECOND);
 	EXPECT_EQ(3, pacer.cameraSteps(remainder));
+	prepareSimulationRateForGame(DefaultSimulationRate);
 }
-#endif

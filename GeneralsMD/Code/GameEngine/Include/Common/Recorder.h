@@ -153,6 +153,8 @@ protected:
 	Int m_playbackSimulationRate = DefaultSimulationRate;
 	// GeneralsX @feature Captain97r 12/12/2026 Keep the recording directory available through the post-game save dialog.
 	Int m_recordingSimulationRate = DefaultSimulationRate;
+	// GeneralsX @bugfix Captain97r 02/01/2027 The online service can outlive the room that supplied the player list.
+	Bool m_recordingNGMP = false;
 public:
 
 	// read in info relating to a replay, conditionally setting up m_file for playback

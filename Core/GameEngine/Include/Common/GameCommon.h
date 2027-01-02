@@ -64,12 +64,8 @@
 enum
 {
 	BaseFps = 30, // The historic base frame rate for this game. This value must never change.
-#if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
-	// GeneralsX @feature Codex 22/11/2026 Run native simulation steps independently of the W3D asset frame rate.
-	DefaultSimulationRate = 60,
-#else
-	DefaultSimulationRate = WWSyncPerSecond,
-#endif
+	// GeneralsX @feature Captain97r 02/01/2027 Start at 30 Hz and select the session rate before loading the world.
+	DefaultSimulationRate = BaseFps,
 	MSEC_PER_SECOND = 1000
 };
 // GeneralsX @feature Captain97r 05/12/2026 Select the recorded clock for the lifetime of a replay world.

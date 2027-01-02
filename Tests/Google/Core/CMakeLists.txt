@@ -20,6 +20,7 @@ set(COREI_GOOGLETEST_SRC
     GameEngine/Common/FrameRateLimitTest.cpp
     GameEngine/Common/INITest.cpp
     GameEngine/Common/ReplayChecksumTimingTest.cpp
+    GameEngine/Common/SimulationRateTest.h
     GameEngine/Common/SimulationTimingTest.cpp
     GameEngine/Common/VisualTimingTest.cpp
     GameEngine/Common/XferUnicodeStringTest.cpp

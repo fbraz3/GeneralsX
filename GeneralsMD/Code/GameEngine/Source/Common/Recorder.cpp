@@ -61,7 +61,7 @@
 
 constexpr const UnsignedInt replayBufferBytes = 8192;
 
-// GeneralsX @feature Captain97r 26/11/2026 Use the build-specific replay signature, storage directory, and CRC interval for its simulation clock.
+// GeneralsX @feature Captain97r 02/01/2027 Use the replay signature, storage directory and CRC interval for the session clock.
 // GeneralsX @feature Captain97r 12/12/2026 Zero requests the current world's interval. Explicit command-line intervals remain in ticks.
 Int REPLAY_CRC_INTERVAL = 0;
 
@@ -368,6 +368,7 @@ RecorderClass::~RecorderClass() {
  */
 void RecorderClass::init() {
 	m_originalGameMode = GAME_NONE;
+	m_recordingNGMP = false;
 	m_mode = RECORDERMODETYPE_NONE;
 	m_file = nullptr;
 	m_fileName.clear();
@@ -500,8 +501,8 @@ void RecorderClass::updateRecord()
 				maxFPS = msg->getArgument(3)->integer;
 
 			// GeneralsX @bugfix Captain97r 20/12/2026 Dispatch uses this rate even when the replay cannot be opened.
-			// GeneralsX @feature Captain97r 12/12/2026 LAN replay headers and directories follow the host clock.
-			m_recordingSimulationRate = originalGameMode == GAME_LAN
+			// GeneralsX @feature Captain97r 02/01/2027 Multiplayer recordings follow the network simulation rate.
+			m_recordingSimulationRate = rts::isMultiplayerGame(originalGameMode)
 				? getNetworkSimulationRate()
 				: TheGameState->takeNewGameSimulationRate(originalGameMode);
 			// Zero Hour campaign and challenge scripts use <local player>, so these games still skip recording.
@@ -613,6 +614,9 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 	Int localIndex = -1;
 	if (TheNetwork)
 	{
+		// GeneralsX @bugfix Captain97r 02/01/2027 Record the active NGMP roster and resolve the local player by user ID.
+		const GameInfo *onlineGame = originalGameMode == GAME_INTERNET
+			? GeneralsX::Online::getActiveOnlineGameInfo() : nullptr;
 		if (TheLAN)
 		{
 			GameInfo *game = TheLAN->GetMyGame();
@@ -627,6 +631,12 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 					break;
 				}
 			}
+		}
+		else if (onlineGame && onlineGame->isGameInProgress())
+		{
+			m_recordingNGMP = true;
+			theSlotList = GameInfoToAsciiString(onlineGame);
+			localIndex = onlineGame->getLocalSlotNum();
 		}
 #if defined(SAGE_USE_GAMESPY)
 		else
@@ -729,8 +739,9 @@ void RecorderClass::stopRecording() {
 		if (m_archiveReplays)
 			archiveReplay(m_fileName);
 
-		// GeneralsX @feature fbraz3 04/10/2026 Upload replay to NGMP storage on game end
-		GeneralsX::Online::onReplayFinished(m_originalGameMode, getRecordingDir(), m_fileName, getReplayExtention());
+		// GeneralsX @bugfix Captain97r 02/01/2027 Only submit a replay recorded from an active NGMP room.
+		if (m_recordingNGMP)
+			GeneralsX::Online::onReplayFinished(m_originalGameMode, getRecordingDir(), m_fileName, getReplayExtention());
 	}
 	m_fileName.clear();
 }
@@ -1765,13 +1776,13 @@ AsciiString RecorderClass::getReplayPathForRead(const AsciiString& filenameOrPat
 		return filenameOrPath;
 	}
 
-	// GeneralsX @feature Captain97r 05/12/2026 Prefer this build's recording when both directories have the same filename.
+	// GeneralsX @feature Captain97r 02/01/2027 Look for a bare replay name in the retail directory first.
 	AsciiString path = getReplayDir();
 	path.concat(filenameOrPath);
 	if (TheFileSystem->doesFileExist(path.str()))
 		return path;
 
-	AsciiString other = getReplayDir(DefaultSimulationRate == BaseFps ? 60 : BaseFps);
+	AsciiString other = getReplayDir(60);
 	other.concat(filenameOrPath);
 	return TheFileSystem->doesFileExist(other.str()) ? other : path;
 }

@@ -1184,7 +1184,7 @@ Int OptionPreferences::getSkirmishTickRate() const
 	return std::clamp(rate, 5, 120);
 }
 
-// GeneralsX @feature Captain97r 12/12/2026 Use the build default until a supported offline simulation rate is selected.
+// GeneralsX @feature Captain97r 02/01/2027 Use 30 Hz until the player selects a supported rate for new games.
 Int OptionPreferences::getNativeSimulationRate() const
 {
 	const_iterator it = find("NativeSimulationRate");

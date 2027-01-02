@@ -91,13 +91,8 @@ For normal speed, leave `TickRate` at its default of 30 in `Skirmish.ini` or
 `Options.ini`. The skirmish slider controls the rendering limit. Set it to
 60 FPS or higher to see the smoother movement at 60 Hz.
 
-The default is 30 Hz. To build with a 60 Hz default and 60 Hz online games,
-add the following CMake option.
-
-```sh
-cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMULATION=ON
-cmake --build build/linux64-60hz --target z_generals g_generals
-```
+New profiles start at 30 Hz. The game keeps the rate saved in `Options.ini`.
+If you relied on the 60 Hz build default, select 60 Hz once in Gameplay.
 
 The LAN list shows each room's rate. The match and its replay use the rate
 agreed in the room, including through Direct Connect. Your saved preference
@@ -113,12 +108,16 @@ offer as a 30 Hz room. Joining from one of those builds also requests 30 Hz.
 An older 60 Hz-only client can join through Direct Connect and locks the room
 to 60 Hz. If the offer does not fit, the host advertises a regular 60 Hz room.
 Existing compatibility checks still apply, including the executable checksum
-in Generals. GeneralsOnline still uses the build rate.
+in Generals.
 
-Both builds load retail 30 Hz and same-edition 60 Hz saves and replays. Each file
+GeneralsOnline matches and their recordings use 30 Hz.
+
+The game loads retail 30 Hz and same-edition 60 Hz saves and replays. Each file
 selects its own simulation rate without changing the preference for new games.
 The load menus show both rates. The game keeps 30 Hz saves and recordings in
 `Save` and `Replays`, and 60 Hz files in `60HzSave` and `Replays60Hz`.
+If recordings in both folders share a filename, use a full path on the command
+line to select one. A bare filename looks in the 30 Hz folder first.
 See the [replay verification instructions](Tests/Replays/README.md).
 
 For complete prerequisites, Docker workflows, and packaging guides, check the Wiki:

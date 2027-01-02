@@ -18,7 +18,7 @@ TEST(ReplayChecksumTiming, CampaignAndSkirmishShareTheSelectedRate)
 		{
 			state.queueOfflineSimulationRate(rate);
 			EXPECT_EQ(DefaultSimulationRate, state.takeNewGameSimulationRate(GAME_LAN));
-			EXPECT_EQ(DefaultSimulationRate, state.takeNewGameSimulationRate(GAME_INTERNET));
+			EXPECT_EQ(30, state.takeNewGameSimulationRate(GAME_INTERNET));
 			const Int selected = state.takeNewGameSimulationRate(mode);
 			EXPECT_EQ(rate, selected);
 			EXPECT_EQ(rate == 30 ? 100 : 200, GameInfo::crcIntervalForRate(selected));
@@ -30,7 +30,7 @@ TEST(ReplayChecksumTiming, CampaignAndSkirmishShareTheSelectedRate)
 
 TEST(ReplayChecksumTiming, NormalDefaultsHaveTheRetailPeriodInGameTime)
 {
-	// GeneralsX @feature Captain97r 12/12/2026 Check the replay cadence independently of the network build.
+	// GeneralsX @feature Captain97r 02/01/2027 Check the replay cadence at both simulation rates.
 	for (Int rate : {30, 60})
 	{
 		const Int maximum = GameInfo::crcIntervalForRate(rate);

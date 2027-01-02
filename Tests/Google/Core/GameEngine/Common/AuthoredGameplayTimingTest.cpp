@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include <gtest/gtest.h>
+#include "SimulationRateTest.h"
 #include <limits>
 
 #include "GameLogic/RailroadMotion.h"
@@ -13,7 +13,11 @@
 #include "GameLogic/Module/SpectreGunshipUpdate.h"
 #endif
 
-TEST(AuthoredGameplayTiming, RecruitmentDeadlineIncludesItsLastFrame)
+// GeneralsX @feature Captain97r 02/01/2027 Cover both clocks independently of the startup rate.
+class AuthoredGameplayTimingAtRate : public SimulationRateTest {};
+INSTANTIATE_TEST_SUITE_P(Clocks, AuthoredGameplayTimingAtRate, testing::Values(30, 60));
+
+TEST_P(AuthoredGameplayTimingAtRate, RecruitmentDeadlineIncludesItsLastFrame)
 {
 	const UnsignedInt second = LOGICFRAMES_PER_SECOND;
 	EXPECT_FALSE(teamRecruitmentExpired(second - 1, 30));
@@ -27,7 +31,7 @@ TEST(AuthoredGameplayTiming, RecruitmentDeadlineIncludesItsLastFrame)
 	EXPECT_TRUE(teamRecruitmentExpired(last + 1, longest));
 }
 
-TEST(AuthoredGameplayTiming, TrainSpeedAndTrackDistanceFollowTheAuthoredCurve)
+TEST_P(AuthoredGameplayTimingAtRate, TrainSpeedAndTrackDistanceFollowTheAuthoredCurve)
 {
 	for (Real direction : {-1.0f, 1.0f})
 	{
@@ -52,7 +56,7 @@ TEST(AuthoredGameplayTiming, TrainSpeedAndTrackDistanceFollowTheAuthoredCurve)
 }
 
 #if RTS_ZEROHOUR
-TEST(AuthoredGameplayTiming, SpectreTargetSweepsAtTheConfiguredWorldSpeed)
+TEST_P(AuthoredGameplayTimingAtRate, SpectreTargetSweepsAtTheConfiguredWorldSpeed)
 {
 	SpectreGunshipUpdateModuleData settings;
 	for (Real increment : {settings.m_strafingIncrement, 6.0f})

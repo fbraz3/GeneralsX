@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <cmath>
-#include <gtest/gtest.h>
+#include "SimulationRateTest.h"
 
 #include "GameLogic/PhysicsTimeStep.h"
 #include "GameLogic/WeaponTiming.h"
@@ -24,7 +24,11 @@ TEST(SimulationTiming, SkirmishSpeedScalesWithEachWorld)
 	prepareSimulationRateForGame(DefaultSimulationRate);
 }
 
-TEST(SimulationTiming, ModUnitsUseWallClockSeconds)
+// GeneralsX @feature Captain97r 02/01/2027 Cover both clocks independently of the startup rate.
+class SimulationTimingAtRate : public SimulationRateTest {};
+INSTANTIATE_TEST_SUITE_P(Clocks, SimulationTimingAtRate, testing::Values(30, 60));
+
+TEST_P(SimulationTimingAtRate, ModUnitsUseWallClockSeconds)
 {
 	const float steps = LOGICFRAMES_PER_SECONDS_REAL;
 	EXPECT_FLOAT_EQ(ConvertDurationFromMsecsToFrames(10000.0f), steps * 10.0f); // oil derrick
@@ -34,7 +38,7 @@ TEST(SimulationTiming, ModUnitsUseWallClockSeconds)
 	EXPECT_FLOAT_EQ(logicFramesFromBaseFrames(3) / steps, 0.1f); // unit path request debounce
 }
 
-TEST(SimulationTiming, DragRetainsRetailVelocityOverOneSecond)
+TEST_P(SimulationTimingAtRate, DragRetainsRetailVelocityOverOneSecond)
 {
 	const float authoredFractions[] = { -1.0f, 0.0f, 0.00001f, 0.01f, 0.15f, 0.65f, 0.8f, 0.99f, 3.0f };
 	for (const float baseFriction : authoredFractions)
@@ -52,7 +56,7 @@ TEST(SimulationTiming, DragRetainsRetailVelocityOverOneSecond)
 	}
 }
 
-TEST(SimulationTiming, AutomaticFireKeepsSalvosAndExplicitDeadlines)
+TEST_P(SimulationTimingAtRate, AutomaticFireKeepsSalvosAndExplicitDeadlines)
 {
 	const UnsignedInt fired = 100;
 	const UnsignedInt nextRetailTick = fired + logicFramesFromBaseFrames(1);
@@ -64,7 +68,7 @@ TEST(SimulationTiming, AutomaticFireKeepsSalvosAndExplicitDeadlines)
 		EXPECT_TRUE(weaponIsBetweenZeroDelayShots(frame, fired, fired));
 }
 
-TEST(SimulationTiming, WeaponBonusesPreserveRetailShotAndReloadCadence)
+TEST_P(SimulationTimingAtRate, WeaponBonusesPreserveRetailShotAndReloadCadence)
 {
 	const Int ticks = logicFramesFromBaseFrames(1);
 	const Int fiftyMilliseconds = static_cast<Int>(std::ceil(ConvertDurationFromMsecsToFrames(50.0f)));
@@ -113,7 +117,7 @@ TEST(SimulationTiming, RestoreOfflineSpeedBoundToRenderCap)
 	prepareSimulationRateForGame(DefaultSimulationRate);
 }
 
-// GeneralsX @bugfix Captain97r 12/12/2026 Exercise the runtime 60 Hz clock with either build default.
+// GeneralsX @bugfix Captain97r 02/01/2027 Exercise the 60 Hz clock independently of the initial rate.
 TEST(SimulationTiming, OfflineSimulationTracksWallTimeAtDifferentRenderRates)
 {
 	class OfflinePacer : public FramePacer
@@ -145,15 +149,16 @@ TEST(SimulationTiming, OfflineSimulationTracksWallTimeAtDifferentRenderRates)
 	prepareSimulationRateForGame(DefaultSimulationRate);
 }
 
-TEST(SimulationTiming, SoundLoopsKeepTheRetailImmediateRestartThreshold)
+TEST_P(SimulationTimingAtRate, SoundLoopsKeepTheRetailImmediateRestartThreshold)
 {
 	EXPECT_FALSE(AudioRequest::shouldQueueLoop(20.0f));
 	EXPECT_TRUE(AudioRequest::shouldQueueLoop(34.0f));
 }
 
-#ifdef RTS_EXPERIMENTAL_60HZ_SIMULATION
+// GeneralsX @feature Captain97r 02/01/2027 Select the elapsed-time audio path at runtime.
 TEST(SimulationTiming, NonPositiveAudioDelayIsReadyAndClearedWithoutWaiting)
 {
+	prepareSimulationRateForGame(60);
 	AudioRequest *request = newInstance(AudioRequest);
 	request->m_pendingEvent.Assign_No_Add_Ref(newInstance(DynamicAudioEventRTS));
 	for (Real delay : {0.0f, -4.5f})
@@ -164,10 +169,12 @@ TEST(SimulationTiming, NonPositiveAudioDelayIsReadyAndClearedWithoutWaiting)
 		EXPECT_FLOAT_EQ(0.0f, request->m_pendingEvent->getDelay());
 	}
 	deleteInstance(request);
+	prepareSimulationRateForGame(DefaultSimulationRate);
 }
 
 TEST(SimulationTiming, DelayedAudioUsesTimeSinceEnqueueAtEveryRenderRate)
 {
+	prepareSimulationRateForGame(60);
 	for (UnsignedInt fps : {30u, 60u, 120u})
 	{
 		SCOPED_TRACE(fps);
@@ -183,5 +190,5 @@ TEST(SimulationTiming, DelayedAudioUsesTimeSinceEnqueueAtEveryRenderRate)
 		EXPECT_TRUE(request->isReadyToProcess(request->m_queuedAtMs + 1400));
 		deleteInstance(request);
 	}
+	prepareSimulationRateForGame(DefaultSimulationRate);
 }
-#endif

@@ -317,10 +317,10 @@ std::vector<AsciiString> ReplaySimulation::resolveFilenameWildcards(const std::v
 
 			FilenameList files;
 			TheLocalFileSystem->getFileListInDirectory(dir2.str(), dir1.str(), wildcard, files, FALSE);
-			// GeneralsX @feature Captain97r 05/12/2026 Resolve bare replay patterns in both recording directories.
+			// GeneralsX @feature Captain97r 02/01/2027 Bare patterns also search the 60 Hz directory.
 			if (dir2.isEmpty() && !dir1.isEmpty())
 			{
-				const AsciiString other = TheRecorder->getReplayDir(DefaultSimulationRate == BaseFps ? 60 : BaseFps);
+				const AsciiString other = TheRecorder->getReplayDir(60);
 				TheLocalFileSystem->getFileListInDirectory(dir2.str(), other.str(), wildcard, files, FALSE);
 			}
 			filenamesResolved.insert(filenamesResolved.end(), files.begin(), files.end());
