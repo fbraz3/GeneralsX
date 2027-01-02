@@ -9,6 +9,7 @@
 #include "Common/GlobalData.h"
 #include "Common/MultiplayerSettings.h"
 #include "Common/PlayerTemplate.h"
+#include "Common/Recorder.h"
 #include "GameClient/MapUtil.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
@@ -77,6 +78,25 @@ public:
 };
 
 constexpr UnsignedInt hostIP = 0xc0000201, guestIP = 0xc0000202, legacyIP = 0xc0000203;
+
+// GeneralsX @bugfix Captain97r 02/01/2027 Replay and lobby options share the same player list format.
+TEST_F(LANSimulationRate, PlayerNameDelimitersOnlyChangeInSerializedOptions)
+{
+	ReplayGameInfo room, parsed;
+	room.setMap("Maps\\Test\\Test.map");
+	room.getSlot(0)->setState(SLOT_PLAYER, L"A,B", hostIP);
+	room.getSlot(1)->setState(SLOT_PLAYER, L"\u03a9:1;2", guestIP);
+	for (Int i = 2; i < MAX_SLOTS; ++i)
+		room.getSlot(i)->setState(SLOT_MAVERICK_AI);
+
+	const AsciiString options = GameInfoToAsciiString(&room);
+	EXPECT_STREQ(L"A,B", room.getSlot(0)->getName().str());
+	EXPECT_STREQ(L"\u03a9:1;2", room.getSlot(1)->getName().str());
+	ASSERT_TRUE(ParseAsciiStringToGameInfo(&parsed, options));
+	EXPECT_STREQ(L"A_B", parsed.getSlot(0)->getName().str());
+	EXPECT_STREQ(L"\u03a9_1_2", parsed.getSlot(1)->getName().str());
+	EXPECT_EQ(guestIP, parsed.getSlot(1)->getIP());
+}
 
 // An open slot normally fetches its label from the running game's localization service.
 struct OpenTestSlot : LANGameSlot

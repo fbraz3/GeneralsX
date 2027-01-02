@@ -1074,7 +1074,14 @@ AsciiString GameInfoToAsciiString( const GameInfo *game )
 		const GameSlot *slot = game->getConstSlot(i);
 		if (slot && slot->isHuman())
 		{
-			playerNames[i] = WideCharStringToMultiByte(slot->getName().str()).c_str();
+			// GeneralsX @bugfix Captain97r 02/01/2027 Keep delimiters in display names from splitting replay and lobby fields.
+			std::string name = WideCharStringToMultiByte(slot->getName().str());
+			for (char &c : name)
+			{
+				if (c == ',' || c == ':' || c == ';')
+					c = '_';
+			}
+			playerNames[i] = name.c_str();
 			playerNamesLength += playerNames[i].getLength();
 		}
 	}
