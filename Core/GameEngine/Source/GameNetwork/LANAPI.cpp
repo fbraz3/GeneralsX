@@ -1234,6 +1234,9 @@ void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 		return;
 	}
 
+	// GeneralsX @bugfix Captain97r 02/01/2027 Use the same host name for chat, duplicate checks and the advertised slots.
+	m_name = GetGameOptionsPlayerName(m_name);
+
 	// Create the local game object
 	m_inLobby = false;
 	LANGameInfo *myGame = NEW LANGameInfo;

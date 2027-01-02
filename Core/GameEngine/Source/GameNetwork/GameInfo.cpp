@@ -1060,6 +1060,22 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 	return optionsString;
 }
 
+// GeneralsX @bugfix Captain97r 02/01/2027 Keep player names from splitting replay and lobby fields.
+UnicodeString GetGameOptionsPlayerName(const UnicodeString &name)
+{
+	static const WideChar delimiters[] = L",:;";
+	if (!wcspbrk(name.str(), delimiters))
+		return name;
+
+	stl::wstring result(name.str());
+	for (WideChar &c : result)
+	{
+		if (wcschr(delimiters, c))
+			c = L'_';
+	}
+	return result.c_str();
+}
+
 AsciiString GameInfoToAsciiString( const GameInfo *game )
 {
 	if (!game)
@@ -1074,14 +1090,8 @@ AsciiString GameInfoToAsciiString( const GameInfo *game )
 		const GameSlot *slot = game->getConstSlot(i);
 		if (slot && slot->isHuman())
 		{
-			// GeneralsX @bugfix Captain97r 02/01/2027 Keep delimiters in display names from splitting replay and lobby fields.
-			std::string name = WideCharStringToMultiByte(slot->getName().str());
-			for (char &c : name)
-			{
-				if (c == ',' || c == ':' || c == ';')
-					c = '_';
-			}
-			playerNames[i] = name.c_str();
+			const UnicodeString name = GetGameOptionsPlayerName(slot->getName());
+			playerNames[i] = WideCharStringToMultiByte(name.str()).c_str();
 			playerNamesLength += playerNames[i].getLength();
 		}
 	}
